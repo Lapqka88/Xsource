@@ -10,6 +10,7 @@ mod facial;
 mod gear;
 pub use equipment::HeldView;
 mod locomotion;
+mod scripted;
 mod templates;
 use crate::{
     Bounds, Camera, Entity, Kind, Scene, Vec3,
@@ -300,13 +301,13 @@ struct ChoreoRuntime {
 struct ScriptedSeqRuntime {
     entity: usize,
     actor_name: String,
-    play_anim: String,
-    post_idle: String,
+    group: String,
     move_to: i32,
     active: bool,
     actor: Option<usize>,
-    moving: bool,
-    anim_timer: f32,
+    begin: bool,
+    stage: scripted::Stage,
+    remaining: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -671,13 +672,13 @@ impl Simulation {
                     scripted_seqs.push(ScriptedSeqRuntime {
                         entity,
                         actor_name: clean_opt(e.property("m_iszEntity")).unwrap_or_default(),
-                        play_anim: clean_opt(e.property("m_iszPlay")).unwrap_or_default(),
-                        post_idle: clean_opt(e.property("m_iszPostIdle")).unwrap_or_default(),
+                        group: entity_targetname(e).to_ascii_lowercase(),
                         move_to: prop_i32(e, "m_fMoveTo", 0),
                         active: false,
                         actor: None,
-                        moving: false,
-                        anim_timer: 0.0,
+                        begin: false,
+                        stage: scripted::Stage::default(),
+                        remaining: 0.,
                     });
                 }
                 "ambient_generic" => {
@@ -1167,6 +1168,8 @@ impl Simulation {
                 a.active = true;
             }
         }
+
+        self.prepare_sequences(scene);
 
         // Fire logic_auto OnMapSpawn and OnNewGame at t = 0.
         for i in 0..self.logic.len() {
@@ -2967,51 +2970,12 @@ impl Simulation {
                 }
             }
             "scripted_sequence" => {
-                if let Some(ss_idx) = self.scripted_seqs.iter().position(|s| s.entity == id) {
+                if let Some(index) = self.scripted_seqs.iter().position(|s| s.entity == id) {
                     match cmd.as_str() {
                         "beginsequence" | "movetoposition" => {
-                            let actor_name = self.scripted_seqs[ss_idx].actor_name.clone();
-                            let move_to = self.scripted_seqs[ss_idx].move_to;
-                            let actor = self.resolve_actor(scene, &actor_name, None);
-                            if let Some(aid) = actor {
-                                self.npcs.set_scripted(aid, true);
-                                if move_to == 4 {
-                                    let target_pos = scene.entities[id].pos;
-                                    let target_yaw = scene.entities[id].angles.y;
-                                    scene.entities[aid].pos = target_pos;
-                                    scene.entities[aid].angles.y = target_yaw;
-                                }
-                                let play_anim = self.scripted_seqs[ss_idx].play_anim.clone();
-                                let ss = &mut self.scripted_seqs[ss_idx];
-                                ss.active = true;
-                                ss.actor = Some(aid);
-                                ss.moving = matches!(move_to, 1 | 2);
-                                ss.anim_timer = 0.0;
-                                if !ss.moving && !play_anim.is_empty() {
-                                    self.set_entity_animation(scene, aid, &play_anim);
-                                }
-                                self.io.fire_output(
-                                    id,
-                                    "OnBeginSequence",
-                                    Some(aid),
-                                    self.time,
-                                    None,
-                                );
-                            }
+                            self.request_script(scene, index, cmd == "beginsequence", activator)
                         }
-                        "cancelsequence" => {
-                            let ss = &mut self.scripted_seqs[ss_idx];
-                            if ss.active {
-                                let act = ss.actor;
-                                if let Some(aid) = act {
-                                    self.npcs.set_scripted(aid, false);
-                                }
-                                ss.active = false;
-                                ss.moving = false;
-                                self.io
-                                    .fire_output(id, "OnCancelSequence", act, self.time, None);
-                            }
-                        }
+                        "cancelsequence" => self.cancel_script(index),
                         _ => {}
                     }
                 }
@@ -3156,21 +3120,6 @@ impl Simulation {
                     }
                 }
                 _ => {}
-            }
-        }
-    }
-
-    fn set_entity_animation(&mut self, scene: &Scene, entity_id: usize, seq_name: &str) {
-        if let Some(a_idx) = self.anims.iter().position(|a| a.entity == entity_id) {
-            let mesh_id = self.anims[a_idx].mesh_id;
-            if let Some(skel) = scene.meshes.get(mesh_id).and_then(|m| m.skeleton.as_ref())
-                && let Some(seq) = skel.find_sequence(seq_name)
-            {
-                let looping = skel.sequences[seq].looping && !self.anims[a_idx].hold_at_end;
-                self.anims[a_idx].player.set_sequence(seq, looping, 0.2);
-                self.anims[a_idx].begun_fired = true;
-                self.io
-                    .fire_output(entity_id, "OnAnimationBegun", None, self.time, None);
             }
         }
     }
@@ -3466,71 +3415,6 @@ impl Simulation {
                     self.time,
                     None,
                 );
-            }
-        }
-    }
-
-    fn update_scripted_seqs(&mut self, scene: &mut Scene, dt: f32) {
-        let count = self.scripted_seqs.len();
-        for idx in 0..count {
-            if !self.scripted_seqs[idx].active
-                || self.killed.contains(&self.scripted_seqs[idx].entity)
-            {
-                continue;
-            }
-            let Some(aid) = self.scripted_seqs[idx].actor else {
-                self.scripted_seqs[idx].active = false;
-                continue;
-            };
-            let ss_entity = self.scripted_seqs[idx].entity;
-            let goal_pos = scene.entities[ss_entity].pos;
-            let goal_yaw = scene.entities[ss_entity].angles.y;
-
-            if self.scripted_seqs[idx].moving {
-                let speed = if self.scripted_seqs[idx].move_to == 2 {
-                    160.0
-                } else {
-                    75.0
-                };
-                if let Some(ent) = scene.entities.get_mut(aid) {
-                    let delta = Vec3::new(goal_pos.x - ent.pos.x, goal_pos.y - ent.pos.y, 0.0);
-                    let dist = delta.length();
-                    if dist > 4.0 {
-                        let dir = delta / dist;
-                        let step = (speed * dt).min(dist);
-                        ent.pos += dir * step;
-                        ent.angles.y = dir.y.atan2(dir.x).to_degrees();
-                        continue;
-                    }
-                    ent.pos.x = goal_pos.x;
-                    ent.pos.y = goal_pos.y;
-                    ent.angles.y = goal_yaw;
-                }
-                self.scripted_seqs[idx].moving = false;
-                let play_anim = self.scripted_seqs[idx].play_anim.clone();
-                if !play_anim.is_empty() {
-                    self.set_entity_animation(scene, aid, &play_anim);
-                }
-            }
-
-            // Finish once actor animation completes or timed fallback (1.2s) elapses.
-            self.scripted_seqs[idx].anim_timer += dt;
-            let has_anim = self.anims.iter().find(|a| a.entity == aid);
-            let done = match has_anim {
-                Some(a) if !a.player.looping => {
-                    a.player.finished || self.scripted_seqs[idx].anim_timer >= 8.0
-                }
-                _ => self.scripted_seqs[idx].anim_timer >= 1.2,
-            };
-            if done {
-                let post_idle = self.scripted_seqs[idx].post_idle.clone();
-                self.scripted_seqs[idx].active = false;
-                self.npcs.set_scripted(aid, false);
-                if !post_idle.is_empty() {
-                    self.set_entity_animation(scene, aid, &post_idle);
-                }
-                self.io
-                    .fire_output(ss_entity, "OnEndSequence", Some(aid), self.time, None);
             }
         }
     }

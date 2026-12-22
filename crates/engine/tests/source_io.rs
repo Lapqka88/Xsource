@@ -209,6 +209,95 @@ fn tracktrain_speed_cap_does_not_start_motion_and_first_stop_is_consumed() {
 }
 
 #[test]
+fn staged_actors_wait_for_start_and_for_the_slowest_partner() {
+    let mut scene = base_room();
+    let base = scene.entities.len();
+    for (suffix, x) in [("one", 20.), ("two", 100.)] {
+        let name = format!("actor_{suffix}");
+        scene
+            .entities
+            .push(point_entity(&name, "prop_dynamic", Vec3::new(0., 200., 0.)));
+        let mut mark = point_entity("duet", "scripted_sequence", Vec3::new(x, 200., 0.));
+        for (key, value) in [
+            ("m_iszEntity", name.as_str()),
+            ("m_fMoveTo", "1"),
+            ("m_iszIdle", "idle"),
+            ("OnBeginSequence", &format!("started_{suffix},Trigger,,0,1")),
+            ("OnEndSequence", &format!("finished_{suffix},Trigger,,0,1")),
+        ] {
+            prop(&mut mark, key, value);
+        }
+        scene.entities.push(mark);
+    }
+    let mut auto = point_entity("start", "logic_auto", Vec3::ZERO);
+    prop(&mut auto, "OnMapSpawn", "duet,MoveToPosition,,0,1");
+    prop(&mut auto, "OnMapSpawn", "duet,BeginSequence,,0.8,1");
+    scene.entities.push(auto);
+    let mut sim = Simulation::start(&scene);
+    sim.seek_preview(&mut scene, 0.7);
+    assert_eq!(scene.entities[base].pos.x, 20.);
+    assert!(scene.entities[base + 2].pos.x < 100.);
+    assert!(!sim.io.event_log.iter().any(|v| v.contains("started_")));
+    sim.seek_preview(&mut scene, 0.35);
+    assert!(!sim.io.event_log.iter().any(|v| v.contains("started_")));
+    sim.seek_preview(&mut scene, 0.5);
+    assert_eq!(scene.entities[base + 2].pos.x, 100.);
+    let beginnings = sim
+        .io
+        .event_log
+        .iter()
+        .filter(|v| v.contains("started_"))
+        .collect::<Vec<_>>();
+    assert_eq!(beginnings.len(), 2);
+    assert_eq!(
+        beginnings[0].split_once(" -> ").unwrap().0,
+        beginnings[1].split_once(" -> ").unwrap().0
+    );
+    assert_eq!(
+        sim.io
+            .event_log
+            .iter()
+            .filter(|v| v.contains("finished_"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn start_on_spawn_can_hold_an_idle_then_cancel_without_playing_the_action() {
+    let mut scene = base_room();
+    let id = scene.entities.len();
+    scene
+        .entities
+        .push(point_entity("actor", "prop_dynamic", Vec3::ZERO));
+    let goal = Vec3::new(90., 90., 40.);
+    let mut mark = point_entity("mark", "scripted_sequence", goal);
+    for (key, val) in [
+        ("m_iszEntity", "actor"),
+        ("m_iszIdle", "idle"),
+        ("spawnflags", "16"),
+        ("m_fMoveTo", "4"),
+        ("OnBeginSequence", "started,Trigger,,0,1"),
+        ("OnCancelFailedSequence", "canceled,Trigger,,0,1"),
+    ] {
+        prop(&mut mark, key, val);
+    }
+    let mut auto = point_entity("auto", "logic_auto", Vec3::ZERO);
+    prop(&mut auto, "OnMapSpawn", "mark,CancelSequence,,0.3,1");
+    scene.entities.extend([mark, auto]);
+    let mut sim = Simulation::start(&scene);
+    sim.seek_preview(&mut scene, 0.6);
+    assert_eq!(scene.entities[id].pos, goal);
+    assert!(
+        !sim.io
+            .event_log
+            .iter()
+            .any(|s| s.contains("started,") || s.contains("-> started "))
+    );
+    assert!(sim.io.event_log.iter().any(|s| s.contains("-> canceled ")));
+}
+
+#[test]
 fn nested_toggle_doors_keep_motion_on_a_moving_parent_in_reverse_file_order() {
     let mut s = base_room();
     let mut leaf = point_entity("leaf", "func_door", Vec3::new(10., 100., 50.));
