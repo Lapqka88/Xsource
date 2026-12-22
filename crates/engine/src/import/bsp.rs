@@ -159,7 +159,10 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
                     continue;
                 }
                 if cn == "func_areaportalwindow"
-                    && let Some(tgt) = e.property("target").map(str::trim).filter(|s| !s.is_empty())
+                    && let Some(tgt) = e
+                        .property("target")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
                 {
                     areaportal_window_targets.insert(tgt.to_ascii_lowercase());
                 }
@@ -220,8 +223,7 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
             .trim()
             .to_ascii_lowercase();
         let is_apw_fader = !tn_lower.is_empty() && areaportal_window_targets.contains(&tn_lower);
-        let skip_submodel_geo =
-            i != 0 && (is_hidden_nonsolid_brush(&class_lower) || is_apw_fader);
+        let skip_submodel_geo = i != 0 && (is_hidden_nonsolid_brush(&class_lower) || is_apw_fader);
         if skip_submodel_geo {
             parent.hidden = true;
             parent.solid = false;

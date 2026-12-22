@@ -8,6 +8,7 @@ use crate::{
         IoQueue, LogicEntity, PendingEvent, TargetResolution, entity_targetname, prop_bool,
         prop_f32, prop_flags, prop_i32, resolve_targets,
     },
+    npc::{NpcAnimIntent, NpcWorld},
     project::GameSettings,
     rotation,
 };
@@ -147,11 +148,16 @@ struct TriggerState {
     look_elapsed: f32,
     props_inside: Vec<usize>,
     accepts_props: bool,
+    accepts_player: bool,
+    accepts_npcs: bool,
+    npcs_inside: Vec<usize>,
+    filter: Option<String>,
 }
 
 #[derive(Clone, Debug)]
 struct ActiveCameraState {
     entity: usize,
+    until: Option<f32>,
     freeze_player: bool,
     target: Option<String>,
 }
@@ -205,6 +211,7 @@ struct AnimEntityState {
     default_anim: String,
     hold_at_end: bool,
     begun_fired: bool,
+    intent: Option<NpcAnimIntent>,
 }
 
 #[derive(Clone, Debug)]
@@ -261,6 +268,7 @@ enum InteractTarget {
     Button(usize),
     Door(usize),
     Prop(usize),
+    Actor(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -278,6 +286,9 @@ pub struct Simulation {
     pub active_triggers: Vec<usize>,
     pub prompt: Option<String>,
     pub next_level: Option<String>,
+    pub npcs: NpcWorld,
+    pub active_goal: Option<String>,
+    pub allow_cameras: bool,
     pub io: IoQueue,
     pub audio: AudioMixer,
     pub active_soundscape: Option<String>,
@@ -320,16 +331,15 @@ impl Simulation {
     }
 
     pub fn start_with_settings(scene: &Scene, settings: &GameSettings) -> Self {
-        let (player_pos, yaw, pitch) =
-            if let Some(e) = scene.entities.iter().find(|e| e.kind == Kind::Spawn) {
-                (e.pos, e.angles.y, e.angles.x.clamp(-89.0, 89.0))
-            } else {
-                (
-                    scene.camera.pos - Vec3::Z * STAND_EYE,
-                    scene.camera.yaw,
-                    scene.camera.pitch.clamp(-89.0, 89.0),
-                )
-            };
+        let (player_pos, yaw, pitch) = if let Some(e) = scene.spawn() {
+            (e.pos, e.angles.y, e.angles.x.clamp(-89.0, 89.0))
+        } else {
+            (
+                scene.camera.pos - Vec3::Z * STAND_EYE,
+                scene.camera.yaw,
+                scene.camera.pitch.clamp(-89.0, 89.0),
+            )
+        };
 
         let mut doors = Vec::new();
         let mut logic = Vec::new();
@@ -354,7 +364,8 @@ impl Simulation {
             }
 
             if e.kind == Kind::Door {
-                let is_rotating = class == "func_door_rotating";
+                let is_rotating =
+                    matches!(class.as_str(), "func_door_rotating" | "prop_door_rotating");
                 let rotate_delta = if is_rotating {
                     let dist = prop_f32(e, "distance", 90.0);
                     let sign = if flags & 2 != 0 { -1.0 } else { 1.0 };
@@ -371,7 +382,7 @@ impl Simulation {
                 };
                 let speed = prop_f32(e, "speed", e.power).max(1.0);
                 let wait = prop_f32(e, "wait", -1.0);
-                let locked = (is_rotating && flags & 2048 != 0) || prop_bool(e, "locked", false);
+                let locked = flags & 2048 != 0 || prop_bool(e, "locked", false);
                 doors.push(DoorState {
                     entity,
                     closed_pos: e.pos,
@@ -404,6 +415,11 @@ impl Simulation {
                     look_elapsed: 0.0,
                     props_inside: Vec::new(),
                     accepts_props,
+                    accepts_player: flags & (1 | 2 | 4 | 8 | 32 | 64 | 512) == 0
+                        || flags & (1 | 64) != 0,
+                    accepts_npcs: flags & (2 | 64) != 0,
+                    npcs_inside: Vec::new(),
+                    filter: clean_opt(e.property("filtername")),
                 });
             }
 
@@ -432,8 +448,8 @@ impl Simulation {
                     });
                 }
                 "func_tracktrain" => {
-                    let max_speed = prop_f32(e, "speed", 100.0).max(1.0);
-                    let start_speed = prop_f32(e, "startspeed", 0.0).clamp(0.0, max_speed);
+                    let start_speed = prop_f32(e, "startspeed", 0.0).clamp(0.0, 8192.);
+                    let max_speed = prop_f32(e, "speed", 100.0).max(start_speed).max(1.);
                     trains.push(TrainState {
                         entity,
                         current_track: None,
@@ -582,6 +598,9 @@ impl Simulation {
             active_triggers: Vec::new(),
             prompt: None,
             next_level: None,
+            npcs: NpcWorld::from_scene(scene),
+            active_goal: None,
+            allow_cameras: !scene.has_staged_intro(),
             io: IoQueue::from_scene(scene),
             audio: AudioMixer::default(),
             active_soundscape: None,
@@ -621,6 +640,16 @@ impl Simulation {
 
     pub fn in_cutscene_camera(&self) -> bool {
         self.active_camera.is_some()
+    }
+
+    pub fn release_camera(&mut self) {
+        if let Some(c) = self.active_camera.take() {
+            self.io
+                .fire_output(c.entity, "OnEndFollow", None, self.time, None);
+        }
+        self.view_cam = None;
+        self.fade = None;
+        self.screen_fade = [0.; 4];
     }
 
     pub fn camera(&self, fov: f32) -> Camera {
@@ -759,6 +788,7 @@ impl Simulation {
             }
         }
 
+        self.npcs.init_runtime(scene, &self.killed);
         // Initialize skeletal animations with per-entity mesh slots when shared.
         let mut used_anim_meshes = HashSet::new();
         for entity_id in 0..scene.entities.len() {
@@ -811,6 +841,7 @@ impl Simulation {
                 default_anim,
                 hold_at_end,
                 begun_fired: false,
+                intent: None,
             });
         }
 
@@ -1006,6 +1037,7 @@ impl Simulation {
         self.update_parents(scene);
         self.update_choreos(scene, dt);
         self.update_scripted_seqs(scene, dt);
+        self.update_npcs(scene, dt);
         self.update_anims(scene, dt);
         self.update_audio_world(scene, dt);
         self.update_effects(dt);
@@ -1490,6 +1522,14 @@ impl Simulation {
     }
 
     fn update_view_camera(&mut self, scene: &Scene) {
+        if self
+            .active_camera
+            .as_ref()
+            .and_then(|c| c.until)
+            .is_some_and(|t| self.time >= t)
+        {
+            self.release_camera();
+        }
         let Some(ac) = &self.active_camera else {
             self.view_cam = None;
             return;
@@ -1705,7 +1745,12 @@ impl Simulation {
                 continue;
             }
 
-            let inside = aabb_intersects(pbox, tbox);
+            let passes = |activator| {
+                trig.filter
+                    .as_deref()
+                    .is_none_or(|name| crate::io::passes_filter(scene, name, activator))
+            };
+            let inside = trig.accepts_player && aabb_intersects(pbox, tbox) && passes(None);
             if inside {
                 now_inside.push(trig.entity);
             }
@@ -1829,7 +1874,10 @@ impl Simulation {
                     let Some(pe) = scene.entities.get(p.entity) else {
                         continue;
                     };
-                    if aabb_intersects(prop_world_bounds(pe, p), tbox) {
+                    if !pe.hidden
+                        && aabb_intersects(prop_world_bounds(pe, p), tbox)
+                        && passes(Some(p.entity))
+                    {
                         cur_props.push(p.entity);
                         let was_in = trig.props_inside.contains(&p.entity);
                         if !was_in {
@@ -1870,7 +1918,43 @@ impl Simulation {
                         }
                     }
                 }
+                for &old in &trig.props_inside {
+                    if !cur_props.contains(&old) {
+                        events.push((trig.entity, "OnEndTouch", Some(old)));
+                    }
+                }
                 trig.props_inside = cur_props;
+            }
+            if trig.accepts_npcs {
+                let mut current = Vec::new();
+                for npc in &self.npcs.agents {
+                    let id = npc.entity;
+                    let Some(ent) = scene.entities.get(id) else {
+                        continue;
+                    };
+                    if self.killed.contains(&id)
+                        || ent.hidden
+                        || !aabb_intersects(player_bounds(ent.pos, 68.), tbox)
+                        || !passes(Some(id))
+                    {
+                        continue;
+                    }
+                    current.push(id);
+                    if !trig.npcs_inside.contains(&id) && !trig.fired_once {
+                        events.push((trig.entity, "OnStartTouch", Some(id)));
+                        if trig.cooldown <= 0. {
+                            events.push((trig.entity, "OnTrigger", Some(id)));
+                            trig.cooldown = trig.wait.max(0.);
+                            trig.fired_once = trig.class == "trigger_once";
+                        }
+                    }
+                }
+                for &old in &trig.npcs_inside {
+                    if !current.contains(&old) {
+                        events.push((trig.entity, "OnEndTouch", Some(old)));
+                    }
+                }
+                trig.npcs_inside = current;
             }
         }
 
@@ -1993,6 +2077,16 @@ impl Simulation {
             _ => {}
         }
 
+        if class.starts_with("filter_") && cmd == "testactivator" {
+            crate::io::handle_filter_test(scene, id, activator, self.time, &mut self.io);
+            return;
+        }
+        if self
+            .npcs
+            .handle_input(scene, id, &class, &cmd, param, &self.killed)
+        {
+            return;
+        }
         // Logic VM entities.
         if let Some(pos) = self.logic.iter().position(|(eid, _)| *eid == id) {
             let mut state = self.logic[pos].1.clone();
@@ -2261,18 +2355,21 @@ impl Simulation {
         // Special point entities.
         match class.as_str() {
             "point_viewcontrol" => match cmd.as_str() {
-                "enable" => {
+                "enable" if self.allow_cameras => {
                     let e = &scene.entities[id];
                     self.active_camera = Some(ActiveCameraState {
                         entity: id,
+                        until: {
+                            let wait = prop_f32(e, "wait", 0.);
+                            (wait > 0. && prop_flags(e) & 8 == 0).then_some(self.time + wait)
+                        },
                         freeze_player: prop_flags(e) & 4 != 0,
                         target: clean_opt(e.property("target")),
                     });
                     self.update_view_camera(scene);
                 }
                 "disable" if self.active_camera.as_ref().is_some_and(|c| c.entity == id) => {
-                    self.active_camera = None;
-                    self.view_cam = None;
+                    self.release_camera();
                 }
                 _ => {}
             },
@@ -2440,6 +2537,7 @@ impl Simulation {
                             let move_to = self.scripted_seqs[ss_idx].move_to;
                             let actor = self.resolve_actor(scene, &actor_name, &[]);
                             if let Some(aid) = actor {
+                                self.npcs.set_scripted(aid, true);
                                 if move_to == 4 {
                                     let target_pos = scene.entities[id].pos;
                                     let target_yaw = scene.entities[id].angles.y;
@@ -2468,6 +2566,9 @@ impl Simulation {
                             let ss = &mut self.scripted_seqs[ss_idx];
                             if ss.active {
                                 let act = ss.actor;
+                                if let Some(aid) = act {
+                                    self.npcs.set_scripted(aid, false);
+                                }
                                 ss.active = false;
                                 ss.moving = false;
                                 self.io
@@ -2674,6 +2775,48 @@ impl Simulation {
         }
     }
 
+    fn update_npcs(&mut self, scene: &mut Scene, dt: f32) {
+        let eye = self.player_pos + Vec3::Z * self.eye_height;
+        let forward = rotation(Vec3::new(self.pitch, self.yaw, 0.)) * Vec3::X;
+        let effects = self
+            .npcs
+            .step(scene, &self.killed, self.player_pos, eye, forward, dt);
+        for (entity, output, actor) in effects.io_events {
+            self.io.fire_output(entity, &output, actor, self.time, None);
+        }
+        self.active_goal = effects.active_goal;
+        if !self.noclip {
+            self.player_vel += effects.player_push;
+            self.health = (self.health - effects.player_damage).max(1.);
+        }
+        for (speaker, text, duration) in effects.subtitles {
+            self.push_subtitle(speaker, text, duration);
+        }
+        for (id, intent) in effects.anim_requests {
+            let Some(a) = self.anims.iter_mut().find(|a| a.entity == id) else {
+                continue;
+            };
+            if a.intent == Some(intent) || intent == NpcAnimIntent::Scripted {
+                continue;
+            }
+            a.intent = Some(intent);
+            let Some(skel) = scene.meshes[a.mesh_id].skeleton.as_ref() else {
+                continue;
+            };
+            let candidates: &[&str] = match intent {
+                NpcAnimIntent::Idle => {
+                    &[&a.default_anim, "ACT_IDLE", "idle", "idle01", "idle_all_01"]
+                }
+                NpcAnimIntent::Walk => &["ACT_WALK", "walk", "walk_all"],
+                NpcAnimIntent::Run => &["ACT_RUN", "run", "run_all"],
+                NpcAnimIntent::Alert => &["ACT_IDLE_ANGRY", "idle_alert"],
+                NpcAnimIntent::Scripted => continue,
+            };
+            if let Some(seq) = candidates.iter().find_map(|n| skel.find_sequence(n)) {
+                a.player.set_sequence(seq, true, 0.18);
+            }
+        }
+    }
     fn update_anims(&mut self, scene: &mut Scene, dt: f32) {
         let mut done_events = Vec::new();
         let mut begun_events = Vec::new();
@@ -2900,6 +3043,7 @@ impl Simulation {
             if done {
                 let post_idle = self.scripted_seqs[idx].post_idle.clone();
                 self.scripted_seqs[idx].active = false;
+                self.npcs.set_scripted(aid, false);
                 if !post_idle.is_empty() {
                     self.set_entity_animation(scene, aid, &post_idle);
                 }
@@ -2980,6 +3124,18 @@ impl Simulation {
             return;
         };
         match target {
+            InteractTarget::Actor(idx) => {
+                if let Some((entity, speaker, line)) =
+                    self.npcs.interact_npc(scene, idx, self.player_pos)
+                {
+                    self.io
+                        .fire_output(entity, "OnPlayerUse", None, self.time, None);
+                    self.io.fire_output(entity, "OnUse", None, self.time, None);
+                    if !line.is_empty() {
+                        self.push_subtitle(Some(speaker), line, 2.7);
+                    }
+                }
+            }
             InteractTarget::Button(idx) => self.press_button(idx, None),
             InteractTarget::Door(idx) => {
                 let Some(door) = self.doors.get_mut(idx) else {
@@ -3101,6 +3257,24 @@ impl Simulation {
             );
         }
 
+        for (idx, agent) in self.npcs.agents.iter().enumerate() {
+            let Some(e) = scene.entities.get(agent.entity) else {
+                continue;
+            };
+            if agent.stationary
+                || agent.scripting
+                || self.killed.contains(&agent.entity)
+                || e.hidden
+            {
+                continue;
+            }
+            let bounds = if agent.flying {
+                scene.bounds(e)
+            } else {
+                player_bounds(e.pos, 70.)
+            };
+            consider(bounds, 44., 116., InteractTarget::Actor(idx));
+        }
         best_ray.or(best_near).map(|(_, tgt)| tgt)
     }
 
@@ -3115,6 +3289,10 @@ impl Simulation {
             return;
         }
         self.prompt = self.find_interact_target(scene).and_then(|tgt| match tgt {
+            InteractTarget::Actor(idx) => Some(format!(
+                "E — обратиться к «{}»",
+                self.npcs.agents.get(idx)?.display_name
+            )),
             InteractTarget::Button(idx) => {
                 let btn = &self.buttons[idx];
                 let e = scene.entities.get(btn.entity)?;

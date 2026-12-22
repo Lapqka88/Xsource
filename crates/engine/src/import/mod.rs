@@ -160,7 +160,10 @@ pub(super) fn apply_brush_entity_flags(e: &mut Entity) {
                 == 1;
         e.solid = lod_solid;
     }
-    if matches!(class.as_str(), "func_brush" | "func_wall_toggle" | "func_monitor") {
+    if matches!(
+        class.as_str(),
+        "func_brush" | "func_wall_toggle" | "func_monitor"
+    ) {
         let solidity = e
             .property("Solidity")
             .and_then(|s| s.trim().parse::<i32>().ok())
@@ -245,8 +248,7 @@ impl Builder {
                 }
             }
         }
-        let is_npc_or_pickup = (class_lower.starts_with("npc_")
-            && class_lower != "npc_furniture")
+        let is_npc_or_pickup = (class_lower.starts_with("npc_") && class_lower != "npc_furniture")
             || matches!(
                 class_lower.as_str(),
                 "generic_actor" | "cycler_actor" | "monster_generic"
@@ -327,22 +329,11 @@ impl Builder {
     }
     fn start(&mut self) {
         let s = &mut self.scene;
-        let master_spawn = s
-            .entities
-            .iter()
-            .find(|e| {
-                e.kind == Kind::Spawn
-                    && e.property("spawnflags")
-                        .and_then(|v| v.trim().parse::<u32>().ok())
-                        .unwrap_or(0)
-                        & 1
-                        != 0
-            })
-            .or_else(|| s.entities.iter().find(|e| e.kind == Kind::Spawn));
-        if let Some(e) = master_spawn {
-            s.camera.pos = e.pos + Vec3::Z * 64.;
-            s.camera.yaw = e.angles.y;
-            s.camera.pitch = e.angles.x.clamp(-89., 89.);
+        if let Some(e) = s.spawn() {
+            let (p, a) = (e.pos, e.angles);
+            s.camera.pos = p + Vec3::Z * 64.;
+            s.camera.yaw = a.y;
+            s.camera.pitch = a.x.clamp(-89., 89.);
         } else if let Some(e) = s.entities.iter().find(|e| {
             matches!(
                 e.property("classname"),

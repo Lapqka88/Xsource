@@ -364,6 +364,34 @@ pub struct Scene {
     pub captions: BTreeMap<String, String>,
 }
 impl Scene {
+    /// script_intro uses multiple composited views that do not correspond
+    /// to navigable world space. Use gameplay starts for this runtime.
+    pub fn has_staged_intro(&self) -> bool {
+        self.entities.iter().any(|e| {
+            e.property("classname")
+                .is_some_and(|s| s.eq_ignore_ascii_case("script_intro"))
+        })
+    }
+    /// In maps with separate cinematic staging, prefer a regular start for
+    /// exploration when the referenced choreography is unavailable.
+    pub fn spawn(&self) -> Option<&Entity> {
+        let mut starts = self
+            .entities
+            .iter()
+            .filter(|e| e.kind == Kind::Spawn && !e.hidden);
+        let first = starts.next()?;
+        if self.has_staged_intro() {
+            return self
+                .entities
+                .iter()
+                .find(|e| e.kind == Kind::Spawn && !e.hidden && crate::io::prop_flags(e) & 1 == 0)
+                .or(Some(first));
+        }
+        self.entities
+            .iter()
+            .find(|e| e.kind == Kind::Spawn && !e.hidden && crate::io::prop_flags(e) & 1 != 0)
+            .or(Some(first))
+    }
     pub fn new(name: &str) -> Self {
         Self {
             name: name.into(),

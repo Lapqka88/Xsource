@@ -217,9 +217,7 @@ fn solid(b: &mut Builder, doc: &Kv, parent: Option<&Entity>) -> bool {
         return invisible;
     }
     let preserve_pivot = parent.is_some_and(|p| {
-        p.property("origin").is_some()
-            && p.property("classname")
-                .is_some_and(preserve_brush_pivot)
+        p.property("origin").is_some() && p.property("classname").is_some_and(preserve_brush_pivot)
     });
     let mut e = parent.cloned().unwrap_or_else(|| {
         Entity::new(

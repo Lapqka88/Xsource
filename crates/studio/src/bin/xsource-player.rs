@@ -497,6 +497,10 @@ impl eframe::App for PlayerApp {
             });
             input.yaw = yaw;
             input.pitch = pitch;
+            if ctx.input(|i| i.key_pressed(Key::Enter)) && self.sim.in_cutscene_camera() {
+                self.sim.release_camera();
+                self.sim.allow_cameras = false;
+            }
             self.sim.step(&mut self.scene, input, dt);
             if let Some(out) = self.audio_out.as_mut() {
                 let cam = self.sim.camera(self.settings.fov);

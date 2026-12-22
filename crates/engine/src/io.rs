@@ -864,7 +864,13 @@ impl LogicEntity {
                     if (v - cmp).abs() <= 1e-4 {
                         io.fire_output(entity_idx, "OnEqualTo", activator, now, Some(&formatted));
                     } else {
-                        io.fire_output(entity_idx, "OnNotEqualTo", activator, now, Some(&formatted));
+                        io.fire_output(
+                            entity_idx,
+                            "OnNotEqualTo",
+                            activator,
+                            now,
+                            Some(&formatted),
+                        );
                         if v < cmp {
                             io.fire_output(
                                 entity_idx,

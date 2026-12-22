@@ -129,7 +129,7 @@ pub fn draw_play_hud(
 
     // Bottom control hints
     let controls = if in_cutscene {
-        format!("Камера сцены  •  {exit_hint}")
+        format!("Enter — вернуть управление  •  {exit_hint}")
     } else if sim.noclip {
         format!(
             "WASD — полёт  •  Пробел/Ctrl — вверх/вниз  •  Shift — быстро  •  E — действие  •  ЛКМ — бросить  •  V — ходьба  •  {exit_hint}"
