@@ -1,5 +1,7 @@
 //! Headless first-person play simulation, Source 1 Entity I/O runtime and prop physics.
+mod collision;
 mod gear;
+mod locomotion;
 mod templates;
 use crate::{
     Bounds, Camera, Entity, Kind, Scene, Vec3,
@@ -32,8 +34,8 @@ pub const NOCLIP_SPEED: f32 = 520.0;
 
 const MAX_DT: f32 = 0.05;
 const FIXED_STEP: f32 = 1.0 / 60.0;
-const INTERACT_RANGE: f32 = 220.0;
-const INTERACT_RAY: f32 = 240.0;
+const INTERACT_RANGE: f32 = 118.0;
+const INTERACT_RAY: f32 = 154.0;
 const PROP_PICKUP_RANGE: f32 = 140.0;
 const PROP_HOLD_DIST: f32 = 62.0;
 const PROP_MAX_PICKUP_MASS: f32 = 55.0;
@@ -316,6 +318,8 @@ pub struct Simulation {
     pub eye_height: f32,
     pub health: f32,
     pub inventory: Inventory,
+    collision: Arc<collision::CollisionIndex>,
+    traversal: locomotion::Traversal,
     pickups: Vec<usize>,
     templates: Vec<templates::Template>,
     spawned_count: usize,
@@ -635,6 +639,8 @@ impl Simulation {
             eye_height: STAND_EYE,
             health: 100.0,
             inventory: Inventory::default(),
+            collision: Arc::new(collision::CollisionIndex::new(scene)),
+            traversal: locomotion::Traversal::new(scene),
             templates: Vec::new(),
             spawned_count: 0,
             pickups: scene
@@ -734,7 +740,9 @@ impl Simulation {
             for lift in [0., 0.25, 2., STEP_HEIGHT] {
                 let pos = anchor + *offset + Vec3::Z * lift;
                 if pos.is_finite()
-                    && !collides_excluding(scene, player_bounds(pos, height), None, None)
+                    && !self
+                        .collision
+                        .player(scene, player_bounds(pos, height), None, None)
                 {
                     self.player_pos = pos;
                     self.player_vel = transfer.velocity;
@@ -830,6 +838,7 @@ impl Simulation {
         }
         if input.toggle_noclip {
             self.noclip = !self.noclip;
+            self.traversal.detach();
             self.player_vel = Vec3::ZERO;
             self.grounded = false;
         }
@@ -1230,7 +1239,7 @@ impl Simulation {
         if want_crouch {
             self.crouching = true;
         } else if self.crouching
-            && !collides_excluding(
+            && !self.collision.player(
                 scene,
                 player_bounds(self.player_pos, STAND_HEIGHT),
                 self.held_prop,
@@ -1241,6 +1250,10 @@ impl Simulation {
         }
 
         let height = self.height();
+        if !frozen && self.special_movement(scene, input, dt) {
+            self.post_movement(scene, height, dt);
+            return;
+        }
         let mut wish = flat_forward * move_fwd + flat_right * move_right;
         if wish.length_squared() > 1.0 {
             wish = wish.normalize();
@@ -1262,12 +1275,22 @@ impl Simulation {
             self.player_vel.z = self.jump_speed;
             self.grounded = false;
         }
-        self.player_vel.z -= self.gravity * dt;
+        self.player_vel.z = (self.player_vel.z - self.gravity * dt).max(-1650.);
 
         self.move_horizontal(scene, Vec3::X * (self.player_vel.x * dt), height);
         self.move_horizontal(scene, Vec3::Y * (self.player_vel.y * dt), height);
+        let falling = -self.player_vel.z;
         self.move_vertical(scene, self.player_vel.z * dt, height);
+        if self.grounded && falling > 630. {
+            self.inventory
+                .damage(&mut self.health, (falling - 630.) * 0.16);
+        } else if self.player_pos.z < -32768. {
+            self.health = 0.;
+        }
+        self.post_movement(scene, height, dt);
+    }
 
+    fn post_movement(&mut self, scene: &mut Scene, height: f32, dt: f32) {
         self.update_held_prop(scene);
         self.update_props(scene, dt);
         self.collect_items(scene);
@@ -1282,19 +1305,22 @@ impl Simulation {
             return;
         }
         let next = self.player_pos + delta;
-        if !collides_excluding(scene, player_bounds(next, height), self.held_prop, None) {
+        if !self
+            .collision
+            .player(scene, player_bounds(next, height), self.held_prop, None)
+        {
             self.player_pos = next;
             return;
         }
         if self.grounded {
             let raised_origin = self.player_pos + Vec3::Z * STEP_HEIGHT;
             let raised_next = next + Vec3::Z * STEP_HEIGHT;
-            if !collides_excluding(
+            if !self.collision.player(
                 scene,
                 player_bounds(raised_origin, height),
                 self.held_prop,
                 None,
-            ) && !collides_excluding(
+            ) && !self.collision.player(
                 scene,
                 player_bounds(raised_next, height),
                 self.held_prop,
@@ -1304,7 +1330,7 @@ impl Simulation {
                 let mut hi = STEP_HEIGHT;
                 for _ in 0..7 {
                     let mid = (lo + hi) * 0.5;
-                    if collides_excluding(
+                    if self.collision.player(
                         scene,
                         player_bounds(next + Vec3::Z * mid, height),
                         self.held_prop,
@@ -1319,7 +1345,7 @@ impl Simulation {
                 return;
             }
         }
-        if collides_excluding(
+        if self.collision.player(
             scene,
             player_bounds(self.player_pos, height),
             self.held_prop,
@@ -1331,7 +1357,7 @@ impl Simulation {
         let mut hi = 1.0_f32;
         for _ in 0..6 {
             let mid = (lo + hi) * 0.5;
-            if collides_excluding(
+            if self.collision.player(
                 scene,
                 player_bounds(self.player_pos + delta * mid, height),
                 self.held_prop,
@@ -1353,7 +1379,10 @@ impl Simulation {
 
     fn move_vertical(&mut self, scene: &Scene, dz: f32, height: f32) {
         let next = self.player_pos + Vec3::Z * dz;
-        if !collides_excluding(scene, player_bounds(next, height), self.held_prop, None) {
+        if !self
+            .collision
+            .player(scene, player_bounds(next, height), self.held_prop, None)
+        {
             self.player_pos = next;
             self.grounded = false;
             return;
@@ -1364,7 +1393,7 @@ impl Simulation {
         } else {
             self.player_vel.z = 0.0;
         }
-        if collides_excluding(
+        if self.collision.player(
             scene,
             player_bounds(self.player_pos, height),
             self.held_prop,
@@ -1376,7 +1405,7 @@ impl Simulation {
         let mut hi = 1.0_f32;
         for _ in 0..7 {
             let mid = (lo + hi) * 0.5;
-            if collides_excluding(
+            if self.collision.player(
                 scene,
                 player_bounds(self.player_pos + Vec3::Z * (dz * mid), height),
                 self.held_prop,
@@ -1559,7 +1588,7 @@ impl Simulation {
                         && self.player_pos.z <= old_bounds.max.z + 8.0;
                     if over_xy && on_top {
                         let candidate = self.player_pos + delta;
-                        if !collides_excluding(
+                        if !self.collision.player(
                             scene,
                             player_bounds(candidate, self.height()),
                             Some(entity_id),
@@ -1732,7 +1761,7 @@ impl Simulation {
                 min: center - half,
                 max: center + half,
             };
-            if !collides_excluding(scene, b, Some(held_id), None) {
+            if !self.collision.body(scene, b, Some(held_id), None) {
                 best_dist = d;
                 break;
             }
@@ -1798,7 +1827,7 @@ impl Simulation {
                     min: pos + Vec3::X * dx + offset - half,
                     max: pos + Vec3::X * dx + offset + half,
                 };
-                if !collides_excluding(scene, test, Some(entity_id), None) {
+                if !self.collision.body(scene, test, Some(entity_id), None) {
                     pos.x += dx;
                 } else {
                     vel.x = -vel.x * 0.28;
@@ -1811,7 +1840,7 @@ impl Simulation {
                     min: pos + Vec3::Y * dy + offset - half,
                     max: pos + Vec3::Y * dy + offset + half,
                 };
-                if !collides_excluding(scene, test, Some(entity_id), None) {
+                if !self.collision.body(scene, test, Some(entity_id), None) {
                     pos.y += dy;
                 } else {
                     vel.y = -vel.y * 0.28;
@@ -1824,7 +1853,7 @@ impl Simulation {
                     min: pos + Vec3::Z * dz + offset - half,
                     max: pos + Vec3::Z * dz + offset + half,
                 };
-                if !collides_excluding(scene, test, Some(entity_id), None) {
+                if !self.collision.body(scene, test, Some(entity_id), None) {
                     pos.z += dz;
                 } else {
                     if dz < 0.0 {
@@ -1837,7 +1866,7 @@ impl Simulation {
                                 min: pos + Vec3::Z * (dz * mid) + offset - half,
                                 max: pos + Vec3::Z * (dz * mid) + offset + half,
                             };
-                            if collides_excluding(scene, tb, Some(entity_id), None) {
+                            if self.collision.body(scene, tb, Some(entity_id), None) {
                                 hi = mid;
                             } else {
                                 lo = mid;
@@ -3381,16 +3410,30 @@ impl Simulation {
         let mut best_near: Option<(f32, InteractTarget)> = None;
 
         let mut consider = |b: Bounds, range_near: f32, range_ray: f32, tgt: InteractTarget| {
+            let id = match tgt {
+                InteractTarget::Door(i) => self.doors[i].entity,
+                InteractTarget::Actor(i) => self.npcs.agents[i].entity,
+                InteractTarget::Button(i) => self.buttons[i].entity,
+                InteractTarget::Prop(i) => self.props[i].entity,
+            };
             if let Some(t) = b.ray(eye, dir)
                 && t <= range_ray
                 && best_ray.is_none_or(|(bt, _)| t < bt)
+                && gear::clear_path(scene, eye, eye + dir * t, Some(id))
             {
                 best_ray = Some((t, tgt));
             }
             let closest = eye.clamp(b.min, b.max);
             let dist = closest.distance(eye);
-            if dist <= range_near && best_near.is_none_or(|(bd, _)| dist < bd) {
-                best_near = Some((dist, tgt));
+            let facing = (b.center() - eye).normalize_or_zero().dot(dir);
+            let score = dist * (1. + 2. * (1. - facing));
+            if best_ray.is_none()
+                && dist <= range_near
+                && facing > 0.62
+                && best_near.is_none_or(|(bd, _)| score < bd)
+                && gear::clear_path(scene, eye, closest, Some(id))
+            {
+                best_near = Some((score, tgt));
             }
         };
 
@@ -3511,7 +3554,11 @@ impl Simulation {
             InteractTarget::Prop(idx) => {
                 let p = &self.props[idx];
                 let e = scene.entities.get(p.entity)?;
-                Some(format!("E — взять «{}»", e.name))
+                Some(if e.name.starts_with("prop_") {
+                    "E — взять предмет".into()
+                } else {
+                    format!("E — взять «{}»", e.name)
+                })
             }
         });
     }
@@ -3562,45 +3609,6 @@ fn aabb_intersects(a: Bounds, b: Bounds) -> bool {
         && a.max.y > b.min.y
         && a.min.z < b.max.z
         && a.max.z > b.min.z
-}
-
-fn collides_excluding(
-    scene: &Scene,
-    pbox: Bounds,
-    exclude_a: Option<usize>,
-    exclude_b: Option<usize>,
-) -> bool {
-    for (idx, e) in scene.entities.iter().enumerate() {
-        if Some(idx) == exclude_a || Some(idx) == exclude_b {
-            continue;
-        }
-        if !e.solid || e.hidden || e.kind == Kind::Trigger {
-            continue;
-        }
-        let Some(mesh_id) = e.mesh else {
-            continue;
-        };
-        let Some(mesh) = scene.meshes.get(mesh_id) else {
-            continue;
-        };
-        let b = scene.bounds(e);
-        if !aabb_intersects(pbox, b) {
-            continue;
-        }
-        if mesh_id == 0 && e.angles.length_squared() < 1e-6 {
-            return true;
-        }
-        let world = e.transform();
-        for tri in mesh.indices.as_chunks::<3>().0 {
-            let a = world.transform_point3(mesh.vertices[tri[0] as usize].pos);
-            let b = world.transform_point3(mesh.vertices[tri[1] as usize].pos);
-            let c = world.transform_point3(mesh.vertices[tri[2] as usize].pos);
-            if aabb_triangle_intersects(pbox, a, b, c) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 fn aabb_triangle_intersects(box_bounds: Bounds, a: Vec3, b: Vec3, c: Vec3) -> bool {

@@ -240,6 +240,23 @@ fn solid(b: &mut Builder, doc: &Kv, parent: Option<&Entity>) -> bool {
     }
     e.mesh = Some(b.push_mesh(mesh));
     apply_brush_entity_flags(&mut e);
+    if parent.is_none() && invisible {
+        e.hidden = true;
+        e.solid = planes.iter().any(|plane| {
+            matches!(
+                plane
+                    .doc
+                    .get_str("material")
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "tools/toolsplayerclip"
+                    | "tools/toolsclip"
+                    | "tools/toolsnodraw"
+                    | "tools/toolsblockbullets"
+            )
+        });
+    }
     b.scene.entities.push(e);
     true
 }

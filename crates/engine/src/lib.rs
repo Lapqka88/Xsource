@@ -11,5 +11,7 @@ pub mod npc;
 pub mod project;
 mod scene;
 pub mod sim;
+mod spatial;
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 pub use scene::*;
+pub use spatial::*;

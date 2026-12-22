@@ -94,6 +94,23 @@ pub fn draw_play_hud(
         return;
     }
     let inv = &sim.inventory;
+    if sim.underwater() && !paused {
+        painter.rect_filled(rect, 0., Color32::from_rgba_unmultiplied(12, 82, 112, 85));
+        draw_badge_centered(
+            painter,
+            c + egui::vec2(0., 62.),
+            &format!("Воздух   {:.0} с", sim.air_seconds()),
+            TEXT_MUTED,
+        );
+    }
+    if sim.on_ladder() && !paused {
+        draw_badge_centered(
+            painter,
+            c + egui::vec2(0., 62.),
+            "W / S — по лестнице     Пробел — спрыгнуть",
+            TEXT_MUTED,
+        );
+    }
     if !paused && !in_cutscene {
         if inv.hurt_feedback > 0. {
             painter.rect_filled(

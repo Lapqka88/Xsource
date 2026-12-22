@@ -213,6 +213,25 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
     let mut terrain_count = 0;
     let mut chunks = BTreeMap::<[i32; 3], Mesh>::new();
     ensure!(!models.is_empty(), "BSP без worldspawn");
+    match super::volumes::load(&map, models[0].head_node, &planes, &l, use_hdr) {
+        Ok(space) => {
+            let liquids = space
+                .hulls
+                .iter()
+                .filter(|h| matches!(h.kind, crate::Volume::Water | crate::Volume::Slime))
+                .count();
+            b.scene.notes.push(format!(
+                "Объёмы: {}  •  жидкость: {liquids}  •  световые пробы: {}",
+                space.hulls.len(),
+                space.probes.len()
+            ));
+            b.scene.space = Arc::new(space);
+        }
+        Err(err) => b
+            .scene
+            .notes
+            .push(format!("Столкновения по треугольникам: {err}")),
+    }
     for (i, model) in models.iter().enumerate() {
         let mut sub = Mesh::default();
         let mut parent = objects

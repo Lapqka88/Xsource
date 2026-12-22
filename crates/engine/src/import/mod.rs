@@ -3,6 +3,7 @@ mod assets;
 mod bsp;
 mod content;
 mod vmf;
+mod volumes;
 use crate::{Entity, Kind, Mesh, Scene, Vec3, rotation};
 use anyhow::{Context, Result, bail, ensure};
 pub use assets::parse_phy_properties;

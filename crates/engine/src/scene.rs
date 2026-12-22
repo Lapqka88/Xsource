@@ -404,6 +404,8 @@ pub struct Scene {
     pub captions: BTreeMap<String, String>,
     #[serde(skip)]
     pub environment: Environment,
+    #[serde(skip)]
+    pub space: Arc<crate::MapSpace>,
 }
 #[derive(Debug, Clone, Copy)]
 pub struct RayHit {
@@ -458,6 +460,7 @@ impl Scene {
             audio_clips: BTreeMap::new(),
             captions: BTreeMap::new(),
             environment: Environment::default(),
+            space: Arc::default(),
         }
     }
     pub fn empty_level() -> Self {
@@ -574,6 +577,7 @@ impl Scene {
         hit
     }
     pub fn validate(&self) -> Result<()> {
+        self.space.validate()?;
         ensure!(
             !self.materials.is_empty() && self.meshes.len() >= 2,
             "Missing base geometry"
@@ -725,9 +729,19 @@ impl Scene {
             let extended = !details.is_empty()
                 || self.environment.skybox.is_some()
                 || self.environment.fog.is_some();
-            out.write_all(if extended { b"XSC3" } else { b"XSC2" })?;
+            let has_space = !self.space.is_empty();
+            out.write_all(if has_space {
+                b"XSC4"
+            } else if extended {
+                b"XSC3"
+            } else {
+                b"XSC2"
+            })?;
             let mut zip = ZlibEncoder::new(out, Compression::fast());
-            if extended {
+            if has_space {
+                bincode::options()
+                    .serialize_into(&mut zip, &(self, &self.environment, details, &self.space))?;
+            } else if extended {
                 bincode::options().serialize_into(&mut zip, &(self, &self.environment, details))?;
             } else {
                 bincode::options().serialize_into(&mut zip, self)?;
@@ -768,15 +782,18 @@ impl Scene {
         let mut magic = [0; 4];
         input.read_exact(&mut magic)?;
         ensure!(
-            matches!(&magic, b"XSC3" | b"XSC2" | b"XSC1"),
+            matches!(&magic, b"XSC4" | b"XSC3" | b"XSC2" | b"XSC1"),
             "Unknown Xscene version"
         );
         let mut stream = BufReader::new(ZlibDecoder::new(input));
         let opts = bincode::options().with_limit(1024 * 1024 * 1024);
-        let s = if &magic == b"XSC3" {
+        let s = if matches!(&magic, b"XSC3" | b"XSC4") {
             let (mut scene, env, details): (Scene, Environment, Vec<(u32, MaterialDetail)>) =
                 opts.deserialize_from(&mut stream)?;
             scene.environment = env;
+            if &magic == b"XSC4" {
+                scene.space = opts.deserialize_from(&mut stream)?;
+            }
             let mut last = None;
             for (index, detail) in details {
                 ensure!(
@@ -823,6 +840,7 @@ impl Scene {
                 audio_clips: BTreeMap::new(),
                 captions: BTreeMap::new(),
                 environment: Environment::default(),
+                space: Arc::default(),
             }
         };
         ensure!(stream.read(&mut [0])? == 0, "Unexpected scene data");
