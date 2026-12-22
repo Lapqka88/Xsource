@@ -168,9 +168,10 @@ impl PlayerApp {
             .wgpu_render_state
             .clone()
             .ok_or("Требуется wgpu backend для Xsource Player")?;
-        let gpu_name = render_state.adapter.get_info().name;
-        let mut renderer = Renderer::new(&render_state.device, &render_state.queue);
-        renderer.resize([800, 600]);
+        let info = render_state.adapter.get_info();
+        let gpu_name = info.name.clone();
+        let mut renderer = Renderer::new(&render_state.device, &render_state.queue, &info);
+        renderer.resize_scaled([800, 600], xsource_renderer::UpscaleMode::Off);
         renderer.upload(&scene)?;
         let tex_id = render_state.renderer.write().register_native_texture(
             &render_state.device,
@@ -382,7 +383,7 @@ impl eframe::App for PlayerApp {
             let ppp = ctx.pixels_per_point();
             let px_w = (rect.width() * ppp).round().clamp(64.0, 8192.0) as u32;
             let px_h = (rect.height() * ppp).round().clamp(64.0, 8192.0) as u32;
-            if self.renderer.resize([px_w, px_h]) {
+            if self.renderer.resize_scaled([px_w, px_h], self.options.upscale) {
                 self.render_state
                     .renderer
                     .write()
@@ -498,6 +499,21 @@ impl eframe::App for PlayerApp {
                         egui::Slider::new(&mut self.options.exposure, 0.2..=3.0).text("Экспозиция"),
                     );
                     ui.add(egui::Slider::new(&mut self.settings.fov, 40.0..=115.0).text("FOV °"));
+                    let rt_avail = self.renderer.capabilities().ray_tracing;
+                    ui.separator();
+                    ui.label(RichText::new("RTX и апскейлинг").strong());
+                    ui.add_enabled_ui(rt_avail, |ui| {
+                        ui.checkbox(&mut self.options.rtx_shadows, "RTX Тени");
+                        ui.checkbox(&mut self.options.rtx_reflections, "RTX Отражения");
+                        ui.checkbox(&mut self.options.rtx_gi, "RTX GI");
+                    });
+                    egui::ComboBox::from_id_salt("player_upscale")
+                        .selected_text(self.options.upscale.title())
+                        .show_ui(ui, |ui| {
+                            for mode in xsource_renderer::UpscaleMode::ALL {
+                                ui.selectable_value(&mut self.options.upscale, mode, mode.title());
+                            }
+                        });
                     ui.separator();
                     if ui.button("Выход").clicked() {
                         quit = true;
@@ -583,12 +599,16 @@ fn draw_badge_centered(painter: &egui::Painter, center: Pos2, text: &str, border
 fn main() -> Result<()> {
     let args = parse_args()?;
     let (project, scene, level_idx) = discover_initial(&args)?;
+    let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
+    if let egui_wgpu::WgpuSetup::CreateNew(ref mut create) = wgpu_options.wgpu_setup {
+        create.device_descriptor = Arc::new(xsource_renderer::device_descriptor);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Xsource Player")
             .with_inner_size([args.size[0] as f32, args.size[1] as f32])
             .with_min_inner_size([800.0, 600.0]),
-        wgpu_options: egui_wgpu::WgpuConfiguration::default(),
+        wgpu_options,
         ..Default::default()
     };
     eframe::run_native(

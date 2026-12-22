@@ -145,9 +145,10 @@ impl StudioApp {
             .wgpu_render_state
             .clone()
             .ok_or("Требуется wgpu backend для Xsource Studio")?;
-        let gpu_name = render_state.adapter.get_info().name;
-        let mut renderer = Renderer::new(&render_state.device, &render_state.queue);
-        renderer.resize([800, 500]);
+        let info = render_state.adapter.get_info();
+        let gpu_name = info.name.clone();
+        let mut renderer = Renderer::new(&render_state.device, &render_state.queue, &info);
+        renderer.resize_scaled([800, 500], args.options.upscale);
         let tex_id = render_state.renderer.write().register_native_texture(
             &render_state.device,
             renderer.view(),
@@ -967,13 +968,18 @@ impl eframe::App for StudioApp {
         project_ui::modals(self, &ctx);
 
         self.frame_count = self.frame_count.saturating_add(1);
+        let capture_wait = if self.options.upscale.is_temporal() || self.options.rtx_enabled() {
+            12
+        } else {
+            4
+        };
         if let Some(path) = self.ui_capture.clone() {
             if self.capture_done.load(Ordering::Acquire) {
                 if let Some(err) = self.capture_error.lock().unwrap().take() {
                     eprintln!("ui-capture error: {err}");
                 }
                 ctx.send_viewport_cmd(ViewportCommand::Close);
-            } else if self.frame_count >= 4 && !self.capture_sent {
+            } else if self.frame_count >= capture_wait && !self.capture_sent {
                 self.capture_sent = true;
                 let done = Arc::clone(&self.capture_done);
                 let err_slot = Arc::clone(&self.capture_error);
@@ -999,12 +1005,16 @@ impl eframe::App for StudioApp {
 }
 
 pub(super) fn run(args: &Args, scene: Scene) -> Result<()> {
+    let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
+    if let egui_wgpu::WgpuSetup::CreateNew(ref mut create) = wgpu_options.wgpu_setup {
+        create.device_descriptor = Arc::new(xsource_renderer::device_descriptor);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Xsource Studio")
             .with_inner_size([args.size[0] as f32, args.size[1] as f32])
             .with_min_inner_size([960.0, 600.0]),
-        wgpu_options: egui_wgpu::WgpuConfiguration::default(),
+        wgpu_options,
         ..Default::default()
     };
     let args_owned = args.clone();

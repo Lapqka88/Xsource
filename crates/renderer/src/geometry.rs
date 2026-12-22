@@ -1,38 +1,142 @@
 use anyhow::{Result, ensure};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
-use std::ops::Range;
+use std::{
+    collections::{HashMap, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
+    ops::Range,
+};
 use wgpu::{
-    Buffer, BufferUsages as Usage, Device, Queue, RenderPass, VertexBufferLayout, util::DeviceExt,
+    AccelerationStructureFlags, AccelerationStructureGeometryFlags,
+    AccelerationStructureUpdateMode, Blas, BlasBuildEntry, BlasGeometries,
+    BlasGeometrySizeDescriptors, BlasTriangleGeometry, BlasTriangleGeometrySizeDescriptor, Buffer,
+    BufferUsages as Usage, CommandEncoder, CreateBlasDescriptor, CreateTlasDescriptor, Device,
+    Queue, RenderPass, Tlas, TlasInstance, VertexAttribute, VertexBufferLayout, VertexFormat,
+    util::DeviceExt,
 };
 use xsource::{Camera, Kind, Scene};
 
+/// 48-byte aligned vertex shared by rasterization and ray-tracing storage reads.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Vertex {
-    pos: [f32; 3],
-    normal: [f32; 3],
-    uv: [f32; 2],
-    lm: [f32; 2],
-    material: u32,
+    pos: [f32; 3],    // offset 0
+    material: u32,    // offset 12
+    normal: [f32; 3], // offset 16
+    _pad: u32,        // offset 28
+    uv: [f32; 2],     // offset 32
+    lm: [f32; 2],     // offset 40
 }
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Instance {
-    model: [[f32; 4]; 4],
-    tint: [f32; 4],
-    meta: [u32; 2],
+    model: [[f32; 4]; 4],      // offset 0
+    prev_model: [[f32; 4]; 4], // offset 64
+    tint: [f32; 4],            // offset 128
+    meta: [u32; 2],            // offset 144
 }
+
+/// 96-byte aligned metadata per TLAS instance for ray-hit shading.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct RtInstanceMeta {
+    pub model: [[f32; 4]; 4], // offset 0
+    pub tint: [f32; 4],       // offset 64
+    pub meta: [u32; 4],       // offset 80: [first_vertex, first_index, material_override, mesh_id]
+}
+
+const VERTEX_ATTRS: [VertexAttribute; 5] = [
+    VertexAttribute {
+        format: VertexFormat::Float32x3,
+        offset: 0,
+        shader_location: 0,
+    },
+    VertexAttribute {
+        format: VertexFormat::Uint32,
+        offset: 12,
+        shader_location: 4,
+    },
+    VertexAttribute {
+        format: VertexFormat::Float32x3,
+        offset: 16,
+        shader_location: 1,
+    },
+    VertexAttribute {
+        format: VertexFormat::Float32x2,
+        offset: 32,
+        shader_location: 2,
+    },
+    VertexAttribute {
+        format: VertexFormat::Float32x2,
+        offset: 40,
+        shader_location: 3,
+    },
+];
+
+const INSTANCE_ATTRS: [VertexAttribute; 10] = [
+    VertexAttribute {
+        format: VertexFormat::Float32x4,
+        offset: 0,
+        shader_location: 5,
+    },
+    VertexAttribute {
+        format: VertexFormat::Float32x4,
+        offset: 16,
+        shader_location: 6,
+    },
+    VertexAttribute {
+        format: VertexFormat::Float32x4,
+        offset: 32,
+        shader_location: 7,
+    },
+    VertexAttribute {
+        format: VertexFormat::Float32x4,
+        offset: 48,
+        shader_location: 8,
+    },
+    VertexAttribute {
+        format: VertexFormat::Float32x4,
+        offset: 64,
+        shader_location: 11,
+    },
+    VertexAttribute {
+        format: VertexFormat::Float32x4,
+        offset: 80,
+        shader_location: 12,
+    },
+    VertexAttribute {
+        format: VertexFormat::Float32x4,
+        offset: 96,
+        shader_location: 13,
+    },
+    VertexAttribute {
+        format: VertexFormat::Float32x4,
+        offset: 112,
+        shader_location: 14,
+    },
+    VertexAttribute {
+        format: VertexFormat::Float32x4,
+        offset: 128,
+        shader_location: 9,
+    },
+    VertexAttribute {
+        format: VertexFormat::Uint32x2,
+        offset: 144,
+        shader_location: 10,
+    },
+];
+
 pub const LAYOUTS: [Option<VertexBufferLayout<'static>>; 2] = [
     Some(VertexBufferLayout {
         array_stride: size_of::<Vertex>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x2,4=>Uint32],
+        attributes: &VERTEX_ATTRS,
     }),
     Some(VertexBufferLayout {
         array_stride: size_of::<Instance>() as u64,
         step_mode: wgpu::VertexStepMode::Instance,
-        attributes: &wgpu::vertex_attr_array![5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Uint32x2],
+        attributes: &INSTANCE_ATTRS,
     }),
 ];
 
@@ -43,6 +147,7 @@ pub fn buffer<T: Pod>(d: &Device, label: &str, usage: Usage, data: &[T]) -> Buff
         usage,
     })
 }
+
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Stats {
     pub draws: usize,
@@ -50,30 +155,51 @@ pub struct Stats {
     pub visible: usize,
     pub total: usize,
 }
+
 struct Span {
     first: i32,
+    vertex_count: u32,
     indices: Range<u32>,
     instances: Range<u32>,
     shadow: Range<u32>,
+    blas: Option<Blas>,
 }
+
+pub struct RtResources {
+    pub tlas: Tlas,
+    pub instances: Buffer,
+    max_instances: u32,
+    signature: u64,
+    built_once: bool,
+    meta_scratch: Vec<RtInstanceMeta>,
+}
+
 pub struct Geometry {
-    vertices: Buffer,
-    indices: Buffer,
+    pub vertices: Buffer,
+    pub indices: Buffer,
     instances: Buffer,
     spans: Vec<Span>,
     batches: Vec<Vec<(Instance, bool, bool)>>,
     upload: Vec<Instance>,
+    prev_models: HashMap<usize, Mat4>,
+    pub rt: Option<RtResources>,
 }
+
 fn planes(m: Mat4) -> [Vec4; 6] {
     let [x, y, z, w] = m.transpose().to_cols_array_2d().map(Vec4::from_array);
     [w + x, w - x, w + y, w - y, z, w - z]
 }
+
 fn visible(p: &[Vec4; 6], c: Vec3, extent: Vec3) -> bool {
     p.iter()
         .all(|a| a.dot(c.extend(1.)) + a.truncate().abs().dot(extent) >= 0.)
 }
+
 impl Geometry {
-    pub fn new(d: &Device, s: &Scene) -> Result<Self> {
+    pub fn new(d: &Device, q: &Queue, s: &Scene, rt_enabled: bool) -> Result<Self> {
+        const _: () = assert!(size_of::<Vertex>() == 48);
+        const _: () = assert!(size_of::<RtInstanceMeta>() == 96);
+
         let mut v = Vec::new();
         let mut idx = Vec::new();
         let mut spans = Vec::new();
@@ -82,17 +208,20 @@ impl Geometry {
             let start = idx.len() as u32;
             v.extend(m.vertices.iter().map(|a| Vertex {
                 pos: a.pos.to_array(),
+                material: a.material,
                 normal: a.normal.to_array(),
+                _pad: 0,
                 uv: a.uv.to_array(),
                 lm: a.lm.to_array(),
-                material: a.material,
             }));
             idx.extend_from_slice(&m.indices);
             spans.push(Span {
                 first,
+                vertex_count: m.vertices.len() as u32,
                 indices: start..idx.len() as u32,
                 instances: 0..0,
                 shadow: 0..0,
+                blas: None,
             });
         }
         let limit = d.limits().max_buffer_size as usize;
@@ -100,17 +229,224 @@ impl Geometry {
             size_of_val(v.as_slice()) <= limit && size_of_val(idx.as_slice()) <= limit,
             "Mesh data exceeds GPU buffer limit"
         );
+
+        let mut v_usage = Usage::VERTEX;
+        let mut i_usage = Usage::INDEX;
+        if rt_enabled {
+            v_usage |= Usage::STORAGE | Usage::BLAS_INPUT;
+            i_usage |= Usage::STORAGE | Usage::BLAS_INPUT;
+        }
+        let vertices = buffer(d, "Geometry", v_usage, &v);
+        let indices = buffer(d, "Indices", i_usage, &idx);
+
+        let rt = if rt_enabled {
+            let mut descs = Vec::with_capacity(spans.len());
+            for span in &mut spans {
+                if span.indices.is_empty() || span.vertex_count == 0 {
+                    descs.push(None);
+                    continue;
+                }
+                let size_desc = BlasTriangleGeometrySizeDescriptor {
+                    vertex_format: VertexFormat::Float32x3,
+                    vertex_count: span.vertex_count,
+                    index_format: Some(wgpu::IndexFormat::Uint32),
+                    index_count: Some(span.indices.len() as u32),
+                    flags: AccelerationStructureGeometryFlags::OPAQUE,
+                };
+                let blas = d.create_blas(
+                    &CreateBlasDescriptor {
+                        label: Some("Mesh BLAS"),
+                        flags: AccelerationStructureFlags::PREFER_FAST_TRACE,
+                        update_mode: AccelerationStructureUpdateMode::Build,
+                    },
+                    BlasGeometrySizeDescriptors::Triangles {
+                        descriptors: vec![size_desc.clone()],
+                    },
+                );
+                span.blas = Some(blas);
+                descs.push(Some(size_desc));
+            }
+            let mut entries = Vec::new();
+            let mut geom_lists = Vec::with_capacity(spans.len());
+            for (span, size_opt) in spans.iter().zip(descs.iter()) {
+                if let (Some(_), Some(size_desc)) = (&span.blas, size_opt) {
+                    geom_lists.push(Some(vec![BlasTriangleGeometry {
+                        size: size_desc,
+                        vertex_buffer: &vertices,
+                        first_vertex: span.first as u32,
+                        vertex_stride: size_of::<Vertex>() as u64,
+                        index_buffer: Some(&indices),
+                        first_index: Some(span.indices.start),
+                        transform_buffer: None,
+                        transform_buffer_offset: None,
+                    }]));
+                } else {
+                    geom_lists.push(None);
+                }
+            }
+            for (span, gl) in spans.iter().zip(geom_lists.iter()) {
+                if let (Some(blas), Some(g)) = (&span.blas, gl) {
+                    entries.push(BlasBuildEntry {
+                        blas,
+                        geometry: BlasGeometries::TriangleGeometries(
+                            g.iter()
+                                .map(|b| BlasTriangleGeometry {
+                                    size: b.size,
+                                    vertex_buffer: b.vertex_buffer,
+                                    first_vertex: b.first_vertex,
+                                    vertex_stride: b.vertex_stride,
+                                    index_buffer: b.index_buffer,
+                                    first_index: b.first_index,
+                                    transform_buffer: None,
+                                    transform_buffer_offset: None,
+                                })
+                                .collect(),
+                        ),
+                    });
+                }
+            }
+            if !entries.is_empty() {
+                let mut encoder = d.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Build BLAS"),
+                });
+                encoder.build_acceleration_structures(entries.iter(), std::iter::empty());
+                q.submit([encoder.finish()]);
+            }
+
+            let max_limit = d.limits().max_tlas_instance_count.max(1);
+            let max_instances =
+                (s.entities.len().max(64).next_power_of_two() as u32).min(max_limit);
+            let tlas = d.create_tlas(&CreateTlasDescriptor {
+                label: Some("Scene TLAS"),
+                max_instances,
+                flags: AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: AccelerationStructureUpdateMode::Build,
+            });
+            let inst_buf = rt_instance_buffer(d, max_instances as usize);
+            Some(RtResources {
+                tlas,
+                instances: inst_buf,
+                max_instances,
+                signature: 0,
+                built_once: false,
+                meta_scratch: Vec::new(),
+            })
+        } else {
+            None
+        };
+
         let batches = vec![vec![]; s.meshes.len()];
         let instances = instance_buffer(d, s.entities.len());
         Ok(Self {
-            vertices: buffer(d, "Geometry", Usage::VERTEX, &v),
-            indices: buffer(d, "Indices", Usage::INDEX, &idx),
+            vertices,
+            indices,
             instances,
             spans,
             batches,
             upload: vec![],
+            prev_models: HashMap::new(),
+            rt,
         })
     }
+
+    pub fn update_rt(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        encoder: &mut CommandEncoder,
+        s: &Scene,
+    ) -> bool {
+        let Some(rt) = self.rt.as_mut() else {
+            return false;
+        };
+        let mut hasher = DefaultHasher::new();
+        let mut count = 0usize;
+        for (id, e) in s.entities.iter().enumerate() {
+            let Some(i) = e.mesh else { continue };
+            if e.hidden || e.kind == Kind::Trigger {
+                continue;
+            }
+            if self.spans.get(i).and_then(|sp| sp.blas.as_ref()).is_none() {
+                continue;
+            }
+            id.hash(&mut hasher);
+            i.hash(&mut hasher);
+            let world = e.transform();
+            for f in world.to_cols_array() {
+                f.to_bits().hash(&mut hasher);
+            }
+            for f in e.tint.to_array() {
+                f.to_bits().hash(&mut hasher);
+            }
+            e.material.unwrap_or(u32::MAX).hash(&mut hasher);
+            count += 1;
+        }
+        count.hash(&mut hasher);
+        let sig = hasher.finish();
+        if rt.built_once && sig == rt.signature {
+            return false;
+        }
+
+        let mut recreated = false;
+        let max_limit = d.limits().max_tlas_instance_count.max(1);
+        let needed = (count.max(64).next_power_of_two() as u32).min(max_limit);
+        if needed > rt.max_instances {
+            rt.max_instances = needed;
+            rt.tlas = d.create_tlas(&CreateTlasDescriptor {
+                label: Some("Scene TLAS"),
+                max_instances: needed,
+                flags: AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: AccelerationStructureUpdateMode::Build,
+            });
+            rt.instances = rt_instance_buffer(d, needed as usize);
+            recreated = true;
+        }
+
+        rt.meta_scratch.clear();
+        let mut slot = 0usize;
+        for e in &s.entities {
+            if slot >= rt.max_instances as usize {
+                break;
+            }
+            let Some(i) = e.mesh else { continue };
+            if e.hidden || e.kind == Kind::Trigger {
+                continue;
+            }
+            let Some(span) = self.spans.get(i) else {
+                continue;
+            };
+            let Some(blas) = &span.blas else {
+                continue;
+            };
+            let world = e.transform();
+            let row_major = world.transpose().to_cols_array();
+            let mut transform = [0.0_f32; 12];
+            transform.copy_from_slice(&row_major[0..12]);
+            rt.tlas[slot] = Some(TlasInstance::new(blas, transform, slot as u32, 0xFF));
+            rt.meta_scratch.push(RtInstanceMeta {
+                model: world.to_cols_array_2d(),
+                tint: e.tint.extend(1.0).to_array(),
+                meta: [
+                    span.first as u32,
+                    span.indices.start,
+                    e.material.unwrap_or(u32::MAX),
+                    i as u32,
+                ],
+            });
+            slot += 1;
+        }
+        for i in slot..rt.max_instances as usize {
+            rt.tlas[i] = None;
+        }
+        if !rt.meta_scratch.is_empty() {
+            q.write_buffer(&rt.instances, 0, bytemuck::cast_slice(&rt.meta_scratch));
+        }
+        encoder.build_acceleration_structures(std::iter::empty(), std::iter::once(&rt.tlas));
+        rt.signature = sig;
+        rt.built_once = true;
+        recreated
+    }
+
     pub fn update(
         &mut self,
         d: &Device,
@@ -133,6 +469,7 @@ impl Geometry {
             }
             stats.total += 1;
             let world = e.transform();
+            let prev = self.prev_models.insert(id, world).unwrap_or(world);
             let b = s.meshes[i].bounds.transformed(world);
             let c = b.center();
             let half = b.size() * 0.5;
@@ -143,6 +480,7 @@ impl Geometry {
             }
             let instance = Instance {
                 model: world.to_cols_array_2d(),
+                prev_model: prev.to_cols_array_2d(),
                 tint: e
                     .tint
                     .extend(if Some(id) == o.selected { 1. } else { 0. })
@@ -176,6 +514,7 @@ impl Geometry {
         }
         stats
     }
+
     pub fn draw(&self, pass: &mut RenderPass<'_>, shadow: bool) {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_vertex_buffer(1, self.instances.slice(..));
@@ -192,11 +531,21 @@ impl Geometry {
         }
     }
 }
+
 fn instance_buffer(d: &Device, count: usize) -> Buffer {
     d.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Instances"),
         size: (count.max(128).next_power_of_two() * 2 * size_of::<Instance>()) as u64,
         usage: Usage::VERTEX | Usage::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn rt_instance_buffer(d: &Device, count: usize) -> Buffer {
+    d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("RT Instances"),
+        size: (count.max(64) * size_of::<RtInstanceMeta>()) as u64,
+        usage: Usage::STORAGE | Usage::COPY_DST,
         mapped_at_creation: false,
     })
 }

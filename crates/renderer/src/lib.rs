@@ -1,11 +1,13 @@
-//! Forward renderer for the editor, play mode and offscreen captures.
+//! Forward HDR renderer with optional wgpu hardware ray tracing (RTX) and TAAU upscaling.
 mod atlas;
+mod dlss;
 mod geometry;
+pub use dlss::{DlssStatus, UpscaleMode, halton_jitter};
 pub use geometry::Stats;
 
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use wgpu::{
     BindGroup, BindingResource as Res, Buffer, Device, Queue, RenderPipeline,
     TextureFormat as Format, TextureView,
@@ -13,6 +15,7 @@ use wgpu::{
 use xsource::{Camera, Kind, Scene};
 
 const HDR: Format = Format::Rgba16Float;
+const MOTION: Format = Format::Rg16Float;
 const DEPTH: Format = Format::Depth32Float;
 const FINAL: Format = Format::Rgba8Unorm;
 const LIGHTS: usize = 16;
@@ -25,6 +28,7 @@ pub enum View {
     Normal,
     Lighting,
 }
+
 #[derive(Clone, Copy)]
 pub struct Options {
     pub view: View,
@@ -35,7 +39,13 @@ pub struct Options {
     pub grid: bool,
     pub selected: Option<usize>,
     pub time: f32,
+    pub rtx_shadows: bool,
+    pub rtx_reflections: bool,
+    pub rtx_gi: bool,
+    pub rtx_relight: bool,
+    pub upscale: UpscaleMode,
 }
+
 impl Default for Options {
     fn default() -> Self {
         Self {
@@ -47,52 +57,137 @@ impl Default for Options {
             grid: false,
             selected: None,
             time: 0.,
+            rtx_shadows: false,
+            rtx_reflections: false,
+            rtx_gi: false,
+            rtx_relight: false,
+            upscale: UpscaleMode::Off,
         }
     }
 }
+
+impl Options {
+    pub fn rtx_enabled(&self) -> bool {
+        self.rtx_shadows || self.rtx_reflections || self.rtx_gi || self.rtx_relight
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Capabilities {
+    pub ray_tracing: bool,
+    pub dlss: DlssStatus,
+    pub gpu_name: String,
+    pub backend: String,
+}
+
+/// Builds a wgpu DeviceDescriptor enabling hardware ray queries when the adapter supports them.
+pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
+    let info = adapter.get_info();
+    let adapter_limits = adapter.limits();
+    let mut limits = if info.backend == wgpu::Backend::Gl {
+        wgpu::Limits::downlevel_webgl2_defaults()
+    } else {
+        wgpu::Limits::default()
+    };
+    let rt = adapter
+        .features()
+        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+    let (required_features, experimental_features) = if rt {
+        limits.max_blas_primitive_count = adapter_limits.max_blas_primitive_count;
+        limits.max_blas_geometry_count = adapter_limits.max_blas_geometry_count;
+        limits.max_tlas_instance_count = adapter_limits.max_tlas_instance_count;
+        limits.max_acceleration_structures_per_shader_stage =
+            adapter_limits.max_acceleration_structures_per_shader_stage;
+        // SAFETY: EXPERIMENTAL_RAY_QUERY is checked on the adapter above and used only for
+        // documented wgpu BLAS/TLAS and WGSL wgpu_ray_query APIs with runtime fallback.
+        let exp = unsafe { wgpu::ExperimentalFeatures::enabled() };
+        (wgpu::Features::EXPERIMENTAL_RAY_QUERY, exp)
+    } else {
+        (
+            wgpu::Features::empty(),
+            wgpu::ExperimentalFeatures::disabled(),
+        )
+    };
+    wgpu::DeviceDescriptor {
+        label: Some("Xsource Device"),
+        required_features,
+        required_limits: limits,
+        experimental_features,
+        ..Default::default()
+    }
+}
+
 #[repr(C)]
 #[derive(Pod, Zeroable, Clone, Copy)]
 struct Uniform {
     vp: [[f32; 4]; 4],
+    vp_unjittered: [[f32; 4]; 4],
+    prev_vp: [[f32; 4]; 4],
     sun_vp: [[f32; 4]; 4],
     inv_vp: [[f32; 4]; 4],
     eye: [f32; 4],
     sun: [f32; 4],
     screen: [f32; 4],
+    output_jitter: [f32; 4],
     misc: [f32; 4],
     flags: [u32; 4],
+    rt_flags: [u32; 4],
     lights: [[[f32; 4]; 2]; LIGHTS],
 }
+
 struct Targets {
-    size: [u32; 2],
+    output_size: [u32; 2],
+    internal_size: [u32; 2],
     hdr: TextureView,
     depth: TextureView,
+    motion: TextureView,
+    history: [TextureView; 2],
+    history_idx: usize,
     view: TextureView,
     output: wgpu::Texture,
-    group: BindGroup,
+    post_group: BindGroup,
+    taau_groups: [BindGroup; 2],
 }
+
+struct World {
+    geometry: geometry::Geometry,
+    group: BindGroup,
+    rt_group: Option<BindGroup>,
+    atlas: TextureView,
+    lightmap: TextureView,
+    materials: Buffer,
+    records: Vec<atlas::Surface>,
+}
+
 pub struct Renderer {
     device: Device,
     queue: Queue,
     uniform: Buffer,
+    capabilities: Capabilities,
     shadow: RenderPipeline,
     shadow_group: BindGroup,
     shadow_depth: TextureView,
     world: RenderPipeline,
+    world_rt: Option<RenderPipeline>,
     post: RenderPipeline,
+    taau: RenderPipeline,
     linear: wgpu::Sampler,
     compare: wgpu::Sampler,
     targets: Targets,
     scene: Option<World>,
+    prev_vp: Mat4,
+    history_valid: bool,
+    frame_index: u32,
 }
-struct World {
-    geometry: geometry::Geometry,
-    group: BindGroup,
-    materials: Buffer,
-    records: Vec<atlas::Surface>,
-}
-fn target(d: &Device, format: Format, [width, height]: [u32; 2]) -> wgpu::Texture {
-    let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
+
+fn target(
+    d: &Device,
+    format: Format,
+    [width, height]: [u32; 2],
+    extra_usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
+    let mut usage =
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | extra_usage;
     if format == FINAL {
         usage |= wgpu::TextureUsages::COPY_SRC;
     }
@@ -111,6 +206,7 @@ fn target(d: &Device, format: Format, [width, height]: [u32; 2]) -> wgpu::Textur
         view_formats: &[],
     })
 }
+
 fn make_group(d: &Device, p: &RenderPipeline, resources: &[Res<'_>]) -> BindGroup {
     let entries = resources
         .iter()
@@ -126,21 +222,32 @@ fn make_group(d: &Device, p: &RenderPipeline, resources: &[Res<'_>]) -> BindGrou
         entries: &entries,
     })
 }
+
 impl Targets {
     fn new(
         d: &Device,
-        p: &RenderPipeline,
+        post: &RenderPipeline,
+        taau: &RenderPipeline,
         u: &Buffer,
         sampler: &wgpu::Sampler,
-        size: [u32; 2],
+        output_size: [u32; 2],
+        internal_size: [u32; 2],
     ) -> Self {
-        let hdr = target(d, HDR, size).create_view(&Default::default());
-        let depth = target(d, DEPTH, size).create_view(&Default::default());
-        let output = target(d, FINAL, size);
+        let hdr = target(d, HDR, internal_size, wgpu::TextureUsages::empty())
+            .create_view(&Default::default());
+        let depth = target(d, DEPTH, internal_size, wgpu::TextureUsages::empty())
+            .create_view(&Default::default());
+        let motion = target(d, MOTION, internal_size, wgpu::TextureUsages::empty())
+            .create_view(&Default::default());
+        let hist0 = target(d, HDR, output_size, wgpu::TextureUsages::empty())
+            .create_view(&Default::default());
+        let hist1 = target(d, HDR, output_size, wgpu::TextureUsages::empty())
+            .create_view(&Default::default());
+        let output = target(d, FINAL, output_size, wgpu::TextureUsages::empty());
         let view = output.create_view(&Default::default());
-        let group = make_group(
+        let post_group = make_group(
             d,
-            p,
+            post,
             &[
                 u.as_entire_binding(),
                 Res::TextureView(&hdr),
@@ -148,24 +255,56 @@ impl Targets {
                 Res::Sampler(sampler),
             ],
         );
+        let taau_groups = [
+            make_group(
+                d,
+                taau,
+                &[
+                    u.as_entire_binding(),
+                    Res::TextureView(&hdr),
+                    Res::TextureView(&depth),
+                    Res::TextureView(&motion),
+                    Res::TextureView(&hist1),
+                    Res::Sampler(sampler),
+                ],
+            ),
+            make_group(
+                d,
+                taau,
+                &[
+                    u.as_entire_binding(),
+                    Res::TextureView(&hdr),
+                    Res::TextureView(&depth),
+                    Res::TextureView(&motion),
+                    Res::TextureView(&hist0),
+                    Res::Sampler(sampler),
+                ],
+            ),
+        ];
         Self {
-            size,
+            output_size,
+            internal_size,
             hdr,
             depth,
-            output,
+            motion,
+            history: [hist0, hist1],
+            history_idx: 0,
             view,
-            group,
+            output,
+            post_group,
+            taau_groups,
         }
     }
 }
+
 fn pipeline(
     d: &Device,
     shader: &wgpu::ShaderModule,
     vs: &str,
     fs: Option<&str>,
-    format: Format,
+    formats: &[Format],
+    use_depth: bool,
 ) -> RenderPipeline {
-    let depth = format != FINAL;
     let bias = if fs.is_none() {
         wgpu::DepthBiasState {
             constant: 2,
@@ -175,11 +314,16 @@ fn pipeline(
     } else {
         Default::default()
     };
-    let targets = [Some(wgpu::ColorTargetState {
-        format,
-        blend: None,
-        write_mask: wgpu::ColorWrites::ALL,
-    })];
+    let targets: Vec<Option<wgpu::ColorTargetState>> = formats
+        .iter()
+        .map(|&format| {
+            Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })
+        })
+        .collect();
     d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(vs),
         layout: None,
@@ -187,10 +331,10 @@ fn pipeline(
             module: shader,
             entry_point: Some(vs),
             compilation_options: Default::default(),
-            buffers: if depth { &geometry::LAYOUTS } else { &[] },
+            buffers: if use_depth { &geometry::LAYOUTS } else { &[] },
         },
         primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: depth.then_some(wgpu::DepthStencilState {
+        depth_stencil: use_depth.then_some(wgpu::DepthStencilState {
             format: DEPTH,
             depth_write_enabled: Some(true),
             depth_compare: Some(wgpu::CompareFunction::LessEqual),
@@ -208,8 +352,9 @@ fn pipeline(
         cache: None,
     })
 }
-fn colors(v: &TextureView) -> [Option<wgpu::RenderPassColorAttachment<'_>>; 1] {
-    [Some(wgpu::RenderPassColorAttachment {
+
+fn color_clear(v: &TextureView) -> Option<wgpu::RenderPassColorAttachment<'_>> {
+    Some(wgpu::RenderPassColorAttachment {
         view: v,
         depth_slice: None,
         resolve_target: None,
@@ -217,8 +362,9 @@ fn colors(v: &TextureView) -> [Option<wgpu::RenderPassColorAttachment<'_>>; 1] {
             load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             store: wgpu::StoreOp::Store,
         },
-    })]
+    })
 }
+
 fn depth(v: &TextureView) -> Option<wgpu::RenderPassDepthStencilAttachment<'_>> {
     Some(wgpu::RenderPassDepthStencilAttachment {
         view: v,
@@ -229,20 +375,40 @@ fn depth(v: &TextureView) -> Option<wgpu::RenderPassDepthStencilAttachment<'_>> 
         stencil_ops: None,
     })
 }
+
 impl Renderer {
-    pub fn new(d: &Device, q: &Queue) -> Self {
-        let shader = |label: &'static str, src: &str| {
-            let s = format!("{}\n{}", include_str!("common.wgsl"), src);
+    pub fn new(d: &Device, q: &Queue, adapter_info: &wgpu::AdapterInfo) -> Self {
+        let rt_supported = d
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        let capabilities = Capabilities {
+            ray_tracing: rt_supported,
+            dlss: dlss::detect_dlss(adapter_info),
+            gpu_name: adapter_info.name.clone(),
+            backend: format!("{:?}", adapter_info.backend),
+        };
+        let shader = |label: &'static str, prefix: &str, src: &str| {
+            let s = format!("{prefix}{}\n{}", include_str!("common.wgsl"), src);
             d.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(s.into()),
             })
         };
-        let geometry = shader("Scene", include_str!("world.wgsl"));
-        let post = shader("Post", include_str!("post.wgsl"));
-        let world = pipeline(d, &geometry, "vs", Some("fs"), HDR);
-        let shadow = pipeline(d, &geometry, "vs_shadow", None, HDR);
-        let post = pipeline(d, &post, "quad", Some("resolve"), FINAL);
+        let world_mod = shader("Scene", "", include_str!("world.wgsl"));
+        let post_mod = shader("Post", "", include_str!("post.wgsl"));
+        let taau_mod = shader("TAAU", "", include_str!("taau.wgsl"));
+        let world = pipeline(d, &world_mod, "vs", Some("fs"), &[HDR, MOTION], true);
+        let shadow = pipeline(d, &world_mod, "vs_shadow", None, &[], true);
+        let world_rt = rt_supported.then(|| {
+            let rt_mod = shader(
+                "Scene RT",
+                "enable wgpu_ray_query;\n",
+                include_str!("world_rt.wgsl"),
+            );
+            pipeline(d, &rt_mod, "vs", Some("fs"), &[HDR, MOTION], true)
+        });
+        let post = pipeline(d, &post_mod, "quad", Some("resolve"), &[FINAL], false);
+        let taau = pipeline(d, &taau_mod, "quad", Some("resolve"), &[HDR, FINAL], false);
         let uniform = geometry::buffer(
             d,
             "Camera",
@@ -262,28 +428,49 @@ impl Renderer {
             ..Default::default()
         });
         let shadow_group = make_group(d, &shadow, &[uniform.as_entire_binding()]);
-        let shadow_depth = target(d, DEPTH, [2048; 2]).create_view(&Default::default());
-        let targets = Targets::new(d, &post, &uniform, &linear, [8; 2]);
+        let shadow_depth = target(d, DEPTH, [2048; 2], wgpu::TextureUsages::empty())
+            .create_view(&Default::default());
+        let targets = Targets::new(d, &post, &taau, &uniform, &linear, [8; 2], [8; 2]);
+        let _ = q;
         Self {
             device: d.clone(),
             queue: q.clone(),
-            world,
+            uniform,
+            capabilities,
             shadow,
             shadow_group,
             shadow_depth,
+            world,
+            world_rt,
             post,
-            uniform,
+            taau,
             linear,
             compare,
             targets,
             scene: None,
+            prev_vp: Mat4::IDENTITY,
+            history_valid: false,
+            frame_index: 0,
         }
     }
+
+    pub fn capabilities(&self) -> &Capabilities {
+        &self.capabilities
+    }
+
+    pub fn internal_size(&self) -> [u32; 2] {
+        self.targets.internal_size
+    }
+
+    pub fn output_size(&self) -> [u32; 2] {
+        self.targets.output_size
+    }
+
     pub fn upload(&mut self, s: &Scene) -> Result<()> {
         s.validate()?;
         let d = &self.device;
         let q = &self.queue;
-        let geometry = geometry::Geometry::new(d, s)?;
+        let geometry = geometry::Geometry::new(d, q, s, self.capabilities.ray_tracing)?;
         let (atlas, records) = atlas::pack(d, q, &s.materials)?;
         let materials = geometry::buffer(
             d,
@@ -305,34 +492,96 @@ impl Renderer {
                 Res::Sampler(&self.compare),
             ],
         );
+        let rt_group = if let (Some(rt_pipe), Some(rt)) = (&self.world_rt, &geometry.rt) {
+            Some(make_group(
+                d,
+                rt_pipe,
+                &[
+                    self.uniform.as_entire_binding(),
+                    materials.as_entire_binding(),
+                    Res::TextureView(&atlas),
+                    Res::TextureView(&lm),
+                    Res::Sampler(&self.linear),
+                    Res::TextureView(&self.shadow_depth),
+                    Res::Sampler(&self.compare),
+                    rt.tlas.as_binding(),
+                    geometry.vertices.as_entire_binding(),
+                    geometry.indices.as_entire_binding(),
+                    rt.instances.as_entire_binding(),
+                ],
+            ))
+        } else {
+            None
+        };
         self.scene = Some(World {
             geometry,
             group,
+            rt_group,
+            atlas,
+            lightmap: lm,
             materials,
             records,
         });
+        self.history_valid = false;
+        self.frame_index = 0;
         Ok(())
     }
-    pub fn resize(&mut self, size: [u32; 2]) -> bool {
-        let size = size.map(|x| x.clamp(1, self.device.limits().max_texture_dimension_2d));
-        if self.targets.size == size {
+
+    pub fn resize(&mut self, output_size: [u32; 2]) -> bool {
+        self.resize_scaled(output_size, UpscaleMode::Off)
+    }
+
+    pub fn resize_scaled(&mut self, output_size: [u32; 2], upscale: UpscaleMode) -> bool {
+        let max_dim = self.device.limits().max_texture_dimension_2d;
+        let out = output_size.map(|x| x.clamp(1, max_dim));
+        let internal = upscale.internal_size(out).map(|x| x.clamp(1, max_dim));
+        if self.targets.output_size == out && self.targets.internal_size == internal {
             return false;
         }
-        self.targets = Targets::new(&self.device, &self.post, &self.uniform, &self.linear, size);
+        self.targets = Targets::new(
+            &self.device,
+            &self.post,
+            &self.taau,
+            &self.uniform,
+            &self.linear,
+            out,
+            internal,
+        );
+        self.history_valid = false;
         true
     }
+
     pub fn view(&self) -> &TextureView {
         &self.targets.view
     }
+
     pub fn output(&self) -> &wgpu::Texture {
         &self.targets.output
     }
+
     pub fn draw(&mut self, s: &Scene, camera: &Camera, o: Options) -> Stats {
+        let _ = self.resize_scaled(self.targets.output_size, o.upscale);
         let Some(world) = self.scene.as_mut() else {
             return Stats::default();
         };
-        let [width, height] = self.targets.size.map(|i| i as f32);
-        let vp = camera.matrix(width / height);
+        let [out_w, out_h] = self.targets.output_size.map(|i| i as f32);
+        let [in_w, in_h] = self.targets.internal_size.map(|i| i as f32);
+        let vp_unjittered = camera.matrix(out_w / out_h);
+        let use_temporal = o.upscale.is_temporal();
+        let (vp, jitter) = if use_temporal {
+            let j = halton_jitter(self.frame_index);
+            let jm = Mat4::from_translation(Vec3::new(j[0] * 2.0 / in_w, -j[1] * 2.0 / in_h, 0.0));
+            (jm * vp_unjittered, j)
+        } else {
+            (vp_unjittered, [0.0, 0.0])
+        };
+        let prev_vp = if self.history_valid {
+            self.prev_vp
+        } else {
+            vp_unjittered
+        };
+
+        let use_rt = self.world_rt.is_some() && world.rt_group.is_some() && o.rtx_enabled();
         let sun = s.sun.try_normalize().unwrap_or(Vec3::Z);
         let sun_vp = geometry::light_matrix(camera, sun);
         let mut lights = s
@@ -342,20 +591,34 @@ impl Renderer {
             .map(|e| (e.pos.distance_squared(camera.pos) / e.power.max(1.), e))
             .collect::<Vec<_>>();
         lights.sort_by(|a, b| a.0.total_cmp(&b.0));
+
         let mut u = Uniform {
             vp: vp.to_cols_array_2d(),
-            inv_vp: vp.inverse().to_cols_array_2d(),
+            vp_unjittered: vp_unjittered.to_cols_array_2d(),
+            prev_vp: prev_vp.to_cols_array_2d(),
+            inv_vp: vp_unjittered.inverse().to_cols_array_2d(),
             sun_vp: sun_vp.to_cols_array_2d(),
             eye: camera.pos.extend(o.time).to_array(),
             sun: sun.extend(s.sunlight).to_array(),
-            screen: [width, height, s.haze, o.exposure],
+            screen: [in_w, in_h, s.haze, o.exposure],
+            output_jitter: [out_w, out_h, jitter[0], jitter[1]],
             misc: [
                 if s.lightmap.is_some() { 1. } else { 0. },
                 o.grid as u32 as f32,
-                0.,
-                0.,
+                self.frame_index as f32,
+                if self.history_valid { 1. } else { 0. },
             ],
             flags: [o.view as u32, o.shadows as u32, o.ao as u32, o.aa as u32],
+            rt_flags: if use_rt {
+                [
+                    o.rtx_shadows as u32,
+                    o.rtx_reflections as u32,
+                    o.rtx_gi as u32,
+                    o.rtx_relight as u32,
+                ]
+            } else {
+                [0; 4]
+            },
             lights: [[[0.; 4]; 2]; LIGHTS],
         };
         for (dst, (_, light)) in u.lights.iter_mut().zip(&lights) {
@@ -364,6 +627,7 @@ impl Renderer {
                 light.tint.extend(1.).to_array(),
             ];
         }
+
         let q = &self.queue;
         let d = &self.device;
         q.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
@@ -371,9 +635,32 @@ impl Renderer {
             r.update(m);
         }
         q.write_buffer(&world.materials, 0, bytemuck::cast_slice(&world.records));
-        let stats = world.geometry.update(d, q, s, vp, sun_vp, o);
+        let stats = world.geometry.update(d, q, s, vp_unjittered, sun_vp, o);
+
         let mut encoder = d.create_command_encoder(&Default::default());
-        if o.shadows {
+        if use_rt {
+            let recreated = world.geometry.update_rt(d, q, &mut encoder, s);
+            if recreated && let (Some(rt_pipe), Some(rt)) = (&self.world_rt, &world.geometry.rt) {
+                world.rt_group = Some(make_group(
+                    d,
+                    rt_pipe,
+                    &[
+                        self.uniform.as_entire_binding(),
+                        world.materials.as_entire_binding(),
+                        Res::TextureView(&world.atlas),
+                        Res::TextureView(&world.lightmap),
+                        Res::Sampler(&self.linear),
+                        Res::TextureView(&self.shadow_depth),
+                        Res::Sampler(&self.compare),
+                        rt.tlas.as_binding(),
+                        world.geometry.vertices.as_entire_binding(),
+                        world.geometry.indices.as_entire_binding(),
+                        rt.instances.as_entire_binding(),
+                    ],
+                ));
+            }
+        }
+        if o.shadows && !(use_rt && o.rtx_shadows) {
             let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Sun shadow map"),
                 color_attachments: &[],
@@ -386,26 +673,56 @@ impl Renderer {
         }
         {
             let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Forward HDR"),
-                color_attachments: &colors(&self.targets.hdr),
+                label: Some(if use_rt {
+                    "Forward HDR RT"
+                } else {
+                    "Forward HDR"
+                }),
+                color_attachments: &[
+                    color_clear(&self.targets.hdr),
+                    color_clear(&self.targets.motion),
+                ],
                 depth_stencil_attachment: depth(&self.targets.depth),
                 ..Default::default()
             });
-            p.set_pipeline(&self.world);
-            p.set_bind_group(0, &world.group, &[]);
+            if use_rt && let (Some(rt_pipe), Some(rt_group)) = (&self.world_rt, &world.rt_group) {
+                p.set_pipeline(rt_pipe);
+                p.set_bind_group(0, rt_group, &[]);
+            } else {
+                p.set_pipeline(&self.world);
+                p.set_bind_group(0, &world.group, &[]);
+            }
             world.geometry.draw(&mut p, false);
         }
-        {
+        if use_temporal {
+            let idx = self.targets.history_idx;
+            let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("TAAU Resolve"),
+                color_attachments: &[
+                    color_clear(&self.targets.history[idx]),
+                    color_clear(&self.targets.view),
+                ],
+                ..Default::default()
+            });
+            p.set_pipeline(&self.taau);
+            p.set_bind_group(0, &self.targets.taau_groups[idx], &[]);
+            p.draw(0..3, 0..1);
+            self.targets.history_idx = 1 - idx;
+            self.history_valid = true;
+        } else {
             let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Resolve"),
-                color_attachments: &colors(&self.targets.view),
+                color_attachments: &[color_clear(&self.targets.view)],
                 ..Default::default()
             });
             p.set_pipeline(&self.post);
-            p.set_bind_group(0, &self.targets.group, &[]);
+            p.set_bind_group(0, &self.targets.post_group, &[]);
             p.draw(0..3, 0..1);
+            self.history_valid = false;
         }
         q.submit([encoder.finish()]);
+        self.prev_vp = vp_unjittered;
+        self.frame_index = self.frame_index.wrapping_add(1);
         stats
     }
 }

@@ -274,6 +274,32 @@ pub fn top_bar(app: &mut StudioApp, ui: &mut Ui) {
         ui.toggle_value(&mut app.options.shadows, "Тени");
         ui.toggle_value(&mut app.options.ao, "AO");
         ui.toggle_value(&mut app.options.aa, "AA");
+        let rt_avail = app.renderer.capabilities().ray_tracing;
+        let mut rtx_on = app.options.rtx_enabled() && rt_avail;
+        let rtx_btn = ui
+            .add_enabled(
+                rt_avail,
+                egui::Button::new(RichText::new("RTX").strong().color(if rtx_on {
+                    Color32::WHITE
+                } else {
+                    theme::TEXT_PRIMARY
+                }))
+                .fill(if rtx_on {
+                    theme::ACCENT
+                } else {
+                    theme::BG_ELEVATED
+                }),
+            )
+            .on_disabled_hover_text("Адаптер не поддерживает wgpu Ray Query");
+        if rtx_btn.clicked() {
+            rtx_on = !rtx_on;
+            app.options.rtx_shadows = rtx_on;
+            app.options.rtx_reflections = rtx_on;
+            app.options.rtx_gi = rtx_on;
+            if rtx_on && app.options.upscale == xsource_renderer::UpscaleMode::Off {
+                app.options.upscale = xsource_renderer::UpscaleMode::TaauNative;
+            }
+        }
     });
 }
 
@@ -775,6 +801,52 @@ fn inspector_scene(app: &mut StudioApp, ui: &mut Ui) {
     ui.checkbox(&mut app.options.grid, "Сетка пола (32 ед.)");
 
     ui.separator();
+    ui.strong("RTX Ray Tracing (wgpu Ray Query)");
+    let rt_avail = app.renderer.capabilities().ray_tracing;
+    if !rt_avail {
+        ui.label(
+            RichText::new("Недоступно на текущем адаптере — используется растеризация.")
+                .small()
+                .color(theme::TEXT_MUTED),
+        );
+    }
+    ui.add_enabled_ui(rt_avail, |ui| {
+        ui.checkbox(
+            &mut app.options.rtx_shadows,
+            "RTX Тени (мягкое солнце + лампы)",
+        );
+        ui.checkbox(&mut app.options.rtx_reflections, "RTX Отражения");
+        ui.checkbox(&mut app.options.rtx_gi, "RTX GI (непрямой свет / RTAO)");
+        ui.checkbox(&mut app.options.rtx_relight, "RTX Релайт (замена lightmap)");
+    });
+
+    ui.separator();
+    ui.strong("Апскейлинг и DLSS");
+    egui::ComboBox::from_id_salt("upscale_mode_combo")
+        .selected_text(app.options.upscale.title())
+        .width(ui.available_width())
+        .show_ui(ui, |ui| {
+            for mode in xsource_renderer::UpscaleMode::ALL {
+                ui.selectable_value(&mut app.options.upscale, mode, mode.title());
+            }
+        });
+    let in_sz = app.renderer.internal_size();
+    let out_sz = app.renderer.output_size();
+    ui.label(
+        RichText::new(format!(
+            "Разрешение: {}×{} -> {}×{}",
+            in_sz[0], in_sz[1], out_sz[0], out_sz[1]
+        ))
+        .small()
+        .color(theme::TEXT_MUTED),
+    );
+    ui.label(
+        RichText::new(&app.renderer.capabilities().dlss.summary)
+            .small()
+            .color(theme::TEXT_MUTED),
+    );
+
+    ui.separator();
     ui.strong("Оборудование и сводка");
     let info = app.render_state.adapter.get_info();
     ui.label(format!("GPU: {}", info.name));
@@ -946,15 +1018,30 @@ pub fn tech_window(app: &mut StudioApp, ctx: &egui::Context) {
             let info = app.render_state.adapter.get_info();
             ui.strong("Текущие возможности");
             ui.label(format!("Адаптер: {} ({:?})", info.name, info.backend));
-            ui.label("• Forward HDR (Rgba16Float), ACES Filmic, sRGB");
+            ui.label("• Forward HDR (Rgba16Float), Motion Vectors (Rg16Float), ACES Filmic");
             ui.label("• Текстурный атлас с мип-уровнями и HDR lightmap BSP");
-            ui.label("• Карты теней солнца 2048², SSAO, FXAA");
+            ui.label(format!(
+                "• RTX Ray Query (BLAS/TLAS): {}",
+                if app.renderer.capabilities().ray_tracing {
+                    "поддерживается"
+                } else {
+                    "недоступно (fallback)"
+                }
+            ));
+            ui.label(format!(
+                "• Апскейлер: {} | {}",
+                app.options.upscale.title(),
+                app.renderer.capabilities().dlss.summary
+            ));
             ui.label(
                 "• Проекты xproject.json, импорт gameinfo.txt / VPK / GMA, экспорт xsource-player",
             );
             ui.separator();
-            ui.strong("Следующий этап");
-            ui.label("• RTX Ray Tracing (BLAS/TLAS, Ray Query) и темпоральный апскейлинг / DLSS");
+            ui.strong("Следующий этап (HL2 Глава 1)");
+            ui.label(
+                "• Entity I/O VM, func_tracktrain, физика .phy, скелетная анимация MDL и .vcd",
+            );
+            ui.label("• Подробная матрица: docs/roadmap_hl2_rtx.md");
         });
     app.show_tech_window = open;
 }

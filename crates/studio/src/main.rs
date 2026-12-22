@@ -41,6 +41,29 @@ fn main() -> Result<()> {
             "--no-shadows" => a.options.shadows = false,
             "--no-ao" => a.options.ao = false,
             "--no-aa" => a.options.aa = false,
+            "--rtx" => {
+                a.options.rtx_shadows = true;
+                a.options.rtx_reflections = true;
+                a.options.rtx_gi = true;
+                if a.options.upscale == xsource_renderer::UpscaleMode::Off {
+                    a.options.upscale = xsource_renderer::UpscaleMode::TaauNative;
+                }
+            }
+            "--rtx-relight" => {
+                a.options.rtx_shadows = true;
+                a.options.rtx_reflections = true;
+                a.options.rtx_gi = true;
+                a.options.rtx_relight = true;
+                if a.options.upscale == xsource_renderer::UpscaleMode::Off {
+                    a.options.upscale = xsource_renderer::UpscaleMode::TaauNative;
+                }
+            }
+            "--upscale" => {
+                let mode = value()?;
+                a.options.upscale = xsource_renderer::UpscaleMode::from_cli(&mode).context(
+                    "Используйте --upscale off|native|quality|balanced|performance|ultra",
+                )?;
+            }
             "--exposure" => a.options.exposure = value()?.parse::<f32>()?.clamp(0.05, 10.),
             "--camera" => {
                 let mut v = [0.; 5];
@@ -60,7 +83,7 @@ fn main() -> Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource {} | Rust + wgpu\nxsource [FILE] [--mount GAME_DIR] [--play] [--size WIDTHxHEIGHT]\n  --render FILE.png  --bench FRAMES  --camera X Y Z YAW PITCH\n  --no-shadows  --no-ao  --no-aa  --exposure VALUE  --ui-capture FILE.png",
+                    "Xsource {} | Rust + wgpu\nxsource [FILE|PROJECT] [--mount GAME_DIR] [--play] [--size WIDTHxHEIGHT]\n  --render FILE.png  --bench FRAMES  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --exposure VALUE  --ui-capture FILE.png",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());

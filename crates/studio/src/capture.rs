@@ -16,16 +16,31 @@ pub(super) fn run(args: &Args, scene: &Scene) -> Result<()> {
         "GPU {} {:?} {}x{}",
         info.name, info.backend, args.size[0], args.size[1]
     );
-    let (d, q) = pollster::block_on(adapter.request_device(&Default::default()))?;
-    let mut renderer = Renderer::new(&d, &q);
-    renderer.resize(args.size);
+    let (d, q) =
+        pollster::block_on(adapter.request_device(&xsource_renderer::device_descriptor(&adapter)))?;
+    let mut renderer = Renderer::new(&d, &q, &info);
+    println!(
+        "RTX Ray Query: {} | Upscale: {} | {}",
+        if renderer.capabilities().ray_tracing {
+            "ON"
+        } else {
+            "OFF"
+        },
+        args.options.upscale.short_label(),
+        renderer.capabilities().dlss.summary
+    );
+    renderer.resize_scaled(args.size, args.options.upscale);
     let time = Instant::now();
     renderer.upload(scene)?;
     let mut stats = renderer.draw(scene, &scene.camera, args.options);
     d.poll(wgpu::PollType::wait_indefinitely())?;
     println!(
-        "Upload and first frame: {:.1} ms",
-        time.elapsed().as_secs_f64() * 1000.
+        "Upload and first frame: {:.1} ms (internal {}x{} -> output {}x{})",
+        time.elapsed().as_secs_f64() * 1000.,
+        renderer.internal_size()[0],
+        renderer.internal_size()[1],
+        renderer.output_size()[0],
+        renderer.output_size()[1]
     );
     if args.frames > 0 {
         for _ in 0..30 {
@@ -45,6 +60,13 @@ pub(super) fn run(args: &Args, scene: &Scene) -> Result<()> {
             seconds * 1000. / args.frames as f64,
             args.frames as f64 / seconds
         );
+    } else if args.render.is_some()
+        && (args.options.upscale.is_temporal() || args.options.rtx_enabled())
+    {
+        for _ in 0..16 {
+            stats = renderer.draw(scene, &scene.camera, args.options);
+        }
+        d.poll(wgpu::PollType::wait_indefinitely())?;
     }
     println!(
         "Visible {} / {} | {} triangles | {} main draws",

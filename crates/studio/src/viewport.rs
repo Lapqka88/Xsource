@@ -108,7 +108,10 @@ pub fn show(app: &mut StudioApp, ui: &mut Ui, dt: f32) {
     let ppp = ctx.pixels_per_point();
     let px_w = (rect.width() * ppp).round().clamp(64.0, 8192.0) as u32;
     let px_h = (rect.height() * ppp).round().clamp(64.0, 8192.0) as u32;
-    if app.renderer.resize([px_w, px_h]) {
+    if app
+        .renderer
+        .resize_scaled([px_w, px_h], app.options.upscale)
+    {
         app.render_state
             .renderer
             .write()
@@ -738,8 +741,14 @@ fn draw_play_overlay(painter: &Painter, rect: Rect, sim: Option<&xsource::sim::S
 }
 
 fn draw_telemetry(app: &StudioApp, painter: &Painter, rect: Rect) {
+    let rtx_tag = if app.options.rtx_enabled() && app.renderer.capabilities().ray_tracing {
+        "RTX  •  "
+    } else {
+        ""
+    };
     let text = format!(
-        "{:.0} FPS ({:.1} ms)  •  Объекты {}/{}  •  Треуг. {}  •  Вызовы {}  •  {}",
+        "{rtx_tag}{}  •  {:.0} FPS ({:.1} ms)  •  Объекты {}/{}  •  Треуг. {}  •  Вызовы {}  •  {}",
+        app.options.upscale.short_label(),
         app.fps,
         app.frame_ms,
         app.stats.visible,

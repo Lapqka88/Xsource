@@ -33,17 +33,21 @@ cargo run --release --locked --bin xsource-player -- path/to/project_or_dist
 ```sh
 cargo run --release --locked -p xsource --example inspect -- examples/test_chamber.vmf
 cargo run --release --locked --bin xsource -- --render out.png --bench 60
+cargo run --release --locked --bin xsource -- --rtx --upscale quality --render rtx.png --bench 60
 cargo run --release --locked --bin xsource -- --ui-capture ui.png
 cargo run --release --locked --bin xsource-player -- --ui-capture player.png
 cargo test --workspace --release --locked
 ```
 
-Флаги `xsource`: `--mount GAME_DIR`, `--play`, `--size WIDTHxHEIGHT`, `--render FILE.png`, `--ui-capture FILE.png`, `--bench FRAMES`, `--camera X Y Z YAW PITCH`, `--no-shadows`, `--no-ao`, `--no-aa`, `--exposure VALUE`.
+Флаги `xsource`: `--mount GAME_DIR`, `--play`, `--size WIDTHxHEIGHT`, `--render FILE.png`, `--ui-capture FILE.png`, `--bench FRAMES`, `--camera X Y Z YAW PITCH`, `--rtx`, `--rtx-relight`, `--upscale off|native|quality|balanced|performance|ultra`, `--no-shadows`, `--no-ao`, `--no-aa`, `--exposure VALUE`.
 Флаги `xsource-player`: `[PROJECT_OR_SCENE]`, `--level ID`, `--size WxH`, `--ui-capture FILE.png`.
 
 ## Возможности Xsource Studio
 
-- **Рендер (`wgpu`)**: forward HDR (`Rgba16Float`), ACES Filmic, sRGB, текстурный атлас с мип-уровнями, HDR lightmap из BSP, тени солнца (`2048²`), SSAO, FXAA, режимы просмотра буферов (освещение, альбедо, нормали, свет).
+- **Рендер (`wgpu 30`)**:
+  - Forward HDR (`Rgba16Float`), Motion Vectors (`Rg16Float`), ACES Filmic, sRGB, текстурный атлас с мип-уровнями, HDR lightmap из BSP, тени солнца (`2048²`), SSAO, FXAA, режимы просмотра буферов (освещение, альбедо, нормали, свет).
+  - **RTX Ray Tracing (`EXPERIMENTAL_RAY_QUERY`, BLAS/TLAS)**: мягкие RT-тени от солнца и ближайших точечных источников, RT-отражения, RTGI (непрямое освещение и RTAO), режим **RTX Релайт** для динамического переосвещения Source-карт без lightmap. При отсутствии поддержки RT на GPU автоматически используется растеризация.
+  - **Темпоральный апскейлинг (TAAU) и статус NVIDIA DLSS**: Halton(2, 3) джиттер, YCoCg variance clipping, dilation векторов движения по глубине, RCAS-шарпенинг; пресеты `FXAA / TAAU 100% / 67% / 58% / 50% / 33%`. Модуль `dlss.rs` проверяет GPU NVIDIA и локальные DLL Streamline/NGX; нативный DLSS требует отдельного опционального адаптера с установленным NVIDIA Streamline SDK.
 - **Проекты и разбор Source 1 (`xproject.json`)**:
   - Создание нового проекта из шаблонов (**Док 07**, **Тестовая камера**, **Пустой уровень**).
   - Мастер **Импорт игры / мода Source 1**: разбор `gameinfo.txt` (`SearchPaths`, `|gameinfo_path|`, `|all_source_engine_paths|`, `/*`), `*_dir.vpk`, `.gma` (Garry's Mod Addons), `custom/` и `addons/`, выбор карт и перекомпиляция уровней в `.xscene` с обнаружением переходов `trigger_changelevel`.
@@ -60,7 +64,8 @@ cargo test --workspace --release --locked
 
 - Импорт карт и модов Source 1 не запускает оригинальные DLL, скрипты, NPC или сетевой код.
 - Поддерживаются статические MDL/VVD/VTX (без скелетной анимации), VMT/VTF, VMF и VBSP 19–21 (GoldSrc BSP 30 не поддерживается).
-- Аппаратная трассировка лучей (RTX: BLAS/TLAS, Ray Query) и темпоральный апскейлинг / DLSS запланированы на следующий этап.
+- Дорожная карта полной совместимости **Half-Life 2: Глава 1** (Entity I/O VM, `func_tracktrain`, физика `.phy`, скелетная анимация MDL, `.vcd`-катсцены, звук и NPC) зафиксирована в [docs/roadmap_hl2_rtx.md](docs/roadmap_hl2_rtx.md).
+- Нативный NVIDIA DLSS (Streamline SDK) пока не подключён — активен кроссплатформенный темпоральный апскейлер WGSL TAAU.
 - Масштаб и оси совпадают с Hammer: `+X` вперёд, `+Y` влево, `+Z` вверх; углы `pitch, yaw, roll` в градусах.
 
 ## Лицензия
