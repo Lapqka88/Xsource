@@ -51,6 +51,7 @@ pub fn draw_play_hud(
     sim: Option<&Simulation>,
     paused: bool,
     exit_hint: &str,
+    show_subtitles: bool,
 ) {
     let c = rect.center();
     if let Some(sim) = sim {
@@ -203,7 +204,7 @@ pub fn draw_play_hud(
     }
 
     // Subtitles stack
-    if !sim.subtitles.is_empty() && !paused {
+    if show_subtitles && !sim.subtitles.is_empty() && !paused {
         let mut y = rect.bottom()
             - if sim.prompt.is_some() && !in_cutscene {
                 96.0

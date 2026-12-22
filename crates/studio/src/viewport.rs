@@ -255,6 +255,7 @@ pub fn show(app: &mut StudioApp, ui: &mut Ui, dt: f32) {
             app.sim.as_ref(),
             false,
             "Esc / F5 — выход",
+            true,
         );
     }
 

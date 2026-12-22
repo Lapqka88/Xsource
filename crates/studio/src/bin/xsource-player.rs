@@ -1,13 +1,14 @@
-//! Standalone Xsource game runtime (no editor UI) with HL2-ready HUD, Pause RTX/TAAU & level selector.
+//! Standalone Xsource game runtime with a local content browser.
 #[path = "../audio_out.rs"]
 mod audio_out;
+#[path = "../pause.rs"]
+mod pause;
 #[path = "../play_hud.rs"]
 mod play_hud;
 
 use anyhow::{Context, Result, bail, ensure};
 use eframe::egui::{
-    self, Color32, CornerRadius, FontId, Key, Pos2, Rect, RichText, ScrollArea, Stroke,
-    ViewportCommand, Visuals,
+    self, Color32, CornerRadius, FontId, Key, Pos2, Rect, Stroke, ViewportCommand, Visuals,
 };
 use eframe::egui_wgpu;
 use std::{
@@ -228,6 +229,29 @@ fn discover_initial(args: &Args) -> Result<(Option<LoadedProject>, Scene, usize,
     Ok((None, scene, 0, mounted_maps))
 }
 
+// Load starting pickups, templates and pose buffers before the very first
+// frame, including when the player starts paused. Keep the source immutable.
+fn prepare(
+    scene: &mut Scene,
+    settings: &GameSettings,
+    transfer: Option<&xsource::sim::Transition>,
+) -> Simulation {
+    let mut sim = Simulation::start_with_settings(scene, settings);
+    if let Some(transfer) = transfer {
+        sim.arrive(scene, transfer);
+    }
+    sim.step(
+        scene,
+        PlayerInput {
+            yaw: sim.yaw,
+            pitch: sim.pitch,
+            ..Default::default()
+        },
+        0.,
+    );
+    sim
+}
+
 struct PlayerApp {
     render_state: egui_wgpu::RenderState,
     renderer: Renderer,
@@ -238,6 +262,11 @@ struct PlayerApp {
     mounts: Vec<PathBuf>,
     mounted_maps: Vec<String>,
     map_search: String,
+    tab: pause::Tab,
+    sensitivity: f32,
+    show_controls: bool,
+    skip_motion: bool,
+    show_subtitles: bool,
     level_idx: usize,
     settings: GameSettings,
     scene: Scene,
@@ -257,7 +286,6 @@ struct PlayerApp {
     frame_ms: f32,
     fps: f32,
     last_frame: Instant,
-    start_time: Instant,
 
     ui_capture: Option<PathBuf>,
     frame_count: u32,
@@ -315,6 +343,8 @@ impl PlayerApp {
             ..Default::default()
         };
 
+        let original = scene.clone();
+        let sim = prepare(&mut scene, &settings, None);
         renderer.resize_scaled([800, 600], options.upscale);
         renderer.upload(&scene)?;
         let tex_id = render_state.renderer.write().register_native_texture(
@@ -323,7 +353,6 @@ impl PlayerApp {
             wgpu::FilterMode::Linear,
         );
 
-        let sim = Simulation::start_with_settings(&scene, &settings);
         let audio_out = args.ui_capture.is_none().then(audio_out::AudioOutput::new);
 
         let mut cursor_locked = false;
@@ -350,9 +379,14 @@ impl PlayerApp {
             mounts: args.mounts.clone(),
             mounted_maps,
             map_search: String::new(),
+            tab: pause::Tab::Play,
+            sensitivity: 0.16,
+            show_controls: false,
+            skip_motion: true,
+            show_subtitles: true,
             level_idx,
             settings,
-            original: scene.clone(),
+            original,
             checkpoint: None,
             entry: None,
             telemetry: args.telemetry,
@@ -367,7 +401,7 @@ impl PlayerApp {
             frame_ms: 0.0,
             fps: 0.0,
             last_frame: Instant::now(),
-            start_time: Instant::now(),
+
             ui_capture: args.ui_capture.clone(),
             frame_count: 0,
             capture_sent: false,
@@ -378,6 +412,9 @@ impl PlayerApp {
 
     fn set_paused(&mut self, ctx: &egui::Context, paused: bool) {
         self.paused = paused;
+        self.skip_motion = true;
+        self.tab = pause::Tab::Play;
+        self.last_frame = Instant::now();
         if self.ui_capture.is_some() {
             return;
         }
@@ -401,21 +438,19 @@ impl PlayerApp {
     ) {
         let result = result.and_then(|mut scene| {
             scene.camera.fov = self.settings.fov;
+            let original = scene.clone();
+            let sim = prepare(&mut scene, &self.settings, transfer.as_ref());
             self.renderer.upload(&scene)?;
-            Ok(scene)
+            Ok((original, scene, sim))
         });
-        let mut scene = match result {
-            Ok(s) => s,
+        let (original, scene, mut sim) = match result {
+            Ok(result) => result,
             Err(e) => {
                 self.notice = Some((format!("Ошибка загрузки карты — {e:#}"), Instant::now()));
                 return;
             }
         };
-        let mut sim = Simulation::start_with_settings(&scene, &self.settings);
         sim.audio.master_volume = self.sim.audio.master_volume;
-        if let Some(t) = &transfer {
-            sim.arrive(&scene, t);
-        }
         if let Some(i) = idx {
             self.level_idx = i;
         }
@@ -427,19 +462,9 @@ impl PlayerApp {
         } else {
             "Xsource Player"
         };
-        self.original = scene.clone();
+        self.original = original;
         self.checkpoint = None;
         self.entry = transfer;
-        // Allocate per-entity animated mesh slots before the first viewport frame.
-        sim.step(
-            &mut scene,
-            PlayerInput {
-                yaw: sim.yaw,
-                pitch: sim.pitch,
-                ..Default::default()
-            },
-            0.,
-        );
         self.scene = scene;
         self.sim = sim;
         self.notice = Some((format!("Загружено — {}", self.scene.name), Instant::now()));
@@ -447,6 +472,9 @@ impl PlayerApp {
             "{title} — {}",
             self.scene.name
         )));
+        if self.paused {
+            self.set_paused(ctx, false);
+        }
         self.last_frame = Instant::now();
     }
 
@@ -575,6 +603,12 @@ impl eframe::App for PlayerApp {
         {
             self.set_paused(&ctx, true);
         }
+        if ctx.input(|i| i.key_pressed(Key::F5)) {
+            self.quick_save();
+        }
+        if ctx.input(|i| i.key_pressed(Key::F9)) {
+            self.quick_load();
+        }
         if !self.paused {
             if self.sim.health <= 0. && ctx.input(|i| i.key_pressed(Key::Enter)) {
                 self.restart_level(&ctx);
@@ -582,20 +616,14 @@ impl eframe::App for PlayerApp {
             if ctx.input(|i| i.key_pressed(Key::F)) {
                 self.options.flashlight = !self.options.flashlight;
             }
-            if ctx.input(|i| i.key_pressed(Key::F5)) {
-                self.quick_save();
-            }
-            if ctx.input(|i| i.key_pressed(Key::F9)) {
-                self.quick_load();
-            }
             let mut yaw = self.sim.yaw;
             let mut pitch = self.sim.pitch;
             let mut input = PlayerInput::default();
             ctx.input(|i| {
                 let delta = i.pointer.motion().unwrap_or(i.pointer.delta());
-                if delta.length_sq() > 0.0 && self.ui_capture.is_none() {
-                    yaw -= delta.x * 0.16;
-                    pitch = (pitch + delta.y * 0.16).clamp(-89.0, 89.0);
+                if !self.skip_motion && delta.length_sq() > 0.0 && self.ui_capture.is_none() {
+                    yaw -= delta.x * self.sensitivity;
+                    pitch = (pitch + delta.y * self.sensitivity).clamp(-89.0, 89.0);
                 }
                 if i.key_down(Key::W) || i.key_down(Key::ArrowUp) {
                     input.forward += 1.0;
@@ -616,6 +644,7 @@ impl eframe::App for PlayerApp {
                 play_hud::read_actions(i, &mut input);
                 input.toggle_noclip = i.key_pressed(Key::V);
             });
+            self.skip_motion = false;
             input.yaw = yaw;
             input.pitch = pitch;
             if ctx.input(|i| i.key_pressed(Key::Enter)) && self.sim.in_cutscene_camera() {
@@ -653,7 +682,7 @@ impl eframe::App for PlayerApp {
             }
 
             let cam = self.sim.camera(self.settings.fov);
-            self.options.time = self.start_time.elapsed().as_secs_f32();
+            self.options.time = self.sim.time;
             self.stats = self.renderer.draw(&self.scene, &cam, self.options);
 
             let painter = ui.painter_at(rect);
@@ -664,6 +693,9 @@ impl eframe::App for PlayerApp {
                 Color32::WHITE,
             );
 
+            if self.paused {
+                return;
+            }
             play_hud::draw_play_hud(
                 &painter,
                 rect,
@@ -671,6 +703,7 @@ impl eframe::App for PlayerApp {
                 Some(&self.sim),
                 self.paused,
                 "Esc — пауза",
+                self.show_subtitles,
             );
 
             // Top-left telemetry badge
@@ -708,191 +741,7 @@ impl eframe::App for PlayerApp {
         });
 
         if self.paused {
-            let mut resume = false;
-            let mut restart = false;
-            let mut load_idx = None;
-            let mut load_mounted = None;
-            let mut quit = false;
-            let rt_avail = self.renderer.capabilities().ray_tracing;
-            let in_sz = self.renderer.internal_size();
-            let out_sz = self.renderer.output_size();
-            let dlss_summary = self.renderer.capabilities().dlss.summary.clone();
-
-            egui::Window::new("Пауза")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                .default_width(438.0)
-                .max_height((ctx.content_rect().height() - 96.).max(300.))
-                .vscroll(true)
-                .show(&ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .button(RichText::new("Продолжить").strong().color(Color32::WHITE))
-                            .clicked()
-                        {
-                            resume = true;
-                        }
-                        if ui.button("Перезапустить уровень").clicked() {
-                            restart = true;
-                        }
-                    });
-
-                    ui.horizontal(|ui| {
-                        if ui.button("F5  Запомнить").clicked() {
-                            self.quick_save();
-                        }
-                        if ui
-                            .add_enabled(
-                                self.checkpoint.is_some(),
-                                egui::Button::new("F9  Вернуться"),
-                            )
-                            .clicked()
-                        {
-                            self.quick_load();
-                            resume = true;
-                        }
-                    });
-                    ui.label(RichText::new("Точка возврата действует до выхода с карты.").small());
-                    ui.checkbox(&mut self.telemetry, "F1  Показать частоту кадров");
-                    ui.checkbox(&mut self.sim.allow_cameras, "Разрешить камеры карты");
-                    ui.label(
-                        RichText::new("F11  Полный экран    •    Enter  Выйти из камеры").small(),
-                    );
-                    if let Some((project, _)) = &self.project
-                        && project.levels.len() > 1
-                    {
-                        ui.separator();
-                        ui.label(RichText::new("Выбор уровня проекта").strong());
-                        ScrollArea::vertical()
-                            .id_salt("player_project_levels")
-                            .max_height(120.0)
-                            .show(ui, |ui| {
-                                for (i, lvl) in project.levels.iter().enumerate() {
-                                    if ui
-                                        .selectable_label(i == self.level_idx, &lvl.title)
-                                        .clicked()
-                                    {
-                                        load_idx = Some(i);
-                                    }
-                                }
-                            });
-                    } else if !self.mounted_maps.is_empty() {
-                        ui.separator();
-                        ui.label(RichText::new("Выбор карты (Source)").strong());
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.map_search)
-                                .hint_text("Поиск карты (например d1_trainstation)…")
-                                .desired_width(f32::INFINITY),
-                        );
-                        let q = self.map_search.to_ascii_lowercase();
-                        ScrollArea::vertical()
-                            .id_salt("player_mounted_maps")
-                            .max_height(130.0)
-                            .show(ui, |ui| {
-                                for m in &self.mounted_maps {
-                                    if !q.is_empty() && !m.to_ascii_lowercase().contains(&q) {
-                                        continue;
-                                    }
-                                    if ui.selectable_label(false, m).clicked() {
-                                        load_mounted = Some(m.clone());
-                                    }
-                                }
-                            });
-                    }
-
-                    ui.separator();
-                    ui.label(RichText::new("Графика и звук").strong());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut self.options.shadows, "Тени солнца");
-                        ui.checkbox(&mut self.options.ao, "SSAO");
-                        ui.checkbox(&mut self.options.aa, "FXAA");
-                    });
-                    ui.add(
-                        egui::Slider::new(&mut self.options.exposure, 0.2..=3.0).text("Экспозиция"),
-                    );
-                    ui.add(egui::Slider::new(&mut self.options.bloom, 0.0..=0.5).text("Свечение"));
-                    ui.checkbox(&mut self.options.flashlight, "Фонарь  [F]");
-                    ui.add(egui::Slider::new(&mut self.settings.fov, 40.0..=115.0).text("FOV °"));
-                    ui.add(
-                        egui::Slider::new(&mut self.sim.audio.master_volume, 0.0..=1.5)
-                            .text("Громкость"),
-                    );
-
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("RTX и апскейлинг").strong());
-                        let mut rtx_all = self.options.rtx_enabled() && rt_avail;
-                        if ui
-                            .add_enabled(
-                                rt_avail,
-                                egui::Button::new(if rtx_all {
-                                    "RTX: ВКЛ"
-                                } else {
-                                    "RTX: ВЫКЛ"
-                                })
-                                .small(),
-                            )
-                            .clicked()
-                        {
-                            rtx_all = !rtx_all;
-                            self.options.rtx_shadows = rtx_all;
-                            self.options.rtx_reflections = rtx_all;
-                            self.options.rtx_gi = rtx_all;
-                            if rtx_all && self.options.upscale == UpscaleMode::Off {
-                                self.options.upscale = UpscaleMode::TaauNative;
-                            }
-                        }
-                    });
-                    ui.add_enabled_ui(rt_avail, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.checkbox(&mut self.options.rtx_shadows, "Тени");
-                            ui.checkbox(&mut self.options.rtx_reflections, "Отражения");
-                            ui.checkbox(&mut self.options.rtx_gi, "GI");
-                            ui.checkbox(&mut self.options.rtx_relight, "Релайт");
-                        });
-                    });
-                    egui::ComboBox::from_id_salt("player_upscale")
-                        .selected_text(self.options.upscale.title())
-                        .width(ui.available_width())
-                        .show_ui(ui, |ui| {
-                            for mode in UpscaleMode::ALL {
-                                ui.selectable_value(&mut self.options.upscale, mode, mode.title());
-                            }
-                        });
-                    ui.label(
-                        RichText::new(format!(
-                            "Рендер: {}x{} -> {}x{}  •  {dlss_summary}",
-                            in_sz[0], in_sz[1], out_sz[0], out_sz[1]
-                        ))
-                        .small()
-                        .color(Color32::from_rgb(0x8e, 0x99, 0xa6)),
-                    );
-
-                    ui.separator();
-                    if ui.button("Выход").clicked() {
-                        quit = true;
-                    }
-                });
-
-            if resume {
-                self.set_paused(&ctx, false);
-            }
-            if restart {
-                self.restart_level(&ctx);
-                self.set_paused(&ctx, false);
-            }
-            if let Some(i) = load_idx {
-                self.load_level_index(&ctx, i, None);
-                self.set_paused(&ctx, false);
-            }
-            if let Some(asset) = load_mounted {
-                self.load_mounted_map(&ctx, &asset, None);
-                self.set_paused(&ctx, false);
-            }
-            if quit {
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-            }
+            self.pause_menu(ui);
         }
 
         self.frame_count = self.frame_count.saturating_add(1);
@@ -928,7 +777,11 @@ impl eframe::App for PlayerApp {
                 });
             }
         }
-        ctx.request_repaint();
+        if self.paused && self.ui_capture.is_none() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        } else {
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -979,4 +832,43 @@ fn main() -> Result<()> {
         }),
     )
     .map_err(|e| anyhow::anyhow!("Ошибка запуска Xsource Player: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xsource::{Entity, Kind, Vec3};
+
+    #[test]
+    fn paused_boot_collects_equipment_without_changing_source_or_advancing_time() {
+        let mut source = Scene::empty_level();
+        let mut item = Entity::new(
+            "test",
+            Kind::Point,
+            source.spawn().unwrap().pos + Vec3::Z * 60.,
+        );
+        item.properties
+            .push(("classname".into(), "weapon_test".into()));
+        source.entities.push(item);
+        let mut live = source.clone();
+        let sim = prepare(&mut live, &GameSettings::default(), None);
+        assert!(live.entities.last().unwrap().hidden);
+        assert!(!source.entities.last().unwrap().hidden);
+        assert_eq!(sim.inventory.active().unwrap().class, "weapon_test");
+        assert_eq!(sim.time, 0.);
+    }
+
+    #[test]
+    fn requests_only_resolve_mounted_entries() {
+        let levels = vec![
+            "maps/area_1.bsp".to_owned(),
+            "maps/custom/area_2.vmf".to_owned(),
+        ];
+        assert_eq!(named_map(&levels, "AREA_1"), Some(&levels[0]));
+        assert_eq!(
+            named_map(&levels, "maps\\custom\\area_2.vmf"),
+            Some(&levels[1])
+        );
+        assert_eq!(named_map(&levels, "../area_1"), None);
+    }
 }

@@ -1,0 +1,541 @@
+//! Standalone pause screen. Keep it independent of the editor dock layout.
+use super::{PlayerApp, UpscaleMode};
+use eframe::egui::{
+    self, Align2, Color32, FontId, Rect, RichText, Stroke, Ui, ViewportCommand, pos2, vec2,
+};
+
+const INK: Color32 = Color32::from_rgb(15, 19, 24);
+const ROW: Color32 = Color32::from_rgb(35, 42, 51);
+const HOVER: Color32 = Color32::from_rgb(49, 60, 72);
+const TEXT: Color32 = Color32::from_rgb(239, 243, 248);
+const MUTED: Color32 = Color32::from_rgb(162, 175, 190);
+const AMBER: Color32 = Color32::from_rgb(255, 178, 68);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Tab {
+    Play,
+    Maps,
+    Video,
+    Input,
+}
+
+enum Action {
+    Resume,
+    Restart,
+    Restore,
+    Mark,
+    Quit,
+    Project(usize),
+    Map(String),
+}
+
+fn menu_row(ui: &mut Ui, label: &str, key: &str, primary: bool, enabled: bool) -> bool {
+    let (r, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), if primary { 48. } else { 38. }),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    let hovered = enabled && (response.hovered() || response.has_focus());
+    let bg = match (primary, hovered) {
+        (true, true) => Color32::from_rgb(255, 200, 122),
+        (true, false) => AMBER,
+        (false, true) => HOVER,
+        _ => ROW,
+    };
+    let p = ui.painter();
+    p.rect_filled(r, 5., bg);
+    let tint = if primary {
+        INK
+    } else if !enabled {
+        Color32::from_rgb(124, 135, 148)
+    } else {
+        TEXT
+    };
+    if hovered && !primary {
+        p.rect_filled(
+            Rect::from_min_size(r.min + vec2(0., 6.), vec2(3., r.height() - 12.)),
+            2.,
+            AMBER,
+        );
+    }
+    let right = r.right() - 14.;
+    let shortcut = p.layout_no_wrap(
+        key.into(),
+        FontId::monospace(13.),
+        if primary { INK } else { MUTED },
+    );
+    let max_width = (r.width() - 46. - shortcut.size().x).max(0.);
+    let left = r.left() + 15.;
+    p.with_clip_rect(Rect::from_min_size(
+        pos2(left, r.top()),
+        vec2(max_width, r.height()),
+    ))
+    .text(
+        pos2(left, r.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(if primary { 18. } else { 15. }),
+        tint,
+    );
+    p.galley(
+        pos2(
+            right - shortcut.size().x,
+            r.center().y - shortcut.size().y * 0.5,
+        ),
+        shortcut,
+        tint,
+    );
+    if enabled {
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+    } else {
+        false
+    }
+}
+
+fn hint(ui: &mut Ui, text: impl Into<String>) {
+    ui.label(RichText::new(text).size(13.).color(MUTED));
+}
+fn section(ui: &mut Ui, text: &str) {
+    ui.add_space(4.);
+    ui.label(RichText::new(text).strong().size(15.).color(TEXT));
+}
+fn brand(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 37.), egui::Sense::hover());
+    let p = ui.painter();
+    let c = r.left_center() + vec2(16., 0.);
+    for (a, b) in [
+        ((-12., -12.), (12., 12.)),
+        ((3., -3.), (12., -12.)),
+        ((-12., 12.), (-3., 3.)),
+    ] {
+        p.line_segment(
+            [c + vec2(a.0, a.1), c + vec2(b.0, b.1)],
+            Stroke::new(5., AMBER),
+        );
+    }
+    p.text(
+        r.left_center() + vec2(45., 0.),
+        Align2::LEFT_CENTER,
+        "XSOURCE",
+        FontId::proportional(25.),
+        TEXT,
+    );
+    p.text(
+        r.right_center(),
+        Align2::RIGHT_CENTER,
+        "П А У З А",
+        FontId::monospace(13.),
+        AMBER,
+    );
+}
+
+impl PlayerApp {
+    pub(super) fn pause_menu(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let screen = ctx.content_rect();
+        let height = screen.height();
+        let width = screen.width();
+        let margin = (width * 0.05).clamp(12., 80.);
+        let w = 414_f32.min(width - margin * 2.);
+        let h = (height - 36.).clamp(260., 540.);
+        let origin = screen.left_center() + vec2(margin, -h * 0.5);
+        let frame = Rect::from_min_size(origin, vec2(w, h));
+        let backdrop = ui.painter_at(screen);
+        backdrop.rect_filled(screen, 0., Color32::from_black_alpha(63));
+        let mut action = None;
+        egui::Area::new(egui::Id::unique("xsource.pause"))
+            .fixed_pos(origin)
+            .order(egui::Order::Foreground)
+            .movable(false)
+            .show(&ctx, |ui| {
+                ui.set_min_size(frame.size());
+                ui.set_max_size(frame.size());
+                let p = ui.painter();
+                p.rect_filled(
+                    frame.translate(vec2(0., 6.)).expand(3.),
+                    12.,
+                    Color32::from_black_alpha(42),
+                );
+                p.rect_filled(frame, 10., Color32::from_rgba_unmultiplied(17, 21, 27, 249));
+                p.rect_stroke(
+                    frame,
+                    10.,
+                    Stroke::new(1., Color32::from_white_alpha(34)),
+                    egui::StrokeKind::Inside,
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(frame.shrink(23.)), |ui| {
+                    ui.visuals_mut().override_text_color = Some(TEXT);
+                    ui.visuals_mut().selection.bg_fill = Color32::from_rgb(120, 77, 30);
+                    ui.visuals_mut().selection.stroke = Stroke::new(1., AMBER);
+                    ui.visuals_mut().widgets.inactive.weak_bg_fill = ROW;
+                    ui.visuals_mut().widgets.hovered.weak_bg_fill = HOVER;
+                    ui.spacing_mut().item_spacing = vec2(7., 7.);
+                    ui.spacing_mut().interact_size.y = 24.;
+                    ui.spacing_mut().slider_width = 137.;
+                    brand(ui);
+                    let level = self
+                        .project
+                        .as_ref()
+                        .and_then(|(project, _)| project.levels.get(self.level_idx))
+                        .map_or(&self.scene.name, |lvl| &lvl.title);
+                    ui.add(egui::Label::new(RichText::new(level).color(TEXT).size(20.)).truncate());
+                    let tabs = [
+                        (Tab::Play, "Игра"),
+                        (Tab::Maps, "Карты"),
+                        (Tab::Video, "Графика"),
+                        (Tab::Input, "Ввод и звук"),
+                    ];
+                    let (r, _) = ui
+                        .allocate_exact_size(vec2(ui.available_width(), 38.), egui::Sense::hover());
+                    ui.painter()
+                        .hline(r.x_range(), r.bottom(), Stroke::new(1., ROW));
+                    let mut x = r.left();
+                    for (tab, title) in tabs {
+                        let tw = r.width()
+                            * match tab {
+                                Tab::Play => 0.17,
+                                Tab::Maps => 0.22,
+                                Tab::Video => 0.27,
+                                Tab::Input => 0.34,
+                            };
+                        let t = Rect::from_min_size(pos2(x, r.top()), vec2(tw, r.height()));
+                        let res = ui
+                            .interact(t, ui.scope_id().with(tab as u8), egui::Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if res.clicked() {
+                            self.tab = tab;
+                        }
+                        let selected = self.tab == tab;
+                        if selected {
+                            ui.painter()
+                                .hline(t.x_range(), t.bottom(), Stroke::new(2., AMBER));
+                        }
+                        ui.painter().text(
+                            t.center(),
+                            Align2::CENTER_CENTER,
+                            title,
+                            FontId::proportional(14.),
+                            if selected {
+                                AMBER
+                            } else if res.hovered() {
+                                TEXT
+                            } else {
+                                MUTED
+                            },
+                        );
+                        x += tw;
+                    }
+                    ui.add_space(4.);
+                    egui::ScrollArea::vertical()
+                        .id_salt(("page", self.tab as u8))
+                        .auto_shrink([false, false])
+                        .max_height(ui.available_height())
+                        .show(ui, |ui| match self.tab {
+                            Tab::Play => action = self.game_page(ui),
+                            Tab::Maps => action = self.maps_page(ui),
+                            Tab::Video => self.graphics_page(ui),
+                            Tab::Input => self.controls_page(ui),
+                        });
+                });
+            });
+        if let Some((text, when)) = &self.notice
+            && when.elapsed().as_secs_f32() < 3.0
+        {
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::unique("xsource.notice"),
+            ));
+            let label = painter.layout(
+                text.clone(),
+                FontId::proportional(14.),
+                TEXT,
+                (width - 80.).clamp(100., 640.),
+            );
+            let bg = Rect::from_center_size(
+                screen.center_bottom() - vec2(0., label.size().y * 0.5 + 24.),
+                label.size() + vec2(28., 14.),
+            );
+            painter.rect_filled(bg, 5., INK);
+            painter.galley(bg.min + vec2(14., 7.), label, TEXT);
+        }
+        match action {
+            Some(Action::Resume) => self.set_paused(&ctx, false),
+            Some(Action::Restart) => self.restart_level(&ctx),
+            Some(Action::Restore) => {
+                self.quick_load();
+                self.set_paused(&ctx, false);
+            }
+            Some(Action::Mark) => self.quick_save(),
+            Some(Action::Quit) => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Some(Action::Project(i)) => self.load_level_index(&ctx, i, None),
+            Some(Action::Map(map)) => self.load_mounted_map(&ctx, &map, None),
+            None => {}
+        }
+    }
+    fn game_page(&mut self, ui: &mut Ui) -> Option<Action> {
+        let alive = self.sim.health > 0.;
+        let mut action = None;
+        if menu_row(
+            ui,
+            if alive {
+                "Продолжить"
+            } else {
+                "Начать заново"
+            },
+            if alive { "Esc" } else { "Enter" },
+            true,
+            true,
+        ) {
+            action = Some(if alive {
+                Action::Resume
+            } else {
+                Action::Restart
+            });
+        }
+        if menu_row(ui, "Создать точку возврата", "F5", false, alive) {
+            action = Some(Action::Mark);
+        }
+        let restore = self.checkpoint.is_some();
+        if menu_row(ui, "Вернуться к точке", "F9", false, restore) {
+            action = Some(Action::Restore);
+        }
+        let checkpoint = if let Some((_, sim)) = &self.checkpoint {
+            let t = sim.time as u32;
+            format!(
+                "Точка на {:02} мин {:02} с. Действует до смены карты.",
+                t / 60,
+                t % 60
+            )
+        } else {
+            "Точка возврата действует до смены карты.".into()
+        };
+        hint(ui, checkpoint);
+        ui.add_space(5.);
+        if alive && menu_row(ui, "Перезапустить уровень", "", false, true) {
+            action = Some(Action::Restart);
+        }
+        if menu_row(
+            ui,
+            "Управление",
+            if self.show_controls { "−" } else { "+" },
+            false,
+            true,
+        ) {
+            self.show_controls = !self.show_controls;
+        }
+        if self.show_controls {
+            for (key, text) in [
+                ("W A S D", "Движение"),
+                ("Shift / Ctrl", "Бег и приседание"),
+                ("Пробел", "Прыжок"),
+                ("E", "Взаимодействие"),
+                ("ЛКМ", "Выстрел или бросок"),
+                ("1–9 / колесо", "Смена оружия"),
+                ("R", "Перезарядка"),
+                ("F", "Фонарь"),
+                ("V", "Свободный полёт"),
+                ("Enter", "Выйти из камеры карты"),
+                ("F1 / F11", "Статистика и полный экран"),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [112., 22.],
+                        egui::Label::new(RichText::new(key).monospace().color(AMBER)),
+                    );
+                    ui.label(text);
+                });
+            }
+        }
+        if menu_row(ui, "Выйти из Xsource", "", false, true) {
+            action = Some(Action::Quit);
+        }
+        ui.add_space(6.);
+        let [w, h] = self.renderer.output_size();
+        let rt = if self.options.rtx_enabled() {
+            "Трассировка"
+        } else {
+            "Растеризация"
+        };
+        let aa = if !self.options.upscale.is_temporal() && !self.options.aa {
+            "без сглаживания"
+        } else {
+            self.options.upscale.short_label()
+        };
+        hint(ui, format!("{w} × {h}    ·    {rt}    ·    {aa}"));
+        action
+    }
+    fn maps_page(&mut self, ui: &mut Ui) -> Option<Action> {
+        ui.add(
+            egui::TextEdit::singleline(&mut self.map_search)
+                .hint_text("Название карты")
+                .desired_width(f32::INFINITY)
+                .margin(egui::Margin::symmetric(9, 8)),
+        );
+        let q = self.map_search.trim().to_lowercase();
+        let mut action = None;
+        let levels = self
+            .project
+            .as_ref()
+            .map(|(p, _)| p.levels.as_slice())
+            .unwrap_or_default();
+        let mut matches = Vec::new();
+        if !levels.is_empty() {
+            for (i, level) in levels.iter().enumerate() {
+                if level.title.to_lowercase().contains(&q) || level.id.to_lowercase().contains(&q) {
+                    matches.push((i, level.title.as_str()));
+                }
+            }
+        } else {
+            for (i, level) in self.mounted_maps.iter().enumerate() {
+                if level.to_lowercase().contains(&q) {
+                    matches.push((i, level.trim_start_matches("maps/")));
+                }
+            }
+        }
+        if levels.is_empty() && self.mounted_maps.is_empty() {
+            hint(
+                ui,
+                "Уровень открыт отдельно. Для выбора карт откройте папку с gameinfo.txt или проект Xsource.",
+            );
+        } else if matches.is_empty() {
+            hint(ui, "Карт с таким названием нет.");
+        } else {
+            hint(
+                ui,
+                format!(
+                    "Найдено карт — {}. Выбор откроет карту заново.",
+                    matches.len()
+                ),
+            );
+            for (idx, label) in matches {
+                let current = if levels.is_empty() {
+                    self.scene.name.eq_ignore_ascii_case(label)
+                } else {
+                    idx == self.level_idx
+                };
+                if menu_row(ui, label, if current { "здесь" } else { "→" }, false, true) {
+                    action = Some(if levels.is_empty() {
+                        Action::Map(self.mounted_maps[idx].clone())
+                    } else {
+                        Action::Project(idx)
+                    });
+                }
+            }
+        }
+        action
+    }
+
+    fn graphics_page(&mut self, ui: &mut Ui) {
+        let available = self.renderer.capabilities().ray_tracing;
+        let [iw, ih] = self.renderer.internal_size();
+        let [w, h] = self.renderer.output_size();
+        hint(ui, format!("{}   ·   {} × {}", self.gpu_name, w, h));
+        egui::ComboBox::from_id_salt("upscale")
+            .selected_text(self.options.upscale.title())
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for mode in UpscaleMode::ALL {
+                    ui.selectable_value(&mut self.options.upscale, mode, mode.title());
+                }
+            });
+        hint(ui, format!("Внутреннее разрешение {iw} × {ih}"));
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.options.shadows, "Тени");
+            ui.checkbox(&mut self.options.ao, "SSAO");
+            ui.add_enabled(
+                !self.options.upscale.is_temporal(),
+                egui::Checkbox::new(&mut self.options.aa, "FXAA"),
+            );
+        });
+        ui.add(egui::Slider::new(&mut self.options.exposure, 0.2..=3.).text("Экспозиция"));
+        ui.add(egui::Slider::new(&mut self.options.bloom, 0.0..=0.5).text("Свечение"));
+        ui.add(
+            egui::Slider::new(&mut self.settings.fov, 40.0..=115.0)
+                .text("Поле зрения")
+                .suffix("°"),
+        );
+        let mut all = available && self.options.rtx_enabled();
+        if ui
+            .add_enabled(
+                available,
+                egui::Checkbox::new(
+                    &mut all,
+                    RichText::new("Аппаратная трассировка лучей")
+                        .strong()
+                        .color(AMBER),
+                ),
+            )
+            .changed()
+        {
+            self.options.rtx_shadows = all;
+            self.options.rtx_reflections = all;
+            self.options.rtx_gi = all;
+            self.options.rtx_relight = false;
+            if all {
+                self.options.shadows = true;
+                if !self.options.upscale.is_temporal() {
+                    self.options.upscale = UpscaleMode::TaauNative;
+                }
+            }
+        }
+        if !available {
+            hint(ui, "На этом адаптере недоступен Ray Query.");
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .checkbox(&mut self.options.rtx_shadows, "Тени RT")
+                    .changed()
+                    && self.options.rtx_shadows
+                {
+                    self.options.shadows = true;
+                }
+                ui.checkbox(&mut self.options.rtx_reflections, "Отражения");
+                ui.checkbox(&mut self.options.rtx_gi, "Непрямой свет");
+            });
+            ui.checkbox(
+                &mut self.options.rtx_relight,
+                "Пересчитать свет на запечённых поверхностях",
+            );
+        }
+        ui.checkbox(&mut self.telemetry, "Статистика рендера   F1");
+        let mut full = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if ui.checkbox(&mut full, "Полный экран   F11").changed() {
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::Fullscreen(full));
+        }
+    }
+    fn controls_page(&mut self, ui: &mut Ui) {
+        section(ui, "Управление");
+        ui.add(
+            egui::Slider::new(&mut self.sensitivity, 0.02..=0.5)
+                .fixed_decimals(2)
+                .text("Чувствительность"),
+        );
+        ui.checkbox(&mut self.options.flashlight, "Фонарь   F");
+        if ui
+            .checkbox(&mut self.sim.allow_cameras, "Камеры карты")
+            .changed()
+            && !self.sim.allow_cameras
+        {
+            self.sim.release_camera();
+        }
+        hint(ui, "Enter возвращает управление во время показа сцены.");
+        ui.separator();
+        section(ui, "Звук и текст");
+        ui.add(
+            egui::Slider::new(&mut self.sim.audio.master_volume, 0.0..=1.5)
+                .fixed_decimals(2)
+                .text("Громкость"),
+        );
+        ui.checkbox(&mut self.show_subtitles, "Показывать субтитры");
+        hint(
+            ui,
+            "Громкость влияет только на звук в Xsource. Настройки действуют до закрытия Player.",
+        );
+    }
+}
