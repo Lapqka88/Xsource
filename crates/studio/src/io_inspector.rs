@@ -452,7 +452,7 @@ pub fn io_inspector_ui(app: &mut StudioApp, ui: &mut Ui) {
                     theme::STOP_RED.linear_multiply(0.7)
                 },
             ))
-            .corner_radius(4.0)
+            .corner_radius(12.0)
             .inner_margin(egui::Margin::same(6))
             .show(ui, |ui| {
                 ui.add_enabled_ui(!app.playing, |ui| {
@@ -620,7 +620,7 @@ pub fn io_inspector_ui(app: &mut StudioApp, ui: &mut Ui) {
             egui::Frame::NONE
                 .fill(theme::BG_INPUT)
                 .stroke(Stroke::new(1.0, theme::BORDER))
-                .corner_radius(3.0)
+                .corner_radius(10.0)
                 .inner_margin(egui::Margin::symmetric(6, 4))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {

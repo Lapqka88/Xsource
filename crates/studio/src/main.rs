@@ -3,6 +3,7 @@ mod builder_tools;
 mod capture;
 mod commands;
 mod editor;
+mod glass;
 mod io_inspector;
 mod palette;
 mod panels;

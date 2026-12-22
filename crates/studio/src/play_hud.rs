@@ -3,14 +3,9 @@
 use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Stroke};
 use xsource::{Scene, sim::Simulation};
 
-// Premultiplied equivalent of rgba(14, 18, 23, 210).
-const BG_HUD: Color32 = Color32::from_rgba_premultiplied(12, 15, 19, 210);
-const BORDER_HUD: Color32 = Color32::from_rgb(0x32, 0x39, 0x44);
-const HEV_AMBER: Color32 = Color32::from_rgb(0xf4, 0xaa, 0x36);
-const HEV_LOW: Color32 = Color32::from_rgb(0xe8, 0x48, 0x42);
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xe8, 0xee, 0xf4);
-const TEXT_MUTED: Color32 = Color32::from_rgb(0x9a, 0xa5, 0xb2);
-const ACCENT: Color32 = Color32::from_rgb(0xe4, 0x7a, 0x2e);
+use crate::glass::{self, ACCENT, BORDER as BORDER_HUD, MUTED as TEXT_MUTED, TEXT as TEXT_PRIMARY};
+const VITAL: Color32 = Color32::from_rgb(121, 245, 212);
+const CRITICAL: Color32 = Color32::from_rgb(255, 113, 117);
 
 pub fn read_actions(i: &egui::InputState, input: &mut xsource::sim::PlayerInput) {
     use egui::Key;
@@ -69,7 +64,7 @@ pub fn draw_play_hud(
 
     let in_cutscene = sim.is_some_and(Simulation::in_cutscene_camera);
     let interactive = sim.is_some_and(|s| s.prompt.is_some() || s.held_prop.is_some());
-    if !in_cutscene && !paused {
+    if !in_cutscene && !paused && sim.is_none_or(|s| s.health > 0.) {
         draw_crosshair(painter, c, interactive);
     }
 
@@ -77,13 +72,20 @@ pub fn draw_play_hud(
         return;
     };
     if sim.health <= 0. && !paused {
-        painter.rect_filled(rect, 0., Color32::from_black_alpha(174));
+        painter.rect_filled(rect, 0., Color32::from_black_alpha(145));
+        glass::surface(
+            painter,
+            Rect::from_center_size(c, egui::vec2(368., 118.)),
+            24.,
+            Color32::from_rgba_unmultiplied(20, 15, 29, 179),
+            CRITICAL.gamma_multiply(0.42),
+        );
         painter.text(
             c - egui::vec2(0., 20.),
             Align2::CENTER_CENTER,
             "Вы погибли",
             FontId::proportional(30.),
-            HEV_LOW,
+            CRITICAL,
         );
         painter.text(
             c + egui::vec2(0., 20.),
@@ -164,7 +166,7 @@ pub fn draw_play_hud(
                 Pos2::new(rect.right() - 206., bottom - 52.),
                 Pos2::new(rect.right() - 14., bottom),
             );
-            painter.rect_filled(panel, 5., BG_HUD);
+            glass::badge(painter, panel, BORDER_HUD);
             painter.text(
                 panel.left_top() + egui::vec2(12., 9.),
                 Align2::LEFT_TOP,
@@ -184,7 +186,7 @@ pub fn draw_play_hud(
                 Align2::RIGHT_BOTTOM,
                 text,
                 FontId::proportional(16.),
-                HEV_AMBER,
+                VITAL,
             );
         }
     }
@@ -209,17 +211,11 @@ pub fn draw_play_hud(
             (rect.width() * 0.72).max(240.0),
         );
         let bg = Rect::from_center_size(Pos2::new(mx, my), galley.size() + egui::vec2(24.0, 14.0));
-        painter.rect_filled(bg, 6.0, BG_HUD);
-        painter.rect_stroke(
-            bg,
-            6.0,
-            Stroke::new(1.0, BORDER_HUD),
-            egui::StrokeKind::Inside,
-        );
+        glass::badge(painter, bg, BORDER_HUD);
         painter.galley(bg.min + egui::vec2(12.0, 7.0), galley, fg);
     }
 
-    // Bottom-left HL2-style HEV / Health & status readout
+    // Health and status readout
     if !in_cutscene && !paused {
         draw_vital_panel(painter, rect, scene, sim);
     }
@@ -246,13 +242,7 @@ pub fn draw_play_hud(
             );
             let size = galley.size() + egui::vec2(20.0, 10.0);
             let bg = Rect::from_center_size(Pos2::new(c.x, y - size.y * 0.5), size);
-            painter.rect_filled(bg, 5.0, BG_HUD);
-            painter.rect_stroke(
-                bg,
-                5.0,
-                Stroke::new(1.0, BORDER_HUD),
-                egui::StrokeKind::Inside,
-            );
+            glass::badge(painter, bg, BORDER_HUD);
             painter.galley(bg.min + egui::vec2(10.0, 5.0), galley, TEXT_PRIMARY);
             y -= size.y + 6.0;
         }
@@ -296,40 +286,39 @@ pub fn draw_play_hud(
 
 fn draw_crosshair(painter: &Painter, c: Pos2, interactive: bool) {
     let color = if interactive {
-        HEV_AMBER
+        VITAL
     } else {
         Color32::from_rgba_unmultiplied(245, 248, 250, 215)
     };
     let gap = if interactive { 3.5 } else { 2.5 };
     let len = if interactive { 8.5 } else { 7.0 };
     let stroke = Stroke::new(if interactive { 1.8 } else { 1.5 }, color);
-    painter.line_segment([c - egui::vec2(len, 0.0), c - egui::vec2(gap, 0.0)], stroke);
-    painter.line_segment([c + egui::vec2(gap, 0.0), c + egui::vec2(len, 0.0)], stroke);
-    painter.line_segment([c - egui::vec2(0.0, len), c - egui::vec2(0.0, gap)], stroke);
-    painter.line_segment([c + egui::vec2(0.0, gap), c + egui::vec2(0.0, len)], stroke);
+    for dir in [egui::Vec2::X, -egui::Vec2::X, egui::Vec2::Y, -egui::Vec2::Y] {
+        let segment = [c + dir * gap, c + dir * len];
+        painter.line_segment(
+            segment,
+            Stroke::new(stroke.width + 1.7, Color32::from_black_alpha(150)),
+        );
+        painter.line_segment(segment, stroke);
+    }
     if interactive {
-        painter.circle_filled(c, 1.4, HEV_AMBER);
+        painter.circle_stroke(c, 12., Stroke::new(1., VITAL.gamma_multiply(0.6)));
+        painter.circle_filled(c, 1.4, VITAL);
     }
 }
 
 fn draw_vital_panel(painter: &Painter, rect: Rect, scene: &Scene, sim: &Simulation) {
     let hp = sim.health.clamp(0.0, 999.0);
-    let hp_color = if hp <= 25.0 { HEV_LOW } else { HEV_AMBER };
+    let hp_color = if hp <= 25.0 { CRITICAL } else { VITAL };
 
     let panel_w = 152.0;
-    let panel_h = 48.0;
+    let panel_h = 52.0;
     let base_y = rect.bottom() - 48.0;
     let box_rect = Rect::from_min_size(
         Pos2::new(rect.left() + 14.0, base_y - panel_h),
         egui::vec2(panel_w, panel_h),
     );
-    painter.rect_filled(box_rect, 5.0, BG_HUD);
-    painter.rect_stroke(
-        box_rect,
-        5.0,
-        Stroke::new(1.0, hp_color.linear_multiply(0.55)),
-        egui::StrokeKind::Inside,
-    );
+    glass::badge(painter, box_rect, hp_color.gamma_multiply(0.46));
 
     // Small vector cross icon (medical / vitality)
     let icon_c = Pos2::new(box_rect.left() + 18.0, box_rect.top() + 20.0);
@@ -345,14 +334,14 @@ fn draw_vital_panel(painter: &Painter, rect: Rect, scene: &Scene, sim: &Simulati
     );
 
     painter.text(
-        Pos2::new(box_rect.left() + 30.0, box_rect.top() + 8.0),
+        Pos2::new(box_rect.left() + 30.0, box_rect.top() + 13.0),
         Align2::LEFT_TOP,
         "ЗДОРОВЬЕ",
         FontId::proportional(10.0),
         TEXT_MUTED,
     );
     painter.text(
-        Pos2::new(box_rect.right() - 10.0, box_rect.top() + 18.0),
+        Pos2::new(box_rect.right() - 10.0, box_rect.top() + 20.0),
         Align2::RIGHT_CENTER,
         format!("{:.0}", hp.round()),
         FontId::proportional(22.0),
@@ -361,8 +350,8 @@ fn draw_vital_panel(painter: &Painter, rect: Rect, scene: &Scene, sim: &Simulati
 
     // Progress bar along bottom of vitality panel
     let bar_bg = Rect::from_min_max(
-        Pos2::new(box_rect.left() + 10.0, box_rect.bottom() - 10.0),
-        Pos2::new(box_rect.right() - 10.0, box_rect.bottom() - 5.0),
+        Pos2::new(box_rect.left() + 10.0, box_rect.bottom() - 13.0),
+        Pos2::new(box_rect.right() - 10.0, box_rect.bottom() - 8.0),
     );
     painter.rect_filled(
         bar_bg,
@@ -374,7 +363,14 @@ fn draw_vital_panel(painter: &Painter, rect: Rect, scene: &Scene, sim: &Simulati
         bar_bg.min,
         Pos2::new(bar_bg.left() + bar_bg.width() * frac, bar_bg.bottom()),
     );
-    painter.rect_filled(bar_fg, 2.0, hp_color);
+    painter.rect_filled(bar_fg, 2.5, hp_color);
+    if bar_fg.width() > 4. {
+        painter.hline(
+            bar_fg.left() + 2.0..=bar_fg.right() - 2.,
+            bar_fg.top() + 1.,
+            Stroke::new(1., Color32::from_white_alpha(134)),
+        );
+    }
 
     // Status pills above vitality panel (noclip, crouch, held prop, soundscape)
     let mut pill_y = box_rect.top() - 8.0;
@@ -396,7 +392,7 @@ fn draw_vital_panel(painter: &Painter, rect: Rect, scene: &Scene, sim: &Simulati
             painter,
             Pos2::new(box_rect.left(), pill_y),
             &format!("В руках: {prop_name}  •  ЛКМ — бросить"),
-            HEV_AMBER,
+            VITAL,
         );
     }
     if sim.noclip {
@@ -428,17 +424,24 @@ fn draw_left_pill(painter: &Painter, bottom_left: Pos2, text: &str, border: Colo
     let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(11.0), TEXT_PRIMARY);
     let size = galley.size() + egui::vec2(14.0, 7.0);
     let bg = Rect::from_min_size(Pos2::new(bottom_left.x, bottom_left.y - size.y), size);
-    painter.rect_filled(bg, 4.0, BG_HUD);
-    painter.rect_stroke(bg, 4.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    glass::badge(painter, bg, border);
     painter.galley(bg.min + egui::vec2(7.0, 3.5), galley, TEXT_PRIMARY);
     bg.top() - 5.0
 }
 
 pub fn draw_badge_centered(painter: &Painter, center: Pos2, text: &str, border: Color32) {
-    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(12.0), TEXT_PRIMARY);
+    let galley = painter.layout(
+        text.to_owned(),
+        FontId::proportional(12.0),
+        TEXT_PRIMARY,
+        (painter.clip_rect().width() - 44.).max(120.),
+    );
     let size = galley.size() + egui::vec2(18.0, 10.0);
-    let bg = Rect::from_center_size(center, size);
-    painter.rect_filled(bg, 5.0, BG_HUD);
-    painter.rect_stroke(bg, 5.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    let mut bg = Rect::from_center_size(center, size);
+    let overflow = bg.bottom() - painter.clip_rect().bottom() + 6.;
+    if overflow > 0. {
+        bg = bg.translate(egui::vec2(0., -overflow));
+    }
+    glass::badge(painter, bg, border);
     painter.galley(bg.min + egui::vec2(9.0, 5.0), galley, TEXT_PRIMARY);
 }

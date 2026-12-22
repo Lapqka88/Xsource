@@ -1595,11 +1595,12 @@ impl eframe::App for StudioApp {
         self.update_title(&ctx);
 
         egui::Panel::top("top_bar")
-            .frame(egui::Frame::side_top_panel(ui.style()).fill(theme::BG_DARK))
+            .frame(theme::dock_frame(ui.style()))
             .show(ui, |ui| panels::top_bar(self, ui));
 
         let mut show_bottom = self.show_bottom;
         egui::Panel::bottom("bottom_panel")
+            .frame(theme::dock_frame(ui.style()))
             .resizable(true)
             .default_size(195.0)
             .min_size(120.0)
@@ -1608,6 +1609,7 @@ impl eframe::App for StudioApp {
 
         let mut show_left = self.show_left;
         egui::Panel::left("hierarchy")
+            .frame(theme::dock_frame(ui.style()))
             .resizable(true)
             .default_size(270.0)
             .min_size(190.0)
@@ -1616,6 +1618,7 @@ impl eframe::App for StudioApp {
 
         let mut show_right = self.show_right;
         egui::Panel::right("inspector")
+            .frame(theme::dock_frame(ui.style()))
             .resizable(true)
             .default_size(335.0)
             .min_size(240.0)

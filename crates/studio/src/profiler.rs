@@ -250,7 +250,7 @@ fn metric_chip(ui: &mut Ui, label: &str, value: &str, color: Color32) {
     egui::Frame::NONE
         .fill(theme::BG_INPUT)
         .stroke(Stroke::new(1.0, theme::BORDER))
-        .corner_radius(3.0)
+        .corner_radius(10.0)
         .inner_margin(egui::Margin::symmetric(6, 2))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -267,13 +267,7 @@ fn draw_sparkline(ui: &mut Ui, samples: &VecDeque<f32>) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let painter = ui.painter_at(rect);
 
-    painter.rect_filled(rect, 4.0, theme::BG_INPUT);
-    painter.rect_stroke(
-        rect,
-        4.0,
-        Stroke::new(1.0, theme::BORDER),
-        egui::StrokeKind::Inside,
-    );
+    crate::glass::surface(&painter, rect, 12., theme::BG_INPUT, theme::BORDER);
 
     let max_sample = samples.iter().copied().fold(33.3f32, f32::max);
     let scale_max = (max_sample * 1.15).clamp(25.0, 120.0);

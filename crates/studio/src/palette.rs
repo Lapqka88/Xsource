@@ -1230,7 +1230,7 @@ pub fn palette_panel(app: &mut StudioApp, ui: &mut Ui) {
                 theme::TEXT_PRIMARY
             }))
             .fill(if active {
-                theme::ACCENT_BLUE
+                theme::SELECTED
             } else {
                 theme::BG_ELEVATED
             });
@@ -1285,7 +1285,7 @@ pub fn palette_panel(app: &mut StudioApp, ui: &mut Ui) {
                 let frame = egui::Frame::NONE
                     .fill(theme::BG_ELEVATED)
                     .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(4.0)
+                    .corner_radius(12.0)
                     .inner_margin(egui::Margin::symmetric(7, 4));
                 frame.show(ui, |ui| {
                     ui.horizontal(|ui| {

@@ -1,15 +1,15 @@
 //! Standalone Xsource game runtime with a local content browser.
 #[path = "../audio_out.rs"]
 mod audio_out;
+#[path = "../glass.rs"]
+mod glass;
 #[path = "../pause.rs"]
 mod pause;
 #[path = "../play_hud.rs"]
 mod play_hud;
 
 use anyhow::{Context, Result, bail, ensure};
-use eframe::egui::{
-    self, Color32, CornerRadius, FontId, Key, Pos2, Rect, Stroke, ViewportCommand, Visuals,
-};
+use eframe::egui::{self, Color32, Key, Pos2, Rect, ViewportCommand};
 use eframe::egui_wgpu;
 use std::{
     path::{Path, PathBuf},
@@ -327,12 +327,7 @@ impl PlayerApp {
         mounted_maps: Vec<String>,
         args: &Args,
     ) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let mut visuals = Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(0x1b, 0x1f, 0x24);
-        visuals.window_fill = Color32::from_rgb(0x23, 0x28, 0x30);
-        visuals.window_stroke = Stroke::new(1.0, Color32::from_rgb(0x32, 0x39, 0x44));
-        visuals.window_corner_radius = CornerRadius::same(6);
-        cc.egui_ctx.set_visuals(visuals);
+        cc.egui_ctx.set_visuals(glass::visuals());
 
         let render_state = cc
             .wgpu_render_state
@@ -771,7 +766,7 @@ impl eframe::App for PlayerApp {
                 self.gpu_name
             );
             if self.telemetry {
-                draw_badge(&painter, rect.left_top() + egui::vec2(12.0, 12.0), &title);
+                glass::telemetry(&painter, rect.left_top() + egui::vec2(12.0, 12.0), &title);
             }
 
             // Level transition notice
@@ -781,7 +776,7 @@ impl eframe::App for PlayerApp {
                         &painter,
                         Pos2::new(rect.center().x, rect.top() + 56.0),
                         text,
-                        Color32::from_rgb(0x3d, 0x7c, 0xc9),
+                        glass::BORDER,
                     );
                 } else {
                     self.notice = None;
@@ -832,23 +827,6 @@ impl eframe::App for PlayerApp {
             ctx.request_repaint();
         }
     }
-}
-
-fn draw_badge(painter: &egui::Painter, pos: Pos2, text: &str) {
-    let galley = painter.layout_no_wrap(
-        text.to_owned(),
-        FontId::proportional(11.5),
-        Color32::from_rgb(0xe6, 0xeb, 0xf0),
-    );
-    let bg = Rect::from_min_size(pos, galley.size() + egui::vec2(14.0, 8.0));
-    painter.rect_filled(bg, 4.0, Color32::from_rgba_unmultiplied(18, 22, 27, 200));
-    painter.rect_stroke(
-        bg,
-        4.0,
-        Stroke::new(1.0, Color32::from_rgb(0x32, 0x39, 0x44)),
-        egui::StrokeKind::Inside,
-    );
-    painter.galley(pos + egui::vec2(7.0, 4.0), galley, Color32::WHITE);
 }
 
 fn main() -> Result<()> {

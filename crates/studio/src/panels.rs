@@ -36,6 +36,7 @@ const MATERIAL_STYLES: [(u32, &str); 11] = [
 ];
 
 pub fn top_bar(app: &mut StudioApp, ui: &mut Ui) {
+    theme::dock(ui);
     let ctx = ui.ctx().clone();
     egui::MenuBar::new().ui(ui, |ui| {
         egui::containers::menu::MenuButton::new("Файл").ui(ui, |ui| {
@@ -278,7 +279,7 @@ pub fn top_bar(app: &mut StudioApp, ui: &mut Ui) {
                 theme::TEXT_PRIMARY
             }))
             .fill(if active {
-                theme::ACCENT_BLUE
+                theme::SELECTED
             } else {
                 theme::BG_ELEVATED
             });
@@ -412,7 +413,7 @@ pub fn top_bar(app: &mut StudioApp, ui: &mut Ui) {
                     theme::TEXT_PRIMARY
                 }))
                 .fill(if rtx_on {
-                    theme::ACCENT
+                    theme::SELECTED
                 } else {
                     theme::BG_ELEVATED
                 }),
@@ -431,6 +432,7 @@ pub fn top_bar(app: &mut StudioApp, ui: &mut Ui) {
 }
 
 pub fn left_panel(app: &mut StudioApp, ui: &mut Ui) {
+    theme::dock(ui);
     ui.horizontal(|ui| {
         ui.selectable_value(&mut app.left_tab, LeftTab::Hierarchy, "Иерархия");
         ui.selectable_value(&mut app.left_tab, LeftTab::Palette, "Палитра");
@@ -583,6 +585,7 @@ fn hierarchy_tab(app: &mut StudioApp, ui: &mut Ui) {
 }
 
 pub fn inspector_panel(app: &mut StudioApp, ui: &mut Ui) {
+    theme::dock(ui);
     ui.horizontal_wrapped(|ui| {
         ui.selectable_value(&mut app.right_tab, RightTab::Object, "Объект");
         ui.selectable_value(&mut app.right_tab, RightTab::Io, "Связи I/O");
@@ -607,7 +610,7 @@ fn inspector_object(app: &mut StudioApp, ui: &mut Ui) {
         egui::Frame::NONE
             .fill(theme::BG_ELEVATED)
             .stroke(Stroke::new(1.0, theme::ACCENT_BLUE))
-            .corner_radius(4.0)
+            .corner_radius(12.0)
             .inner_margin(egui::Margin::same(6))
             .show(ui, |ui| {
                 ui.strong(format!("Выбрано объектов: {}", app.selection.len()));
@@ -918,7 +921,7 @@ fn skeleton_preview_section(app: &mut StudioApp, ui: &mut Ui, mesh_id: usize) {
     egui::Frame::NONE
         .fill(theme::BG_ELEVATED)
         .stroke(Stroke::new(1.0, theme::BORDER))
-        .corner_radius(4.0)
+        .corner_radius(12.0)
         .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| {
             ui.strong("Анимация скелета");
@@ -1005,7 +1008,7 @@ fn skeleton_preview_section(app: &mut StudioApp, ui: &mut Ui, mesh_id: usize) {
                     "Пуск"
                 };
                 let play_fill = if app.anim_preview.playing {
-                    theme::ACCENT
+                    theme::SELECTED
                 } else {
                     theme::PLAY_GREEN
                 };
@@ -1351,6 +1354,7 @@ fn inspector_scene(app: &mut StudioApp, ui: &mut Ui) {
 }
 
 pub fn bottom_panel(app: &mut StudioApp, ui: &mut Ui) {
+    theme::dock(ui);
     ui.horizontal(|ui| {
         ui.selectable_value(&mut app.bottom_tab, BottomTab::Project, "Проект");
         ui.selectable_value(

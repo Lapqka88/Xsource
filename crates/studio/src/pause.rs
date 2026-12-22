@@ -4,12 +4,7 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Rect, RichText, Stroke, Ui, ViewportCommand, pos2, vec2,
 };
 
-const INK: Color32 = Color32::from_rgb(15, 19, 24);
-const ROW: Color32 = Color32::from_rgb(35, 42, 51);
-const HOVER: Color32 = Color32::from_rgb(49, 60, 72);
-const TEXT: Color32 = Color32::from_rgb(239, 243, 248);
-const MUTED: Color32 = Color32::from_rgb(162, 175, 190);
-const AMBER: Color32 = Color32::from_rgb(255, 178, 68);
+use crate::glass::{self, ACCENT, BORDER, HOVER, INK, MUTED, ROW, TEXT};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Tab {
@@ -40,35 +35,35 @@ fn menu_row(ui: &mut Ui, label: &str, key: &str, primary: bool, enabled: bool) -
     );
     let hovered = enabled && (response.hovered() || response.has_focus());
     let bg = match (primary, hovered) {
-        (true, true) => Color32::from_rgb(255, 200, 122),
-        (true, false) => AMBER,
+        (true, true) => Color32::from_rgb(182, 242, 255),
+        (true, false) => ACCENT,
         (false, true) => HOVER,
         _ => ROW,
     };
     let p = ui.painter();
-    p.rect_filled(r, 5., bg);
+    let edge = if primary {
+        Color32::from_white_alpha(190)
+    } else if hovered {
+        ACCENT
+    } else {
+        BORDER
+    };
+    glass::surface(p, r, r.height() * 0.5, bg, edge);
     let tint = if primary {
         INK
     } else if !enabled {
-        Color32::from_rgb(124, 135, 148)
+        Color32::from_rgb(144, 161, 180)
     } else {
         TEXT
     };
-    if hovered && !primary {
-        p.rect_filled(
-            Rect::from_min_size(r.min + vec2(0., 6.), vec2(3., r.height() - 12.)),
-            2.,
-            AMBER,
-        );
-    }
-    let right = r.right() - 14.;
+    let right = r.right() - 18.;
     let shortcut = p.layout_no_wrap(
         key.into(),
         FontId::monospace(13.),
         if primary { INK } else { MUTED },
     );
     let max_width = (r.width() - 46. - shortcut.size().x).max(0.);
-    let left = r.left() + 15.;
+    let left = r.left() + 18.;
     p.with_clip_rect(Rect::from_min_size(
         pos2(left, r.top()),
         vec2(max_width, r.height()),
@@ -115,7 +110,7 @@ fn brand(ui: &mut Ui) {
     ] {
         p.line_segment(
             [c + vec2(a.0, a.1), c + vec2(b.0, b.1)],
-            Stroke::new(5., AMBER),
+            Stroke::new(5., ACCENT),
         );
     }
     p.text(
@@ -130,7 +125,46 @@ fn brand(ui: &mut Ui) {
         Align2::RIGHT_CENTER,
         "П А У З А",
         FontId::monospace(13.),
-        AMBER,
+        ACCENT,
+    );
+}
+
+// Sample only the pause pane from the existing scene texture. A slight
+// magnification and a small, rotated set of taps soften the refracted view.
+// No intermediate full-screen target or copy back to the CPU is needed.
+fn pause_pane(p: &egui::Painter, image: egui::TextureId, screen: Rect, frame: Rect) {
+    let radius = 28.;
+    p.add(
+        egui::epaint::RectShape::filled(
+            frame.translate(vec2(0., 10.)).expand(2.),
+            radius,
+            Color32::from_black_alpha(104),
+        )
+        .with_blur_width(26.),
+    );
+    let src = Rect::from_center_size(frame.center(), frame.size() * 0.945);
+    for i in 0..9 {
+        let offset = egui::Vec2::angled(2.4 * i as f32) * (i as f32).sqrt() * 3.4;
+        let sample = src.translate(offset);
+        let uv = Rect::from_min_max(
+            ((sample.min - screen.min) / screen.size()).to_pos2(),
+            ((sample.max - screen.min) / screen.size()).to_pos2(),
+        );
+        p.add(
+            egui::epaint::RectShape::filled(
+                frame,
+                radius,
+                Color32::from_white_alpha((255 / (i + 1)) as u8),
+            )
+            .with_texture(image, uv),
+        );
+    }
+    glass::surface(
+        p,
+        frame,
+        radius,
+        Color32::from_rgba_unmultiplied(8, 20, 37, 205),
+        Color32::from_white_alpha(92),
     );
 }
 
@@ -146,7 +180,7 @@ impl PlayerApp {
         let origin = screen.left_center() + vec2(margin, -h * 0.5);
         let frame = Rect::from_min_size(origin, vec2(w, h));
         let backdrop = ui.painter_at(screen);
-        backdrop.rect_filled(screen, 0., Color32::from_black_alpha(63));
+        backdrop.rect_filled(screen, 0., Color32::from_rgba_unmultiplied(4, 12, 26, 70));
         let mut action = None;
         egui::Area::new(egui::Id::unique("xsource.pause"))
             .fixed_pos(origin)
@@ -155,25 +189,8 @@ impl PlayerApp {
             .show(&ctx, |ui| {
                 ui.set_min_size(frame.size());
                 ui.set_max_size(frame.size());
-                let p = ui.painter();
-                p.rect_filled(
-                    frame.translate(vec2(0., 6.)).expand(3.),
-                    12.,
-                    Color32::from_black_alpha(42),
-                );
-                p.rect_filled(frame, 10., Color32::from_rgba_unmultiplied(17, 21, 27, 249));
-                p.rect_stroke(
-                    frame,
-                    10.,
-                    Stroke::new(1., Color32::from_white_alpha(34)),
-                    egui::StrokeKind::Inside,
-                );
+                pause_pane(ui.painter(), self.tex_id, screen, frame);
                 ui.scope_builder(egui::UiBuilder::new().max_rect(frame.shrink(23.)), |ui| {
-                    ui.visuals_mut().override_text_color = Some(TEXT);
-                    ui.visuals_mut().selection.bg_fill = Color32::from_rgb(120, 77, 30);
-                    ui.visuals_mut().selection.stroke = Stroke::new(1., AMBER);
-                    ui.visuals_mut().widgets.inactive.weak_bg_fill = ROW;
-                    ui.visuals_mut().widgets.hovered.weak_bg_fill = HOVER;
                     ui.spacing_mut().item_spacing = vec2(7., 7.);
                     ui.spacing_mut().interact_size.y = 24.;
                     ui.spacing_mut().slider_width = 137.;
@@ -193,7 +210,7 @@ impl PlayerApp {
                     let (r, _) = ui
                         .allocate_exact_size(vec2(ui.available_width(), 38.), egui::Sense::hover());
                     ui.painter()
-                        .hline(r.x_range(), r.bottom(), Stroke::new(1., ROW));
+                        .rect_filled(r, 19., Color32::from_black_alpha(62));
                     let mut x = r.left();
                     for (tab, title) in tabs {
                         let tw = r.width()
@@ -211,9 +228,18 @@ impl PlayerApp {
                             self.tab = tab;
                         }
                         let selected = self.tab == tab;
-                        if selected {
-                            ui.painter()
-                                .hline(t.x_range(), t.bottom(), Stroke::new(2., AMBER));
+                        if selected || res.hovered() {
+                            glass::surface(
+                                ui.painter(),
+                                t.shrink(2.),
+                                17.,
+                                if selected { HOVER } else { ROW },
+                                if selected {
+                                    ACCENT.gamma_multiply(0.58)
+                                } else {
+                                    BORDER
+                                },
+                            );
                         }
                         ui.painter().text(
                             t.center(),
@@ -221,7 +247,7 @@ impl PlayerApp {
                             title,
                             FontId::proportional(14.),
                             if selected {
-                                AMBER
+                                ACCENT
                             } else if res.hovered() {
                                 TEXT
                             } else {
@@ -260,7 +286,7 @@ impl PlayerApp {
                 screen.center_bottom() - vec2(0., label.size().y * 0.5 + 24.),
                 label.size() + vec2(28., 14.),
             );
-            painter.rect_filled(bg, 5., INK);
+            glass::badge(&painter, bg, BORDER);
             painter.galley(bg.min + vec2(14., 7.), label, TEXT);
         }
         match action {
@@ -345,7 +371,7 @@ impl PlayerApp {
                 ui.horizontal(|ui| {
                     ui.add_sized(
                         [112., 22.],
-                        egui::Label::new(RichText::new(key).monospace().color(AMBER)),
+                        egui::Label::new(RichText::new(key).monospace().color(ACCENT)),
                     );
                     ui.label(text);
                 });
@@ -468,7 +494,7 @@ impl PlayerApp {
                     &mut all,
                     RichText::new("Аппаратная трассировка лучей")
                         .strong()
-                        .color(AMBER),
+                        .color(ACCENT),
                 ),
             )
             .changed()

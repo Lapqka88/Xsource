@@ -250,7 +250,7 @@ pub fn show(app: &mut StudioApp, ui: &mut Ui, dt: f32) {
         if let Some(label) = &app.gizmo.delta_label
             && let Some(pos) = ctx.pointer_hover_pos()
         {
-            draw_badge(&painter, pos + egui::vec2(16.0, -24.0), label);
+            crate::glass::telemetry(&painter, pos + egui::vec2(16.0, -24.0), label);
         }
     } else {
         play_hud::draw_play_hud(
@@ -643,8 +643,7 @@ fn draw_io_links(painter: &Painter, vp: Mat4, rect: Rect, scene: &Scene, selecti
                 let galley =
                     painter.layout_no_wrap(link.label, FontId::proportional(10.5), Color32::WHITE);
                 let bg = Rect::from_center_size(mid, galley.size() + egui::vec2(10.0, 5.0));
-                painter.rect_filled(bg, 3.0, Color32::from_rgba_unmultiplied(15, 19, 24, 210));
-                painter.rect_stroke(bg, 3.0, Stroke::new(1.0, color), egui::StrokeKind::Inside);
+                crate::glass::badge(painter, bg, color);
                 painter.galley(bg.min + egui::vec2(5.0, 2.5), galley, Color32::WHITE);
             }
         }
@@ -966,22 +965,5 @@ fn draw_telemetry(app: &StudioApp, painter: &Painter, rect: Rect) {
         app.stats.draws,
         app.gpu_name
     );
-    draw_badge(painter, rect.left_top() + egui::vec2(10.0, 10.0), &text);
-}
-
-fn draw_badge(painter: &Painter, pos: Pos2, text: &str) {
-    let galley = painter.layout_no_wrap(
-        text.to_owned(),
-        FontId::proportional(11.5),
-        theme::TEXT_PRIMARY,
-    );
-    let bg = Rect::from_min_size(pos, galley.size() + egui::vec2(14.0, 8.0));
-    painter.rect_filled(bg, 4.0, Color32::from_rgba_unmultiplied(18, 22, 27, 200));
-    painter.rect_stroke(
-        bg,
-        4.0,
-        Stroke::new(1.0, theme::BORDER),
-        egui::StrokeKind::Inside,
-    );
-    painter.galley(pos + egui::vec2(7.0, 4.0), galley, theme::TEXT_PRIMARY);
+    crate::glass::telemetry(painter, rect.left_top() + egui::vec2(10.0, 10.0), &text);
 }
