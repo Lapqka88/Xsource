@@ -447,6 +447,7 @@ impl PlayerApp {
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.options.shadows, "Тени");
             ui.checkbox(&mut self.options.ao, "SSAO");
+            ui.checkbox(&mut self.options.normal_maps, "Карты нормалей");
             ui.add_enabled(
                 !self.options.upscale.is_temporal(),
                 egui::Checkbox::new(&mut self.options.aa, "FXAA"),

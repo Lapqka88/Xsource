@@ -40,6 +40,8 @@ struct Args {
     ui_capture: Option<PathBuf>,
     capture_time: Option<f32>,
     skip_intro: bool,
+    normal_maps: bool,
+    show_normals: bool,
 }
 
 impl Default for Args {
@@ -57,6 +59,8 @@ impl Default for Args {
             ui_capture: None,
             capture_time: None,
             skip_intro: false,
+            normal_maps: true,
+            show_normals: false,
         }
     }
 }
@@ -95,6 +99,8 @@ fn parse_args() -> Result<Args> {
                 a.capture_time = Some(time);
             }
             "--skip-intro" => a.skip_intro = true,
+            "--no-normal-maps" => a.normal_maps = false,
+            "--show-normals" => a.show_normals = true,
             "--size" => {
                 let text = value()?;
                 let (w, h) = text
@@ -108,7 +114,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [PROJECT_OR_SCENE_OR_GAME_DIR] [--paused] [--skip-intro] [--stats] [--mount GAME_DIR] [--level ID] [--rtx] [--rtx-relight] [--upscale MODE] [--size WxH] [--ui-capture FILE.png [--at SECONDS]]",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [PROJECT_OR_SCENE_OR_GAME_DIR] [--paused] [--skip-intro] [--stats] [--mount GAME_DIR] [--level ID] [--rtx] [--rtx-relight] [--upscale MODE] [--no-normal-maps] [--show-normals] [--size WxH] [--ui-capture FILE.png [--at SECONDS]]",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -349,6 +355,12 @@ impl PlayerApp {
             UpscaleMode::Off
         });
         let options = Options {
+            normal_maps: args.normal_maps,
+            view: if args.show_normals {
+                xsource_renderer::View::Normal
+            } else {
+                xsource_renderer::View::Lit
+            },
             shadows: settings.shadows,
             ao: settings.ao,
             aa: settings.aa,

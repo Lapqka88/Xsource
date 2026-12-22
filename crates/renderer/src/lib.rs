@@ -38,6 +38,7 @@ pub struct Options {
     pub ao: bool,
     pub aa: bool,
     pub flashlight: bool,
+    pub normal_maps: bool,
     pub bloom: f32,
     pub grid: bool,
     pub selected: Option<usize>,
@@ -59,6 +60,7 @@ impl Default for Options {
             ao: true,
             aa: true,
             flashlight: false,
+            normal_maps: true,
             bloom: 0.12,
             grid: false,
             selected: None,
@@ -143,10 +145,14 @@ struct Uniform {
     fog_color: [f32; 4],
     fog_range: [f32; 4],
     lamp: [f32; 4],
+    shading: [u32; 4],
     lights: [[[f32; 4]; 2]; LIGHTS],
 }
-const _: () = assert!(size_of::<Uniform>() == 1088);
+const _: () = assert!(size_of::<Uniform>() == 1104);
 const _: () = assert!(size_of::<atlas::Surface>() == 96);
+
+#[cfg(test)]
+mod shader_validation;
 
 struct Targets {
     output_size: [u32; 2],
@@ -170,6 +176,7 @@ struct World {
     blend_group: BindGroup,
     rt_group: Option<BindGroup>,
     atlas: TextureView,
+    normals: TextureView,
     lightmap: TextureView,
     materials: Buffer,
     ambient_cubes: Buffer,
@@ -518,7 +525,7 @@ impl Renderer {
         let d = &self.device;
         let q = &self.queue;
         let geometry = geometry::Geometry::new(d, q, s, self.capabilities.ray_tracing)?;
-        let (atlas, records) = atlas::pack(d, q, &s.materials)?;
+        let (atlas, normals, records) = atlas::pack(d, q, &s.materials)?;
         let ambient_cubes = probes::storage(d, s);
         let materials = geometry::buffer(
             d,
@@ -545,6 +552,7 @@ impl Renderer {
                 Res::TextureView(&atlas),
                 Res::TextureView(&lm),
                 Res::Sampler(&self.linear),
+                Res::TextureView(&normals),
             ],
         );
         self.sky_rects = atlas::upload_sky(q, &self.sky, s)?;
@@ -557,6 +565,7 @@ impl Renderer {
                 Res::TextureView(&atlas),
                 Res::TextureView(&lm),
                 Res::Sampler(&self.linear),
+                Res::TextureView(&normals),
                 Res::TextureView(&self.shadow_depth),
                 Res::Sampler(&self.compare),
                 Res::TextureView(&self.sky_view),
@@ -573,6 +582,7 @@ impl Renderer {
                     Res::TextureView(&atlas),
                     Res::TextureView(&lm),
                     Res::Sampler(&self.linear),
+                    Res::TextureView(&normals),
                     Res::TextureView(&self.shadow_depth),
                     Res::Sampler(&self.compare),
                     Res::TextureView(&self.sky_view),
@@ -593,6 +603,7 @@ impl Renderer {
             blend_group,
             rt_group,
             atlas,
+            normals,
             lightmap: lm,
             materials,
             ambient_cubes,
@@ -690,6 +701,7 @@ impl Renderer {
                 if self.history_valid { 1. } else { 0. },
             ],
             flags: [o.view as u32, o.shadows as u32, o.ao as u32, o.aa as u32],
+            shading: [o.normal_maps as u32, 0, 0, 0],
             rt_flags: if use_rt {
                 [
                     o.rtx_shadows as u32,
@@ -747,6 +759,7 @@ impl Renderer {
                         Res::TextureView(&world.atlas),
                         Res::TextureView(&world.lightmap),
                         Res::Sampler(&self.linear),
+                        Res::TextureView(&world.normals),
                         Res::TextureView(&self.shadow_depth),
                         Res::Sampler(&self.compare),
                         Res::TextureView(&self.sky_view),

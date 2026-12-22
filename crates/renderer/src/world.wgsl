@@ -10,11 +10,12 @@ struct Surface {
 @group(0) @binding(2) var atlas: texture_2d_array<f32>;
 @group(0) @binding(3) var lightmap: texture_2d<f32>;
 @group(0) @binding(4) var linear_sampler: sampler;
-@group(0) @binding(5) var shadow_map: texture_depth_2d;
-@group(0) @binding(6) var shadow_sampler: sampler_comparison;
-@group(0) @binding(7) var sky_tex: texture_2d_array<f32>;
+@group(0) @binding(5) var normal_atlas: texture_2d_array<f32>;
+@group(0) @binding(6) var shadow_map: texture_depth_2d;
+@group(0) @binding(7) var shadow_sampler: sampler_comparison;
+@group(0) @binding(8) var sky_tex: texture_2d_array<f32>;
 struct AmbientCube { faces: array<vec4f, 6> }
-@group(0) @binding(8) var<storage,read> probes: array<AmbientCube>;
+@group(0) @binding(9) var<storage,read> probes: array<AmbientCube>;
 
 fn cube_light(packed: vec4u, n:vec3f) -> vec3f {
     var rgb=vec3f(0.);
@@ -179,6 +180,34 @@ fn basis(n: vec3f) -> mat3x3f {
     let b = cross(n, t);
     return mat3x3f(t, b, n);
 }
+// Build the world-space tangent basis from unwrapped UV gradients. The same
+// function accepts the edges of a triangle hit by an inline ray query.
+fn perturb(base: vec3f, dx: vec3f, dy: vec3f, ux: vec2f, uy: vec2f, sample_n: vec3f) -> vec3f {
+    let det = ux.x*uy.y - ux.y*uy.x;
+    let raw_t = dx*uy.y - dy*ux.y;
+    let raw_b = dy*ux.x - dx*uy.x;
+    let projected = raw_t - base*dot(base,raw_t);
+    if abs(det) < 1e-14 || dot(projected,projected) < 1e-20 { return base; }
+    let tangent = normalize(projected)*sign(det);
+    let ortho = cross(base, tangent);
+    let bitangent = ortho*sign(dot(ortho,raw_b)*det);
+    // Source VTF maps have a positive green axis toward decreasing V.
+    return normalize(tangent*sample_n.x - bitangent*sample_n.y + base*max(0.025,sample_n.z));
+}
+
+fn normal_vector(texel: vec3f) -> vec3f {
+    return clamp((texel*255.-128.)/127.,vec3f(-1.),vec3f(1.));
+}
+
+fn normal_texel(m: Surface, uv: vec2f, ux: vec2f, uy: vec2f) -> vec3f {
+    let size = vec2f(textureDimensions(normal_atlas));
+    let scale = m.normal_rect.zw / size;
+    let origin = m.normal_rect.xy / size;
+    let layer = i32(m.detail.x)-1;
+    let p = origin + fract(uv)*scale;
+    return normal_vector(textureSampleGrad(normal_atlas,linear_sampler,p,layer,ux*scale,uy*scale).rgb);
+}
+
 @fragment fn fs(i: Varyings) -> WorldOut {
     let m = surfaces[i.mat];
     let geometric = normalize(i.normal);
@@ -207,23 +236,20 @@ fn basis(n: vec3f) -> mat3x3f {
     } else if m.flags.x != 0u {
         albedo *= pattern(m.flags.x, i.coord, foot);
     }
-    if m.detail.x > 0u {
-        let st_n = (m.normal_rect.xy + fract(i.uv) * m.normal_rect.zw) / size;
-        let pixels = m.normal_rect.zw / size;
-        let texel = textureSampleGrad(atlas, linear_sampler, st_n, i32(m.detail.x)-1, duv_x*pixels, duv_y*pixels);
-        // Atlas views are sRGB. Recover the VTF's encoded linear normal data.
-        let enc = select(12.92*texel.rg, 1.055*pow(texel.rg, vec2f(1./2.4))-0.055, texel.rg>vec2f(0.0031308));
-        let uvn = (2. * enc - 1.) * vec2f(1., -1.);
-        let vertical = sqrt(max(0.01, 1. - dot(uvn,uvn)));
-        let frame_t = cross(dp_y,geometric);
-        let frame_b = cross(geometric,dp_x);
-        let t = frame_t*duv_x.x + frame_b*duv_y.x;
-        let b = frame_t*duv_x.y + frame_b*duv_y.y;
-        let sc = inverseSqrt(max(1e-12, max(dot(t,t),dot(b,b))));
-        n = normalize(geometric * vertical + sc * (t*uvn.x+b*uvn.y));
-    }
     let water = m.flags.x == 8u;
-    if water && abs(geometric.z) > 0.8 {
+    var ts_normal = vec3f(0.,0.,1.);
+    let has_normal = m.detail.x > 0u && frame.shading.x != 0u;
+    if has_normal {
+        if water {
+            let drift = frame.eye.w * vec2f(0.026,0.017);
+            let wave_a = normal_texel(m,i.uv+drift,duv_x,duv_y);
+            let wave_b = normal_texel(m,i.uv*1.71-drift.yx,duv_x*1.71,duv_y*1.71);
+            ts_normal = normalize(vec3f(wave_a.xy+0.56*wave_b.xy, max(wave_a.z,0.33)));
+        } else {
+            ts_normal = normal_texel(m,i.uv,duv_x,duv_y);
+        }
+        n = perturb(geometric,dp_x,dp_y,duv_x,duv_y,ts_normal);
+    } else if water && abs(geometric.z) > 0.8 && m.detail.x == 0u {
         let t = frame.eye.w;
         let p = i.pos.xy;
         let a1 = cos(dot(p, vec2f(0.08,0.13)) + 1.2*t);
@@ -368,6 +394,10 @@ fn basis(n: vec3f) -> mat3x3f {
     let scale = m.rect.zw / vec2f(textureDimensions(atlas));
     let dx = dpdx(i.uv) * scale;
     let dy = dpdy(i.uv) * scale;
+    let ux = dpdx(i.uv);
+    let uy = dpdy(i.uv);
+    let px = dpdx(i.pos);
+    let py = dpdy(i.pos);
     if m.detail.y == 0u { discard; }
     let st = m.rect.xy / vec2f(textureDimensions(atlas)) + fract(i.uv) * scale;
     let texel = textureSampleGrad(atlas,linear_sampler,st,i32(m.flags.z),dx,dy);
@@ -387,7 +417,11 @@ fn basis(n: vec3f) -> mat3x3f {
     }
     if m.detail.z != 0u { illumination = vec3f(1.); }
     let v = normalize(frame.eye.xyz - i.pos);
-    let fresnel = pow(1. - clamp(abs(dot(v, normalize(i.normal))),0.,1.), 4.);
+    var n = normalize(i.normal);
+    if m.detail.x > 0u && frame.shading.x != 0u {
+        n = perturb(n,px,py,ux,uy,normal_texel(m,i.uv,ux,uy));
+    }
+    let fresnel = pow(1. - clamp(abs(dot(v, n)),0.,1.), 4.);
     let color = albedo * (illumination + m.color_emission.w) + vec3f(0.45,0.58,0.67) * fresnel * (1.-m.physical.x);
     return WorldOut(vec4f(distance_fog(color,dist)*alpha,alpha),vec2f(0.));
 }

@@ -211,6 +211,7 @@ pub fn top_bar(app: &mut StudioApp, ui: &mut Ui) {
             ui.separator();
             ui.checkbox(&mut app.options.shadows, "Тени");
             ui.checkbox(&mut app.options.ao, "SSAO");
+            ui.checkbox(&mut app.options.normal_maps, "Карты нормалей");
             ui.checkbox(&mut app.options.aa, "FXAA");
         });
 
@@ -1280,6 +1281,7 @@ fn inspector_scene(app: &mut StudioApp, ui: &mut Ui) {
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut app.options.shadows, "Тени");
         ui.checkbox(&mut app.options.ao, "SSAO");
+        ui.checkbox(&mut app.options.normal_maps, "Карты нормалей");
         ui.checkbox(&mut app.options.aa, "FXAA");
         ui.checkbox(&mut app.options.grid, "Сетка");
     });

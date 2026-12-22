@@ -16,6 +16,7 @@ struct Uniform {
     fog_color: vec4f,
     fog_range: vec4f,
     lamp: vec4f,
+    shading: vec4u,
     lights: array<Light, 16>,
 }
 @group(0) @binding(0) var<uniform> frame: Uniform;

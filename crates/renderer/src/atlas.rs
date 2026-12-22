@@ -94,7 +94,13 @@ fn make(
         dimension: wgpu::TextureDimension::D2,
         format,
         usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
+        // A single allocation has sRGB and linear views. Filtering a vector
+        // must happen in linear space, never after an sRGB transfer curve.
+        view_formats: if format == Format::Rgba8UnormSrgb {
+            &[Format::Rgba8Unorm]
+        } else {
+            &[]
+        },
     })
 }
 pub fn lightmap(dev: &Device, q: &Queue, t: Option<&Texture>) -> TextureView {
@@ -122,7 +128,11 @@ pub fn lightmap(dev: &Device, q: &Queue, t: Option<&Texture>) -> TextureView {
     );
     tex.create_view(&Default::default())
 }
-pub fn pack(dev: &Device, q: &Queue, mats: &[Material]) -> Result<(TextureView, Vec<Surface>)> {
+pub fn pack(
+    dev: &Device,
+    q: &Queue,
+    mats: &[Material],
+) -> Result<(TextureView, TextureView, Vec<Surface>)> {
     let mut records = vec![Surface::default(); mats.len()];
     let mut list = Vec::new();
     for (i, m) in mats.iter().enumerate() {
@@ -261,6 +271,12 @@ pub fn pack(dev: &Device, q: &Queue, mats: &[Material]) -> Result<(TextureView, 
     Ok((
         tex.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(TextureViewDimension::D2Array),
+            ..Default::default()
+        }),
+        tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("Linear normal vectors"),
+            dimension: Some(TextureViewDimension::D2Array),
+            format: Some(Format::Rgba8Unorm),
             ..Default::default()
         }),
         records,

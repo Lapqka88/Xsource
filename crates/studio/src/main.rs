@@ -50,6 +50,8 @@ fn main() -> Result<()> {
             "--bench" => a.frames = value()?.parse::<u32>()?.clamp(1, 100000),
             "--no-shadows" => a.options.shadows = false,
             "--no-ao" => a.options.ao = false,
+            "--no-normal-maps" => a.options.normal_maps = false,
+            "--show-normals" => a.options.view = xsource_renderer::View::Normal,
             "--no-aa" => a.options.aa = false,
             "--flashlight" => a.options.flashlight = true,
             "--bloom" => a.options.bloom = value()?.parse::<f32>()?.clamp(0., 0.5),
@@ -95,7 +97,7 @@ fn main() -> Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource {} | Rust + wgpu\nxsource [FILE|PROJECT] [--mount GAME_DIR] [--play] [--size WIDTHxHEIGHT]\n  --render FILE.png  --bench FRAMES  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --exposure VALUE  --bloom VALUE  --flashlight  --ui-capture FILE.png",
+                    "Xsource {} | Rust + wgpu\nxsource [FILE|PROJECT] [--mount GAME_DIR] [--play] [--size WIDTHxHEIGHT]\n  --render FILE.png  --bench FRAMES  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure VALUE  --bloom VALUE  --flashlight  --ui-capture FILE.png",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());

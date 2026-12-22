@@ -4,6 +4,7 @@ mod bsp;
 mod compiled;
 mod content;
 mod linked;
+mod normal;
 mod sky;
 mod vmf;
 mod volumes;

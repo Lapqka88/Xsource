@@ -197,15 +197,49 @@ fn iris_composite(white: Option<&Texture>, iris: &Texture) -> Texture {
     }
 }
 
-fn load_material(fs: &Content, key: &str, limit: u32) -> Result<(Material, [u32; 2])> {
+struct LoadedMaterial {
+    material: Material,
+    size: [u32; 2],
+    normal_error: Option<String>,
+}
+
+fn load_material(fs: &Content, key: &str, limit: u32) -> Result<LoadedMaterial> {
     let mut mat = Material::new(key, 0xffffff);
     let params = parameters(fs, key, 0);
     let get = |s: &str| params.get(s).map(String::as_str).unwrap_or("");
+    let enabled = |s: &str| matches!(get(s).trim(), "1" | "1.0" | "true");
+    let mut normal_error = None;
+    // Process water before its procedural colour path. Do not substitute
+    // similarly named textures for an absent or explicitly flat normal.
+    for slot in ["$bumpmap", "$normalmap", "$dudvmap"] {
+        let candidate = name(get(slot));
+        if candidate.is_empty()
+            || candidate.contains("flat_normal")
+            || candidate.starts_with("_rt_")
+        {
+            continue;
+        }
+        let result = fs
+            .read(&format!("materials/{candidate}.vtf"))
+            .and_then(|raw| super::normal::decode(raw, limit.min(1024), enabled("$ssbump")));
+        match result {
+            Ok(tex) => {
+                mat.detail.normal = Some(Arc::new(tex));
+                normal_error = None;
+                break;
+            }
+            Err(err) => normal_error = Some(format!("{key} · {slot} {candidate} — {err}")),
+        }
+    }
     if get("shader") == "water" {
         mat.color = Vec3::new(0.18, 0.42, 0.48);
         mat.style = 8;
         mat.roughness = 0.14;
-        return Ok((mat, [512, 512]));
+        return Ok(LoadedMaterial {
+            material: mat,
+            size: [512, 512],
+            normal_error,
+        });
     }
     let base = if get("$basetexture").is_empty() {
         key.to_owned()
@@ -227,9 +261,12 @@ fn load_material(fs: &Content, key: &str, limit: u32) -> Result<(Material, [u32;
         )));
         mat.style = Material::EYE;
         mat.roughness = 0.22;
-        return Ok((mat, size));
+        return Ok(LoadedMaterial {
+            material: mat,
+            size,
+            normal_error,
+        });
     }
-    let enabled = |s: &str| matches!(get(s).trim(), "1" | "1.0" | "true");
     let unit = |s: &str| {
         get(s)
             .trim()
@@ -278,22 +315,16 @@ fn load_material(fs: &Content, key: &str, limit: u32) -> Result<(Material, [u32;
     mat.detail.translucent = enabled("$translucent")
         || mat.style == Material::ADDITIVE
         || mat.detail.opacity.is_some_and(|v| v < 1.);
-    let bump = ["$bumpmap", "$normalmap"]
-        .into_iter()
-        .map(get)
-        .find(|v| !v.is_empty() && !v.to_ascii_lowercase().contains("flat_normal"));
-    if let Some(key) = bump
-        && let Ok(data) = fs.read(&format!("materials/{}.vtf", name(key)))
-        && let Ok((image, _)) = decode_texture(&data, limit.min(1024))
-    {
-        mat.detail.normal = Some(Arc::new(image));
-    }
     let raw = fs
         .read(&format!("materials/{base}.vtf"))
         .or_else(|_| fs.read(&format!("{base}.vtf")))?;
     let (tex, size) = decode_texture(&raw, limit)?;
     mat.texture = Some(Arc::new(tex));
-    Ok((mat, size))
+    Ok(LoadedMaterial {
+        material: mat,
+        size,
+        normal_error,
+    })
 }
 
 // Read symbolic title aliases only. Formatting directives and unrelated
@@ -323,6 +354,10 @@ fn title_tokens(text: &str) -> HashMap<String, String> {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "material_tests.rs"]
+mod material_tests;
 
 impl Builder {
     pub(super) fn load_sky(&mut self, sky: &str) {
@@ -421,6 +456,7 @@ impl Builder {
         let mut misses = Vec::new();
         let mut used = 0usize;
         let mut normals = 0;
+        let mut normal_errors = Vec::new();
         let budget: usize = 112 * 1024 * 1024;
         let mut largest = 0;
         for (j, batch) in order.chunks(16).enumerate() {
@@ -462,7 +498,14 @@ impl Builder {
                 .collect();
             for (&i, result) in batch.iter().zip(results) {
                 match result {
-                    Ok((m, d)) => {
+                    Ok(LoadedMaterial {
+                        material: m,
+                        size: d,
+                        normal_error,
+                    }) => {
+                        if let Some(err) = normal_error {
+                            normal_errors.push(err);
+                        }
                         for t in m.texture.iter().chain(&m.detail.normal) {
                             largest = largest.max(t.width.max(t.height));
                             used += t.pixels.len() / 4;
@@ -481,6 +524,11 @@ impl Builder {
             used / 262144
         ));
         self.scene.notes.extend(misses.into_iter().take(10));
+        self.scene.notes.push(format!(
+            "Карты нормалей VMT: загружено {normals} из {}",
+            normals + normal_errors.len()
+        ));
+        self.scene.notes.extend(normal_errors.into_iter().take(6));
         if pixel_uvs {
             for e in &self.scene.entities {
                 if matches!(

@@ -11,10 +11,10 @@ struct RtInstance {
     tint: vec4f,
     info: vec4u, // [first_vertex, first_index, material_override, mesh_id]
 }
-@group(0) @binding(9) var tlas: acceleration_structure;
-@group(0) @binding(10) var<storage, read> rt_vertices: array<RtVertex>;
-@group(0) @binding(11) var<storage, read> rt_indices: array<u32>;
-@group(0) @binding(12) var<storage, read> rt_instances: array<RtInstance>;
+@group(0) @binding(10) var tlas: acceleration_structure;
+@group(0) @binding(11) var<storage, read> rt_vertices: array<RtVertex>;
+@group(0) @binding(12) var<storage, read> rt_indices: array<u32>;
+@group(0) @binding(13) var<storage, read> rt_instances: array<RtInstance>;
 
 fn rt_occluded(origin: vec3f, dir: vec3f, tmax: f32) -> bool {
     var rq: ray_query;
@@ -74,6 +74,16 @@ fn rt_shade_hit(origin: vec3f, dir: vec3f, tmax: f32) -> vec4f {
     let lm = v0.lm * w0 + v1.lm * w1 + v2.lm * w2;
     let mat_id = select(v0.material, inst.info.z, inst.info.z != 0xffffffffu);
     let m = surfaces[mat_id];
+    let geometric = n;
+    var ts_normal = vec3f(0.,0.,1.);
+    if m.detail.x > 0u && frame.shading.x != 0u {
+        let size_n = vec2f(textureDimensions(normal_atlas));
+        let st_n = (m.normal_rect.xy + fract(uv) * m.normal_rect.zw) / size_n;
+        ts_normal = normal_vector(textureSampleLevel(normal_atlas,linear_sampler,st_n,i32(m.detail.x)-1,2.).rgb);
+        let axis_a = (inst.model*vec4f(v1.pos-v0.pos,0.)).xyz;
+        let axis_b = (inst.model*vec4f(v2.pos-v0.pos,0.)).xyz;
+        n=perturb(n,axis_a,axis_b,v1.uv-v0.uv,v2.uv-v0.uv,ts_normal);
+    }
     var albedo = pow(max(m.color_emission.xyz * inst.tint.xyz, vec3f(0.)), vec3f(2.2));
     if m.flags.w != 0u {
         let size = vec2f(textureDimensions(atlas));
@@ -84,7 +94,7 @@ fn rt_shade_hit(origin: vec3f, dir: vec3f, tmax: f32) -> vec4f {
         let coord = select(select(hit_pos.xz, hit_pos.yz, abs(n.x) > 0.5), hit_pos.xy, abs(n.z) > 0.5);
         albedo *= pattern(m.flags.x, coord, vec2f(2.5));
     }
-    let hit_pos = origin + dir * hit.t + n * 1.1;
+    let hit_pos = origin + dir * hit.t + geometric * 1.1;
     let nl = max(dot(n, frame.sun.xyz), 0.);
     var sun_vis = 0.;
     if nl > 0. && frame.flags.y != 0u {
@@ -96,7 +106,7 @@ fn rt_shade_hit(origin: vec3f, dir: vec3f, tmax: f32) -> vec4f {
         + mix(vec3f(0.14, 0.14, 0.16), vec3f(0.38, 0.52, 0.72), n.z * 0.5 + 0.5);
     if frame.rt_flags.w == 0u && lm.x >= 0. {
         let b = textureSampleLevel(lightmap, linear_sampler, lm / vec2f(textureDimensions(lightmap)), 0.).rgb;
-        irr = b * b * 4. + 0.032;
+        irr = (b * b * 4. + 0.032)*clamp(1.+0.62*dot(n-geometric,frame.sun.xyz),0.5,1.5);
     }
     let color = albedo * irr + albedo * m.color_emission.a;
     return vec4f(distance_fog(color, hit.t), 1.);
