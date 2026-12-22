@@ -720,6 +720,19 @@ impl Simulation {
         })
     }
 
+    /// Check the whole player hull, including map clips and dynamic bodies.
+    pub fn can_place_player(&self, scene: &Scene, feet: Vec3, crouching: bool) -> bool {
+        let height = if crouching {
+            CROUCH_HEIGHT
+        } else {
+            STAND_HEIGHT
+        };
+        feet.is_finite()
+            && !self
+                .collision
+                .player(scene, player_bounds(feet, height), None, None)
+    }
+
     /// Apply only to a freshly created simulation. A broken landmark pair
     /// falls back to the new spawn. Don't bounce off a reverse transition
     /// until the player has exited its volume.
@@ -732,18 +745,9 @@ impl Simulation {
         if let Some((name, offset)) = &transfer.landmark
             && let Some(anchor) = landmark(scene, name)
         {
-            let height = if transfer.crouching {
-                CROUCH_HEIGHT
-            } else {
-                STAND_HEIGHT
-            };
             for lift in [0., 0.25, 2., STEP_HEIGHT] {
                 let pos = anchor + *offset + Vec3::Z * lift;
-                if pos.is_finite()
-                    && !self
-                        .collision
-                        .player(scene, player_bounds(pos, height), None, None)
-                {
+                if self.can_place_player(scene, pos, transfer.crouching) {
                     self.player_pos = pos;
                     self.player_vel = transfer.velocity;
                     self.crouching = transfer.crouching;
