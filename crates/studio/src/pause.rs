@@ -184,6 +184,7 @@ impl PlayerApp {
         let mut action = None;
         egui::Area::new(egui::Id::unique("xsource.pause"))
             .fixed_pos(origin)
+            .fade_in(self.ui_capture.is_none())
             .order(egui::Order::Foreground)
             .movable(false)
             .show(&ctx, |ui| {
