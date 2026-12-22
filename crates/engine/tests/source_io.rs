@@ -209,6 +209,43 @@ fn tracktrain_speed_cap_does_not_start_motion_and_first_stop_is_consumed() {
 }
 
 #[test]
+fn nested_toggle_doors_keep_motion_on_a_moving_parent_in_reverse_file_order() {
+    let mut s = base_room();
+    let mut leaf = point_entity("leaf", "func_door", Vec3::new(10., 100., 50.));
+    let mut joint = point_entity("joint", "func_door", Vec3::new(0., 100., 50.));
+    for e in [&mut leaf, &mut joint] {
+        e.kind = Kind::Door;
+        prop(e, "spawnflags", "32");
+        prop(e, "speed", "100");
+        prop(e, "wait", "0.1");
+    }
+    leaf.travel = Vec3::X * 20.;
+    joint.travel = Vec3::Y * 5.;
+    prop(&mut leaf, "parentname", "joint");
+    prop(&mut joint, "parentname", "platform");
+    prop(&mut joint, "OnFullyOpen", "leaf,Open,,0,1");
+    let platform = point_entity("platform", "info_target", Vec3::new(0., 100., 50.));
+    let mut auto = point_entity("start", "logic_auto", Vec3::ZERO);
+    prop(&mut auto, "OnMapSpawn", "joint,Open,,0.1,1");
+    prop(&mut auto, "OnMapSpawn", "leaf,ClearParent,,0.8,1");
+    prop(&mut auto, "OnMapSpawn", "leaf,Close,,1,1");
+    let id = s.entities.len();
+    s.entities.extend([leaf, joint, platform, auto]);
+    let mut sim = Simulation::start(&s);
+    sim.seek_preview(&mut s, 0.05);
+    s.entities[id + 2].pos.x += 100.;
+    s.entities[id + 2].angles.y = 90.;
+    sim.step(&mut s, PlayerInput::default(), 1. / 60.);
+    assert!(s.entities[id].pos.distance(Vec3::new(100., 110., 50.)) < 0.01);
+    sim.seek_preview(&mut s, 0.6);
+    assert!(s.entities[id].pos.distance(Vec3::new(95., 130., 50.)) < 0.01);
+    sim.seek_preview(&mut s, 0.25);
+    s.entities[id + 2].pos.x = 250.;
+    sim.seek_preview(&mut s, 0.5);
+    assert!(s.entities[id].pos.distance(Vec3::new(95., 110., 50.)) < 0.01);
+}
+
+#[test]
 fn camera_train_eases_authored_angles_on_the_short_arc() {
     let mut s = base_room();
     let mut a = point_entity("east", "path_track", Vec3::new(0., 0., 128.));

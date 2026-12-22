@@ -193,6 +193,8 @@ struct ParentLink {
     parent: usize,
     local_pos: Vec3,
     local_angles: Vec3,
+    door: Option<usize>,
+    local_travel: Vec3,
 }
 
 #[derive(Clone, Debug)]
@@ -491,7 +493,13 @@ impl Simulation {
                     Vec3::ZERO
                 };
                 let speed = prop_f32(e, "speed", e.power).max(1.0);
-                let wait = prop_f32(e, "wait", -1.0);
+                let toggle =
+                    flags & 32 != 0 && matches!(class.as_str(), "func_door" | "func_door_rotating");
+                let wait = if toggle {
+                    -1.
+                } else {
+                    prop_f32(e, "wait", -1.0)
+                };
                 let locked = flags & 2048 != 0 || prop_bool(e, "locked", false);
                 doors.push(DoorState {
                     entity,
@@ -1750,15 +1758,49 @@ impl Simulation {
         let child_e = &scene.entities[child];
         let parent_e = &scene.entities[parent];
         let inv = rotation(parent_e.angles).inverse();
-        let local_pos = inv * (child_e.pos - parent_e.pos);
-        let local_angles = child_e.angles - parent_e.angles;
+        // The list is parent-first. Walk it backwards to reject cycles
+        // before editing an existing attachment.
+        let mut ancestor = parent;
+        for link in self.parents.iter().rev() {
+            if link.child == ancestor {
+                ancestor = link.parent;
+                if ancestor == child {
+                    return;
+                }
+            }
+        }
+        let door = self.doors.iter().position(|d| d.entity == child);
+        let (base, angles) = door.map_or((child_e.pos, child_e.angles), |i| {
+            (self.doors[i].closed_pos, self.doors[i].closed_angles)
+        });
+        let local_pos = inv * (base - parent_e.pos);
+        let local_angles = angles - parent_e.angles;
+        let local_travel = inv * child_e.travel;
         self.parents.retain(|l| l.child != child);
+        // A child may appear earlier than its parent in the BSP. Move
+        // the affected subtree after the new link, preserving its order.
+        let mut descendants = Vec::new();
+        if self.parents.iter().any(|l| l.parent == child) {
+            let mut subtree = HashSet::from([child]);
+            self.parents.retain(|l| {
+                if subtree.contains(&l.parent) {
+                    subtree.insert(l.child);
+                    descendants.push(l.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
         self.parents.push(ParentLink {
             child,
             parent,
             local_pos,
             local_angles,
+            door,
+            local_travel,
         });
+        self.parents.extend(descendants);
     }
 
     fn update_parents(&mut self, scene: &mut Scene) {
@@ -1766,12 +1808,26 @@ impl Simulation {
             if self.killed.contains(&link.child) || self.killed.contains(&link.parent) {
                 continue;
             }
-            let Some(p) = scene.entities.get(link.parent).cloned() else {
+            let Some((base, angles)) = scene.entities.get(link.parent).map(|e| (e.pos, e.angles))
+            else {
                 continue;
             };
             if let Some(c) = scene.entities.get_mut(link.child) {
-                c.pos = p.pos + rotation(p.angles) * link.local_pos;
-                c.angles = p.angles + link.local_angles;
+                let transform = rotation(angles);
+                c.pos = base + transform * link.local_pos;
+                c.angles = angles + link.local_angles;
+                // Keep the closed pivot in world space too, so ClearParent
+                // during a slide does not snap back to the map's origin.
+                if let Some(door) = link.door.and_then(|i| self.doors.get_mut(i)) {
+                    door.closed_pos = c.pos;
+                    door.closed_angles = c.angles;
+                    c.travel = transform * link.local_travel;
+                    if door.is_rotating {
+                        c.angles += door.rotate_delta * door.progress;
+                    } else {
+                        c.pos += c.travel * door.progress;
+                    }
+                }
             }
         }
     }

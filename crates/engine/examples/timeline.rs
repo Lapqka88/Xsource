@@ -173,6 +173,22 @@ fn main() -> Result<()> {
             camera_ticks += 1;
         }
         if mode != last || frame % 60 == 0 {
+            if let Ok(key) = env::var("XSOURCE_TIMELINE_TRACK") {
+                for (id, e) in scene.entities.iter().enumerate().filter(|(_, e)| {
+                    e.property("targetname")
+                        .is_some_and(|name| name.starts_with(&key))
+                }) {
+                    let progress = sim
+                        .doors
+                        .iter()
+                        .find(|d| d.entity == id)
+                        .map_or(0., |d| d.progress);
+                    println!(
+                        "TRACK {:.2} #{id} {} pos={:.1} yaw={:.1} travel={:.1} progress={progress:.2} visible={}",
+                        sim.time, e.name, e.pos, e.angles.y, e.travel, !e.hidden
+                    );
+                }
+            }
             if let Some((id, e)) = scene
                 .entities
                 .iter()

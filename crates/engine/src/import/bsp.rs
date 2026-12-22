@@ -295,6 +295,21 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
                 parent.solid = true;
             }
             apply_brush_entity_flags(&mut parent);
+            // A nodraw sliding brush may drive several visible door leaves.
+            // For models without faces use the model bounds as authored.
+            if sub.indices.is_empty()
+                && class_lower == "func_door"
+                && parent.property("movedistance").is_none()
+            {
+                let dir = parent.travel.normalize_or_zero();
+                let size =
+                    (Vec3::from_array(model.maxs) - Vec3::from_array(model.mins)).max(Vec3::ZERO);
+                let lip = crate::io::prop_f32(&parent, "lip", 0.);
+                let dist = size.dot(dir.abs()) - lip;
+                if dist.is_finite() && dist < 65536. {
+                    parent.travel = dir * dist.max(0.01);
+                }
+            }
             // A mover may consist entirely of invisible faces. Its target,
             // transform, I/O and children are still part of the map.
             if sub.indices.is_empty() {
@@ -319,7 +334,7 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
                         .and_then(|s| s.trim().parse::<f32>().ok())
                         .filter(|v| v.is_finite())
                         .unwrap_or(0.0);
-                    let dist = (size.dot(dir.abs()) - lip).max(8.0);
+                    let dist = (size.dot(dir.abs()) - lip).max(0.01);
                     parent.travel = dir * dist;
                 }
             }
