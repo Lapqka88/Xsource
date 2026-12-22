@@ -530,6 +530,10 @@ fn audio_wav_mp3_soundscript_captions_and_3d_mixer() {
     let mp3_info = decode_mp3_info(&mp3).unwrap();
     assert_eq!(mp3_info.sample_rate, 44_100);
     assert!(mp3_info.duration > 0.09);
+    let decoded = xsource::audio::decode_audio("synthetic.mp3", &mp3).unwrap();
+    assert_eq!(decoded.sample_rate, 44100);
+    assert!(!decoded.samples.is_empty() && decoded.samples.iter().all(|x| x.is_finite()));
+    assert!(xsource::audio::decode_mp3(&mp3[..10]).is_err());
 
     // 4. Soundscript + manifest parsing.
     let manifest = parse_manifest_paths(

@@ -1,6 +1,7 @@
 //! Import Source data without mounting or executing game binaries.
 mod assets;
 mod bsp;
+mod compiled;
 mod content;
 mod vmf;
 mod volumes;

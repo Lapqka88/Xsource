@@ -85,6 +85,10 @@ fn inspect(path: &Path, ticks: usize, verbose: bool, walk: bool) -> Result<()> {
         );
     }
     let mut sim = Simulation::start(&scene);
+    let mut mixed_nonzero = 0usize;
+    let mut audio_peak = 0u16;
+    let mut captions_seen = 0;
+    sim.audio.external_pull = verbose;
     let before = sim.player_pos;
     let begin = Instant::now();
     let mut grounded = 0;
@@ -100,6 +104,19 @@ fn inspect(path: &Path, ticks: usize, verbose: bool, walk: bool) -> Result<()> {
         sim.step(&mut scene, input, 1. / 60.);
         max_tick = max_tick.max(clock.elapsed().as_secs_f32() * 1000.);
         let cam = sim.camera(65.);
+        if verbose {
+            let mut output = [0i16; 1470];
+            sim.audio
+                .mix_stereo_i16(&scene.audio_clips, cam.pos, cam.right(), 44100, &mut output);
+            let peak = output
+                .iter()
+                .map(|v| v.unsigned_abs())
+                .max()
+                .unwrap_or_default();
+            mixed_nonzero += usize::from(peak > 0);
+            audio_peak = audio_peak.max(peak);
+            captions_seen += usize::from(!sim.subtitles.is_empty());
+        }
         ensure!(
             sim.player_pos.is_finite()
                 && sim.player_vel.is_finite()
@@ -123,6 +140,37 @@ fn inspect(path: &Path, ticks: usize, verbose: bool, walk: bool) -> Result<()> {
     }
     let mean = begin.elapsed().as_secs_f32() * 1000. / ticks.max(1) as f32;
     if verbose {
+        let mut events = 0;
+        let mut speak = 0;
+        let mut sounds = 0;
+        for text in scene.vcd_scenes.values() {
+            let compiled = xsource::choreo::parse_vcd(text)?;
+            for event in compiled.events {
+                events += 1;
+                if event.kind == xsource::choreo::ChoreoEventKind::Speak {
+                    speak += 1;
+                    if scene
+                        .sound_scripts
+                        .get(&event.param.to_ascii_lowercase())
+                        .is_some_and(|s| s.waves.iter().any(|w| scene.audio_clips.contains_key(w)))
+                    {
+                        sounds += 1;
+                    }
+                }
+            }
+        }
+        println!(
+            "VCD events={events} speech_with_audio={sounds}/{speak} mixed_ticks={mixed_nonzero}/{ticks} audio_peak={audio_peak} with_subtitles={captions_seen} voices={}",
+            sim.audio.played_count
+        );
+        println!(
+            "MP3 clips with PCM: {}",
+            scene
+                .audio_clips
+                .iter()
+                .filter(|(k, c)| k.ends_with(".mp3") && !c.samples.is_empty())
+                .count()
+        );
         println!(
             "Health {:.0}, suit {}, armor {:.0}, weapons {:?}",
             sim.health,
@@ -180,6 +228,9 @@ fn inspect(path: &Path, ticks: usize, verbose: bool, walk: bool) -> Result<()> {
         sim.in_cutscene_camera(),
         sim.next_level.as_deref().unwrap_or("-")
     );
+    if let Some(note) = scene.notes.iter().find(|s| s.starts_with("Сцены:")) {
+        println!("VCD {} | {note}", scene.name);
+    }
     scene.validate()?;
     Ok(())
 }

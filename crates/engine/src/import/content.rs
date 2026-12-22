@@ -63,6 +63,9 @@ pub fn clean(name: &str) -> Option<String> {
 }
 
 fn accepted(path: &str) -> bool {
+    if path == "scenes/scenes.image" {
+        return true;
+    }
     path.rsplit_once('.').is_some_and(|(_, ext)| {
         matches!(
             ext,
@@ -190,7 +193,16 @@ impl Content {
                 gmas.push(p);
             }
         }
-        vpks.sort();
+        // The first archive wins per file. Prefer locally installed Russian
+        // voices, keeping the normal lexical order for all other archives.
+        vpks.sort_by_cached_key(|p| {
+            let n = p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            (!n.ends_with("_vo_russian_dir.vpk"), n)
+        });
         gmas.sort();
         for path in vpks {
             if let Err(e) = self.vpk(&path) {

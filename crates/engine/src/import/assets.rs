@@ -467,7 +467,7 @@ impl Builder {
     }
     pub(super) fn resolve_stage5_assets(&mut self) {
         use std::collections::BTreeSet;
-        const MAX_TOTAL_AUDIO: usize = 64 * 1024 * 1024;
+        const MAX_TOTAL_AUDIO: usize = 128 * 1024 * 1024;
 
         // 1. Load .vcd scenes referenced by logic_choreographed_scene entities.
         let mut vcd_refs = Vec::new();
@@ -502,13 +502,56 @@ impl Builder {
                 soundscape_refs.insert(sc.to_owned());
             }
         }
+        vcd_refs.sort();
+        vcd_refs.dedup();
+        let total = vcd_refs.len();
+        let image_bytes = if total > 0 {
+            self.fs.read("scenes/scenes.image").ok()
+        } else {
+            None
+        };
+        let image =
+            image_bytes
+                .as_deref()
+                .and_then(|bytes| match super::compiled::Image::open(bytes) {
+                    Ok(image) => Some(image),
+                    Err(err) => {
+                        self.scene.notes.push(format!("scenes.image — {err}"));
+                        None
+                    }
+                });
+        let mut compiled = 0;
+        let mut errors = 0;
+        let mut vcd_bytes = 0usize;
         for raw_path in vcd_refs {
             let key = raw_path.trim_start_matches('/').to_owned();
             if self.scene.vcd_scenes.contains_key(&key) {
                 continue;
             }
-            if let Ok(bytes) = self.fs.read(&key) {
-                let text = String::from_utf8_lossy(&bytes).into_owned();
+            if vcd_bytes >= 32 << 20 {
+                break;
+            }
+            let text = if let Ok(bytes) = self.fs.read(&key) {
+                Some(String::from_utf8_lossy(&bytes).into_owned())
+            } else if let Some(image) = &image {
+                match image.scene(&key) {
+                    Ok(Some(text)) => {
+                        compiled += 1;
+                        Some(text)
+                    }
+                    Err(err) => {
+                        errors += 1;
+                        if errors < 3 {
+                            self.scene.notes.push(format!("BVCD — {err}"));
+                        }
+                        None
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(text) = text {
                 if let Ok(parsed) = crate::choreo::parse_vcd(&text) {
                     for ev in &parsed.events {
                         if ev.kind == crate::choreo::ChoreoEventKind::Speak
@@ -518,8 +561,18 @@ impl Builder {
                         }
                     }
                 }
+                vcd_bytes += text.len();
                 self.scene.vcd_scenes.insert(key, text);
             }
+        }
+        if total > 0 {
+            self.scene.notes.insert(
+                1.min(self.scene.notes.len()),
+                format!(
+                    "Сцены: {} / {total}  •  BVCD: {compiled}  •  ошибок: {errors}",
+                    self.scene.vcd_scenes.len()
+                ),
+            );
         }
 
         // 2. Parse soundscripts if any sounds or soundscapes are referenced.
@@ -559,9 +612,11 @@ impl Builder {
                 }
             }
 
-            // 3. Decode and embed referenced audio clips (capped at 64 MiB PCM).
+            // Decode referenced clips up to a per-map PCM budget.
             let mut total_bytes = 0usize;
-            for wk in wave_keys {
+            let mut waves = wave_keys.into_iter().collect::<Vec<_>>();
+            waves.sort_by_key(|s| (!s.starts_with("sound/vo/"), s.ends_with(".mp3")));
+            for wk in waves {
                 if self.scene.audio_clips.contains_key(&wk) || total_bytes >= MAX_TOTAL_AUDIO {
                     continue;
                 }

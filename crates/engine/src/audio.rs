@@ -1,4 +1,4 @@
-//! Headless audio decoding (WAV/IMA-ADPCM/float, MP3 metadata), soundscripts,
+//! Headless audio decoding (WAV/IMA-ADPCM/float, MP3), soundscripts,
 //! closed captions and 3D spatial stereo mixer.
 use crate::Vec3;
 use anyhow::{Result, bail, ensure};
@@ -270,7 +270,7 @@ pub fn decode_wav(bytes: &[u8]) -> Result<AudioClip> {
 }
 
 /// Scan MPEG-1/2 Layer III headers to determine duration, sample rate and channel count.
-/// Note: MP3 PCM synthesis is intentionally left empty (metadata-only fallback without extra deps).
+/// For header inspection only. Use decode_mp3 for playback.
 pub fn decode_mp3_info(bytes: &[u8]) -> Result<AudioClip> {
     ensure!(bytes.len() <= MAX_AUDIO_BYTES, "MP3 exceeds 64 MiB limit");
     let mut off = 0usize;
@@ -353,10 +353,79 @@ pub fn decode_mp3_info(bytes: &[u8]) -> Result<AudioClip> {
     })
 }
 
+pub fn decode_mp3(bytes: &[u8]) -> Result<AudioClip> {
+    use anyhow::Context;
+    use symphonia::core::{audio::SampleBuffer, errors::Error, io::MediaSourceStream, probe::Hint};
+    use symphonia::default::{get_codecs, get_probe};
+    ensure!(bytes.len() <= MAX_AUDIO_BYTES, "Слишком большой MP3");
+    let mut hint = Hint::new();
+    hint.with_extension("mp3");
+    let input = MediaSourceStream::new(
+        Box::new(std::io::Cursor::new(bytes.to_vec())),
+        Default::default(),
+    );
+    let mut reader = get_probe()
+        .format(&hint, input, &Default::default(), &Default::default())?
+        .format;
+    let track = reader.default_track().context("Нет аудиодорожки MP3")?;
+    let id = track.id;
+    let mut decoder = get_codecs().make(&track.codec_params, &Default::default())?;
+    let mut samples = Vec::new();
+    let mut sample_rate = 0;
+    let mut skipped = 0;
+    loop {
+        let packet = match reader.next_packet() {
+            Ok(p) => p,
+            Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(err) => return Err(err.into()),
+        };
+        if packet.track_id() != id {
+            continue;
+        }
+        let frame = match decoder.decode(&packet) {
+            Ok(f) => f,
+            Err(Error::DecodeError(_)) if skipped < 8 => {
+                skipped += 1;
+                continue;
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let spec = *frame.spec();
+        let channels = spec.channels.count();
+        ensure!(
+            (1..=2).contains(&channels)
+                && (8000..=96000).contains(&spec.rate)
+                && (sample_rate == 0 || sample_rate == spec.rate),
+            "Неверный формат MP3"
+        );
+        sample_rate = spec.rate;
+        let mut buffer = SampleBuffer::<f32>::new(frame.capacity() as u64, spec);
+        buffer.copy_interleaved_ref(frame);
+        ensure!(
+            samples.len() + buffer.len() / channels <= MAX_AUDIO_BYTES / 4,
+            "Превышен лимит декодирования MP3"
+        );
+        samples.extend(
+            buffer
+                .samples()
+                .chunks_exact(channels)
+                .map(|chunk| (chunk.iter().sum::<f32>() / channels as f32).clamp(-1., 1.)),
+        );
+    }
+    ensure!(!samples.is_empty(), "Нет данных MP3");
+    Ok(AudioClip {
+        duration: samples.len() as f32 / sample_rate as f32,
+        samples,
+        sample_rate,
+        channels: 1,
+        loop_start: None,
+    })
+}
+
 pub fn decode_audio(path_hint: &str, bytes: &[u8]) -> Result<AudioClip> {
     let lower = path_hint.to_ascii_lowercase();
     if lower.ends_with(".mp3") {
-        decode_mp3_info(bytes)
+        decode_mp3(bytes)
     } else {
         decode_wav(bytes)
     }
