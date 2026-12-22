@@ -1,4 +1,7 @@
 //! Standalone Xsource game runtime (no editor UI).
+#[path = "../audio_out.rs"]
+mod audio_out;
+
 use anyhow::{Context, Result, bail, ensure};
 use eframe::egui::{
     self, Color32, CornerRadius, FontId, Key, Pos2, Rect, RichText, Stroke, ViewportCommand,
@@ -130,6 +133,7 @@ struct PlayerApp {
     settings: GameSettings,
     scene: Scene,
     sim: Simulation,
+    audio_out: Option<audio_out::AudioOutput>,
     options: Options,
     stats: Stats,
 
@@ -192,6 +196,7 @@ impl PlayerApp {
             ..Default::default()
         };
         let sim = Simulation::start_with_settings(&scene, &settings);
+        let audio_out = args.ui_capture.is_none().then(audio_out::AudioOutput::new);
 
         let mut cursor_locked = false;
         if args.ui_capture.is_none() {
@@ -218,6 +223,7 @@ impl PlayerApp {
             settings,
             scene,
             sim,
+            audio_out,
             options,
             stats: Stats::default(),
             paused: false,
@@ -374,6 +380,10 @@ impl eframe::App for PlayerApp {
             input.yaw = yaw;
             input.pitch = pitch;
             self.sim.step(&mut self.scene, input, dt);
+            if let Some(out) = self.audio_out.as_mut() {
+                let cam = self.sim.camera(self.settings.fov);
+                out.pump(&mut self.sim, &self.scene, &cam);
+            }
             self.handle_changelevel(&ctx);
         }
 
@@ -480,6 +490,43 @@ impl eframe::App for PlayerApp {
                     );
                 } else {
                     self.notice = None;
+                }
+            }
+
+            if !self.sim.subtitles.is_empty() && !self.paused {
+                let mut y = rect.bottom()
+                    - if self.sim.prompt.is_some() && !in_cutscene {
+                        94.0
+                    } else {
+                        62.0
+                    };
+                for sub in self.sim.subtitles.iter().rev() {
+                    let text = if let Some(sp) = &sub.speaker {
+                        format!("{sp}: {}", sub.text)
+                    } else {
+                        sub.text.clone()
+                    };
+                    let galley = painter.layout(
+                        text,
+                        FontId::proportional(13.0),
+                        Color32::from_rgb(0xf0, 0xf3, 0xf7),
+                        (rect.width() * 0.72).max(240.0),
+                    );
+                    let size = galley.size() + egui::vec2(20.0, 10.0);
+                    let bg = Rect::from_center_size(Pos2::new(c.x, y - size.y * 0.5), size);
+                    painter.rect_filled(bg, 5.0, Color32::from_rgba_unmultiplied(12, 15, 20, 210));
+                    painter.rect_stroke(
+                        bg,
+                        5.0,
+                        Stroke::new(1.0, Color32::from_rgb(0x32, 0x39, 0x44)),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.galley(
+                        bg.min + egui::vec2(10.0, 5.0),
+                        galley,
+                        Color32::from_rgb(0xf0, 0xf3, 0xf7),
+                    );
+                    y -= size.y + 6.0;
                 }
             }
 

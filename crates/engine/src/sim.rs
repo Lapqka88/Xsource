@@ -1,6 +1,9 @@
 //! Headless first-person play simulation, Source 1 Entity I/O runtime and prop physics.
 use crate::{
     Bounds, Camera, Entity, Kind, Scene, Vec3,
+    anim::{AnimPlayer, skin_mesh},
+    audio::AudioMixer,
+    choreo::{ChoreoEventKind, ChoreoScene, parse_vcd},
     io::{
         IoQueue, LogicEntity, PendingEvent, TargetResolution, entity_targetname, prop_bool,
         prop_f32, prop_flags, prop_i32, resolve_targets,
@@ -8,7 +11,7 @@ use crate::{
     project::GameSettings,
     rotation,
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 pub const PLAYER_HALF: f32 = 16.0;
 pub const STAND_HEIGHT: f32 = 72.0;
@@ -52,6 +55,13 @@ pub struct HudMessage {
     pub color: [u8; 3],
     pub x: f32,
     pub y: f32,
+    pub remaining: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct SubtitleEntry {
+    pub speaker: Option<String>,
+    pub text: String,
     pub remaining: f32,
 }
 
@@ -187,6 +197,65 @@ struct PropBody {
     center_offset: Vec3,
 }
 
+#[derive(Clone, Debug)]
+struct AnimEntityState {
+    entity: usize,
+    mesh_id: usize,
+    player: AnimPlayer,
+    default_anim: String,
+    hold_at_end: bool,
+    begun_fired: bool,
+}
+
+#[derive(Clone, Debug)]
+struct ChoreoRuntime {
+    entity: usize,
+    scene_file: String,
+    scene_data: Option<ChoreoScene>,
+    targets: [Option<String>; 8],
+    playing: bool,
+    paused: bool,
+    time: f32,
+    next_event: usize,
+    active_moves: Vec<(usize, Vec3, f32)>,
+    active_looks: Vec<(usize, Vec3)>,
+}
+
+#[derive(Clone, Debug)]
+struct ScriptedSeqRuntime {
+    entity: usize,
+    actor_name: String,
+    play_anim: String,
+    post_idle: String,
+    move_to: i32,
+    active: bool,
+    actor: Option<usize>,
+    moving: bool,
+    anim_timer: f32,
+}
+
+#[derive(Clone, Debug)]
+struct AmbientState {
+    entity: usize,
+    message: String,
+    volume: f32,
+    pitch: f32,
+    radius: f32,
+    global: bool,
+    looping: bool,
+    start_silent: bool,
+    source_name: Option<String>,
+    active: bool,
+}
+
+#[derive(Clone, Debug)]
+struct SoundscapeState {
+    entity: usize,
+    name: String,
+    radius: f32,
+    disabled: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum InteractTarget {
     Button(usize),
@@ -210,6 +279,9 @@ pub struct Simulation {
     pub prompt: Option<String>,
     pub next_level: Option<String>,
     pub io: IoQueue,
+    pub audio: AudioMixer,
+    pub active_soundscape: Option<String>,
+    pub subtitles: Vec<SubtitleEntry>,
     pub screen_fade: [f32; 4],
     pub hud_message: Option<HudMessage>,
     pub held_prop: Option<usize>,
@@ -231,6 +303,11 @@ pub struct Simulation {
     triggers: Vec<TriggerState>,
     props: Vec<PropBody>,
     sparks: Vec<SparkState>,
+    anims: Vec<AnimEntityState>,
+    choreos: Vec<ChoreoRuntime>,
+    scripted_seqs: Vec<ScriptedSeqRuntime>,
+    ambients: Vec<AmbientState>,
+    soundscapes: Vec<SoundscapeState>,
     active_camera: Option<ActiveCameraState>,
     view_cam: Option<Camera>,
     fade: Option<FadeState>,
@@ -263,6 +340,10 @@ impl Simulation {
         let mut triggers = Vec::new();
         let mut props = Vec::new();
         let mut sparks = Vec::new();
+        let mut choreos = Vec::new();
+        let mut scripted_seqs = Vec::new();
+        let mut ambients = Vec::new();
+        let mut soundscapes = Vec::new();
 
         for (entity, e) in scene.entities.iter().enumerate() {
             let class = e.property("classname").unwrap_or("").to_ascii_lowercase();
@@ -420,6 +501,69 @@ impl Simulation {
                         next_spark: max_delay,
                     });
                 }
+                "logic_choreographed_scene" => {
+                    let targets =
+                        std::array::from_fn(|i| clean_opt(e.property(&format!("target{}", i + 1))));
+                    choreos.push(ChoreoRuntime {
+                        entity,
+                        scene_file: clean_opt(e.property("SceneFile"))
+                            .map(|s| {
+                                s.replace('\\', "/")
+                                    .trim_start_matches('/')
+                                    .to_ascii_lowercase()
+                            })
+                            .unwrap_or_default(),
+                        scene_data: None,
+                        targets,
+                        playing: false,
+                        paused: false,
+                        time: 0.0,
+                        next_event: 0,
+                        active_moves: Vec::new(),
+                        active_looks: Vec::new(),
+                    });
+                }
+                "scripted_sequence" => {
+                    scripted_seqs.push(ScriptedSeqRuntime {
+                        entity,
+                        actor_name: clean_opt(e.property("m_iszEntity")).unwrap_or_default(),
+                        play_anim: clean_opt(e.property("m_iszPlay")).unwrap_or_default(),
+                        post_idle: clean_opt(e.property("m_iszPostIdle")).unwrap_or_default(),
+                        move_to: prop_i32(e, "m_fMoveTo", 0),
+                        active: false,
+                        actor: None,
+                        moving: false,
+                        anim_timer: 0.0,
+                    });
+                }
+                "ambient_generic" => {
+                    let message = clean_opt(e.property("message")).unwrap_or_default();
+                    let volume = (prop_f32(e, "health", 10.0) / 10.0).clamp(0.0, 1.0);
+                    let pitch = (prop_f32(e, "pitch", 100.0) / 100.0).clamp(0.2, 4.0);
+                    let radius = prop_f32(e, "radius", 1250.0).max(64.0);
+                    ambients.push(AmbientState {
+                        entity,
+                        message,
+                        volume,
+                        pitch,
+                        radius,
+                        global: flags & 1 != 0,
+                        looping: flags & 32 == 0,
+                        start_silent: flags & 16 != 0,
+                        source_name: clean_opt(e.property("SourceEntityName")),
+                        active: false,
+                    });
+                }
+                "env_soundscape" | "env_soundscape_triggerable" => {
+                    if let Some(name) = clean_opt(e.property("soundscape")) {
+                        soundscapes.push(SoundscapeState {
+                            entity,
+                            name,
+                            radius: prop_f32(e, "radius", -1.0),
+                            disabled: prop_bool(e, "StartDisabled", false),
+                        });
+                    }
+                }
                 _ => {}
             }
         }
@@ -439,6 +583,9 @@ impl Simulation {
             prompt: None,
             next_level: None,
             io: IoQueue::from_scene(scene),
+            audio: AudioMixer::default(),
+            active_soundscape: None,
+            subtitles: Vec::new(),
             screen_fade: [0.0; 4],
             hud_message: None,
             held_prop: None,
@@ -458,6 +605,11 @@ impl Simulation {
             triggers,
             props,
             sparks,
+            anims: Vec::new(),
+            choreos,
+            scripted_seqs,
+            ambients,
+            soundscapes,
             active_camera: None,
             view_cam: None,
             fade: None,
@@ -607,6 +759,121 @@ impl Simulation {
             }
         }
 
+        // Initialize skeletal animations with per-entity mesh slots when shared.
+        let mut used_anim_meshes = HashSet::new();
+        for entity_id in 0..scene.entities.len() {
+            let Some(orig_mesh_id) = scene.entities[entity_id].mesh else {
+                continue;
+            };
+            let Some(orig_mesh) = scene.meshes.get(orig_mesh_id) else {
+                continue;
+            };
+            let Some(skel) = orig_mesh.skeleton.clone() else {
+                continue;
+            };
+            let mesh_id = if used_anim_meshes.insert(orig_mesh_id) {
+                orig_mesh_id
+            } else {
+                let cloned = (*orig_mesh.as_ref()).clone();
+                let new_id = scene.meshes.len();
+                scene.meshes.push(Arc::new(cloned));
+                scene.entities[entity_id].mesh = Some(new_id);
+                new_id
+            };
+            let e = &scene.entities[entity_id];
+            let default_anim = clean_opt(e.property("DefaultAnim"))
+                .or_else(|| clean_opt(e.property("StartingAnimation")))
+                .unwrap_or_default();
+            let seq = if !default_anim.is_empty() {
+                skel.find_sequence(&default_anim).unwrap_or(0)
+            } else {
+                0
+            };
+            let looping = skel.sequences.get(seq).is_some_and(|s| s.looping);
+            let hold_at_end = prop_bool(e, "HoldAnimation", false);
+            let mut player = AnimPlayer::new(seq, looping && !hold_at_end);
+            player.hold_at_end = hold_at_end;
+            if prop_bool(e, "RandomAnimation", false)
+                && let Some(clip) = skel
+                    .sequences
+                    .get(seq)
+                    .and_then(|s| skel.clips.get(s.clip_index as usize))
+                && clip.frame_count > 1
+                && clip.fps > 0.1
+            {
+                let dur = (clip.frame_count - 1) as f32 / clip.fps;
+                player.time = ((entity_id as f32 * 0.371).fract()) * dur;
+            }
+            self.anims.push(AnimEntityState {
+                entity: entity_id,
+                mesh_id,
+                player,
+                default_anim,
+                hold_at_end,
+                begun_fired: false,
+            });
+        }
+
+        // Parse .vcd choreography scripts referenced by logic_choreographed_scene.
+        for ch in &mut self.choreos {
+            if !ch.scene_file.is_empty()
+                && let Some(text) = scene.vcd_scenes.get(&ch.scene_file)
+                && let Ok(parsed) = parse_vcd(text)
+            {
+                ch.scene_data = Some(parsed);
+            }
+        }
+
+        // Start ambient_generic emitters that do not start silent.
+        let ambient_starts: Vec<_> = self
+            .ambients
+            .iter()
+            .filter(|a| !a.start_silent && !a.message.is_empty())
+            .map(|a| {
+                let pos = if a.global {
+                    None
+                } else {
+                    a.source_name
+                        .as_deref()
+                        .and_then(|sn| {
+                            if let TargetResolution::Entities(found) =
+                                resolve_targets(scene, sn, Some(a.entity), None)
+                            {
+                                found.first().map(|&id| scene.entities[id].pos)
+                            } else {
+                                None
+                            }
+                        })
+                        .or_else(|| scene.entities.get(a.entity).map(|e| e.pos))
+                };
+                (
+                    a.entity,
+                    a.message.clone(),
+                    a.volume,
+                    a.pitch,
+                    a.radius,
+                    a.looping,
+                    pos,
+                )
+            })
+            .collect();
+        for (entity_id, msg, vol, pitch, radius, looping, pos) in ambient_starts {
+            self.play_sound_ref(
+                scene,
+                &msg,
+                pos,
+                Some(entity_id),
+                vol,
+                pitch,
+                radius,
+                looping,
+                None,
+            );
+            if let Some(a) = self.ambients.iter_mut().find(|a| a.entity == entity_id) {
+                a.active = true;
+            }
+        }
+
         // Fire logic_auto OnMapSpawn and OnNewGame at t = 0.
         for i in 0..self.logic.len() {
             let (entity_idx, mut state) = self.logic[i].clone();
@@ -620,6 +887,76 @@ impl Simulation {
         }
         self.dispatch_ready_events(scene);
         self.update_view_camera(scene);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn play_sound_ref(
+        &mut self,
+        scene: &Scene,
+        sound_ref: &str,
+        pos: Option<Vec3>,
+        entity: Option<usize>,
+        volume: f32,
+        pitch: f32,
+        radius: f32,
+        looping: bool,
+        speaker: Option<&str>,
+    ) {
+        let trimmed = sound_ref.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let lookup = trimmed.trim_start_matches('#').to_ascii_lowercase();
+        let (clip_key, final_vol, final_pitch, db) =
+            if let Some(entry) = scene.sound_scripts.get(&lookup) {
+                let wave = entry
+                    .waves
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| lookup.clone());
+                (
+                    wave,
+                    (volume * entry.volume).clamp(0.0, 1.0),
+                    (pitch * entry.pitch_min).clamp(0.2, 4.0),
+                    entry.sound_level_db,
+                )
+            } else {
+                let key = vformats::soundscript::sound_wave_archive_path(trimmed)
+                    .unwrap_or_else(|| lookup.clone());
+                (key, volume.clamp(0.0, 1.0), pitch.clamp(0.2, 4.0), 75.0)
+            };
+        let duration = scene
+            .audio_clips
+            .get(&clip_key)
+            .map(|c| c.duration.max(2.0))
+            .unwrap_or(3.5);
+        self.audio.play(
+            clip_key,
+            pos,
+            radius,
+            db,
+            final_vol,
+            final_pitch,
+            looping,
+            entity,
+        );
+
+        if let Some(caption) = scene.captions.get(&lookup) {
+            self.push_subtitle(speaker.map(ToOwned::to_owned), caption.clone(), duration);
+        } else if let Some(sp) = speaker {
+            self.push_subtitle(Some(sp.to_owned()), trimmed.to_owned(), duration);
+        }
+    }
+
+    fn push_subtitle(&mut self, speaker: Option<String>, text: String, duration: f32) {
+        if self.subtitles.len() >= 4 {
+            self.subtitles.remove(0);
+        }
+        self.subtitles.push(SubtitleEntry {
+            speaker,
+            text,
+            remaining: duration.clamp(1.0, 12.0),
+        });
     }
 
     fn substep(&mut self, scene: &mut Scene, input: PlayerInput, dt: f32) {
@@ -667,6 +1004,10 @@ impl Simulation {
         self.update_doors(scene, dt);
         self.update_trains(scene, dt);
         self.update_parents(scene);
+        self.update_choreos(scene, dt);
+        self.update_scripted_seqs(scene, dt);
+        self.update_anims(scene, dt);
+        self.update_audio_world(scene, dt);
         self.update_effects(dt);
 
         // Player movement.
@@ -699,6 +1040,7 @@ impl Simulation {
             self.update_props(scene, dt);
             self.update_view_camera(scene);
             self.dispatch_ready_events(scene);
+            self.audio.advance_headless(&scene.audio_clips, dt);
             return;
         }
 
@@ -753,6 +1095,7 @@ impl Simulation {
         self.update_triggers(scene, height, dt);
         self.update_view_camera(scene);
         self.dispatch_ready_events(scene);
+        self.audio.advance_headless(&scene.audio_clips, dt);
     }
 
     fn move_horizontal(&mut self, scene: &Scene, delta: Vec3, height: f32) {
@@ -2055,8 +2398,555 @@ impl Simulation {
                 }
                 _ => {}
             },
+            "logic_choreographed_scene" => {
+                if let Some(ch) = self.choreos.iter_mut().find(|c| c.entity == id) {
+                    match cmd.as_str() {
+                        "start" => {
+                            if ch.scene_data.is_none()
+                                && !ch.scene_file.is_empty()
+                                && let Some(text) = scene.vcd_scenes.get(&ch.scene_file)
+                                && let Ok(parsed) = parse_vcd(text)
+                            {
+                                ch.scene_data = Some(parsed);
+                            }
+                            ch.playing = true;
+                            ch.paused = false;
+                            ch.time = 0.0;
+                            ch.next_event = 0;
+                            ch.active_moves.clear();
+                            ch.active_looks.clear();
+                            self.io
+                                .fire_output(id, "OnStart", activator, self.time, None);
+                        }
+                        "pause" => ch.paused = true,
+                        "resume" => ch.paused = false,
+                        "cancel" | "cancelatnextinterrupt" if ch.playing => {
+                            ch.playing = false;
+                            ch.paused = false;
+                            ch.active_moves.clear();
+                            ch.active_looks.clear();
+                            self.io
+                                .fire_output(id, "OnCanceled", activator, self.time, None);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "scripted_sequence" => {
+                if let Some(ss_idx) = self.scripted_seqs.iter().position(|s| s.entity == id) {
+                    match cmd.as_str() {
+                        "beginsequence" | "movetoposition" => {
+                            let actor_name = self.scripted_seqs[ss_idx].actor_name.clone();
+                            let move_to = self.scripted_seqs[ss_idx].move_to;
+                            let actor = self.resolve_actor(scene, &actor_name, &[]);
+                            if let Some(aid) = actor {
+                                if move_to == 4 {
+                                    let target_pos = scene.entities[id].pos;
+                                    let target_yaw = scene.entities[id].angles.y;
+                                    scene.entities[aid].pos = target_pos;
+                                    scene.entities[aid].angles.y = target_yaw;
+                                }
+                                let play_anim = self.scripted_seqs[ss_idx].play_anim.clone();
+                                let ss = &mut self.scripted_seqs[ss_idx];
+                                ss.active = true;
+                                ss.actor = Some(aid);
+                                ss.moving = matches!(move_to, 1 | 2);
+                                ss.anim_timer = 0.0;
+                                if !ss.moving && !play_anim.is_empty() {
+                                    self.set_entity_animation(scene, aid, &play_anim);
+                                }
+                                self.io.fire_output(
+                                    id,
+                                    "OnBeginSequence",
+                                    Some(aid),
+                                    self.time,
+                                    None,
+                                );
+                            }
+                        }
+                        "cancelsequence" => {
+                            let ss = &mut self.scripted_seqs[ss_idx];
+                            if ss.active {
+                                let act = ss.actor;
+                                ss.active = false;
+                                ss.moving = false;
+                                self.io
+                                    .fire_output(id, "OnCancelSequence", act, self.time, None);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "ambient_generic" => {
+                if let Some(a_idx) = self.ambients.iter().position(|a| a.entity == id) {
+                    match cmd.as_str() {
+                        "playsound" => {
+                            let (msg, vol, pitch, radius, looping, global, src_name) = {
+                                let a = &mut self.ambients[a_idx];
+                                a.active = true;
+                                (
+                                    a.message.clone(),
+                                    a.volume,
+                                    a.pitch,
+                                    a.radius,
+                                    a.looping,
+                                    a.global,
+                                    a.source_name.clone(),
+                                )
+                            };
+                            let pos = if global {
+                                None
+                            } else {
+                                src_name
+                                    .as_deref()
+                                    .and_then(|sn| self.resolve_actor(scene, sn, &[]))
+                                    .map(|aid| scene.entities[aid].pos)
+                                    .or_else(|| scene.entities.get(id).map(|e| e.pos))
+                            };
+                            self.audio.stop_entity(id);
+                            self.play_sound_ref(
+                                scene,
+                                &msg,
+                                pos,
+                                Some(id),
+                                vol,
+                                pitch,
+                                radius,
+                                looping,
+                                None,
+                            );
+                        }
+                        "stopsound" => {
+                            self.ambients[a_idx].active = false;
+                            self.audio.stop_entity(id);
+                        }
+                        "togglesound" => {
+                            let is_active = self.ambients[a_idx].active;
+                            if is_active {
+                                self.ambients[a_idx].active = false;
+                                self.audio.stop_entity(id);
+                            } else {
+                                self.apply_input_to_entity(scene, id, "PlaySound", "", activator);
+                            }
+                        }
+                        "volume" => {
+                            if let Ok(v) = param.trim().parse::<f32>()
+                                && v.is_finite()
+                            {
+                                let nv = (v / 10.0).clamp(0.0, 1.0);
+                                self.ambients[a_idx].volume = nv;
+                                self.audio.set_entity_volume(id, nv);
+                            }
+                        }
+                        "pitch" => {
+                            if let Ok(p) = param.trim().parse::<f32>()
+                                && p.is_finite()
+                            {
+                                let np = (p / 100.0).clamp(0.2, 4.0);
+                                self.ambients[a_idx].pitch = np;
+                                self.audio.set_entity_pitch(id, np);
+                            }
+                        }
+                        "fadein" => {
+                            let dur = param.trim().parse::<f32>().unwrap_or(1.0).max(0.0);
+                            let tgt = self.ambients[a_idx].volume;
+                            self.audio.fade_entity(id, tgt, dur);
+                        }
+                        "fadeout" => {
+                            let dur = param.trim().parse::<f32>().unwrap_or(1.0).max(0.0);
+                            self.audio.fade_entity(id, 0.0, dur);
+                            self.ambients[a_idx].active = false;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "env_soundscape" | "env_soundscape_triggerable" => {
+                if let Some(sc) = self.soundscapes.iter_mut().find(|s| s.entity == id) {
+                    match cmd.as_str() {
+                        "enable" => sc.disabled = false,
+                        "disable" => sc.disabled = true,
+                        "toggle" => sc.disabled = !sc.disabled,
+                        _ => {}
+                    }
+                }
+            }
             _ => {}
         }
+
+        // Skeletal animation inputs on prop_dynamic / animated entities.
+        if let Some(a_idx) = self.anims.iter().position(|a| a.entity == id) {
+            match cmd.as_str() {
+                "setanimation" => {
+                    let mesh_id = self.anims[a_idx].mesh_id;
+                    if let Some(skel) = scene.meshes.get(mesh_id).and_then(|m| m.skeleton.as_ref())
+                        && let Some(seq) = skel.find_sequence(param)
+                    {
+                        let looping = skel.sequences[seq].looping && !self.anims[a_idx].hold_at_end;
+                        self.anims[a_idx].player.set_sequence(seq, looping, 0.2);
+                        self.anims[a_idx].begun_fired = false;
+                        self.io
+                            .fire_output(id, "OnAnimationBegun", activator, self.time, None);
+                    }
+                }
+                "setdefaultanimation" => {
+                    self.anims[a_idx].default_anim = param.trim().to_owned();
+                }
+                "setplaybackrate" => {
+                    if let Ok(r) = param.trim().parse::<f32>()
+                        && r.is_finite()
+                    {
+                        self.anims[a_idx].player.rate = r.clamp(0.0, 10.0);
+                    }
+                }
+                "setposeparameter" => {
+                    if let Some((pname, pval)) = param.split_once(' ')
+                        && let Ok(v) = pval.trim().parse::<f32>()
+                    {
+                        self.anims[a_idx].player.set_pose_param(pname.trim(), v);
+                    }
+                }
+                "turnon" => {
+                    if let Some(ent) = scene.entities.get_mut(id) {
+                        ent.hidden = false;
+                    }
+                }
+                "turnoff" => {
+                    if let Some(ent) = scene.entities.get_mut(id) {
+                        ent.hidden = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn resolve_actor(
+        &self,
+        scene: &Scene,
+        name: &str,
+        targets: &[Option<String>],
+    ) -> Option<usize> {
+        let needle = name.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        for slot in targets.iter().flatten() {
+            if let TargetResolution::Entities(found) = resolve_targets(scene, slot, None, None)
+                && let Some(&id) = found.first()
+            {
+                let e = &scene.entities[id];
+                let class = e.property("classname").unwrap_or("").to_ascii_lowercase();
+                if entity_targetname(e).eq_ignore_ascii_case(needle)
+                    || e.name.eq_ignore_ascii_case(needle)
+                    || class == needle.to_ascii_lowercase()
+                    || class == format!("npc_{}", needle.to_ascii_lowercase())
+                {
+                    return Some(id);
+                }
+            }
+        }
+        if let TargetResolution::Entities(found) = resolve_targets(scene, needle, None, None)
+            && let Some(&id) = found.first()
+        {
+            return Some(id);
+        }
+        let npc_class = format!("npc_{}", needle.to_ascii_lowercase());
+        scene.entities.iter().position(|e| {
+            e.property("classname")
+                .is_some_and(|c| c.eq_ignore_ascii_case(&npc_class))
+        })
+    }
+
+    fn set_entity_animation(&mut self, scene: &Scene, entity_id: usize, seq_name: &str) {
+        if let Some(a_idx) = self.anims.iter().position(|a| a.entity == entity_id) {
+            let mesh_id = self.anims[a_idx].mesh_id;
+            if let Some(skel) = scene.meshes.get(mesh_id).and_then(|m| m.skeleton.as_ref())
+                && let Some(seq) = skel.find_sequence(seq_name)
+            {
+                let looping = skel.sequences[seq].looping && !self.anims[a_idx].hold_at_end;
+                self.anims[a_idx].player.set_sequence(seq, looping, 0.2);
+                self.anims[a_idx].begun_fired = true;
+                self.io
+                    .fire_output(entity_id, "OnAnimationBegun", None, self.time, None);
+            }
+        }
+    }
+
+    fn update_anims(&mut self, scene: &mut Scene, dt: f32) {
+        let mut done_events = Vec::new();
+        let mut begun_events = Vec::new();
+        for a in &mut self.anims {
+            if self.killed.contains(&a.entity) {
+                continue;
+            }
+            let Some(mesh_arc) = scene.meshes.get_mut(a.mesh_id) else {
+                continue;
+            };
+            let Some(skel) = mesh_arc.skeleton.clone() else {
+                continue;
+            };
+            if !a.begun_fired {
+                a.begun_fired = true;
+                begun_events.push(a.entity);
+            }
+            let finished = a.player.advance(dt, &skel);
+            let mats = a.player.sample_bone_matrices(&skel);
+            let mesh = Arc::make_mut(mesh_arc);
+            mesh.bounds = skin_mesh(&skel, &mats, &mut mesh.vertices);
+            mesh.version = mesh.version.wrapping_add(1);
+            if finished {
+                done_events.push(a.entity);
+                if !a.hold_at_end
+                    && !a.default_anim.is_empty()
+                    && let Some(seq) = skel.find_sequence(&a.default_anim)
+                {
+                    let looping = skel.sequences[seq].looping;
+                    a.player.set_sequence(seq, looping, 0.2);
+                }
+            }
+        }
+        for id in begun_events {
+            self.io
+                .fire_output(id, "OnAnimationBegun", None, self.time, None);
+        }
+        for id in done_events {
+            self.io
+                .fire_output(id, "OnAnimationDone", None, self.time, None);
+        }
+    }
+
+    fn update_choreos(&mut self, scene: &mut Scene, dt: f32) {
+        let count = self.choreos.len();
+        for idx in 0..count {
+            if !self.choreos[idx].playing
+                || self.choreos[idx].paused
+                || self.killed.contains(&self.choreos[idx].entity)
+            {
+                continue;
+            }
+            self.choreos[idx].time += dt;
+            let ch_entity = self.choreos[idx].entity;
+            let ch_time = self.choreos[idx].time;
+            let targets = self.choreos[idx].targets.clone();
+            let mut to_dispatch = Vec::new();
+            let mut duration = 0.0f32;
+
+            if let Some(data) = &self.choreos[idx].scene_data {
+                duration = data.duration;
+                let mut next = self.choreos[idx].next_event;
+                while next < data.events.len() && data.events[next].start <= ch_time + 1e-4 {
+                    to_dispatch.push(data.events[next].clone());
+                    next += 1;
+                }
+                self.choreos[idx].next_event = next;
+            }
+
+            for ev in to_dispatch {
+                let actor_id = self.resolve_actor(scene, &ev.actor, &targets);
+                match ev.kind {
+                    ChoreoEventKind::Speak => {
+                        let pos = actor_id.map(|id| scene.entities[id].pos);
+                        let speaker = (!ev.actor.is_empty()).then_some(ev.actor.as_str());
+                        self.play_sound_ref(
+                            scene, &ev.param, pos, actor_id, 1.0, 1.0, 1250.0, false, speaker,
+                        );
+                    }
+                    ChoreoEventKind::Sequence | ChoreoEventKind::Gesture => {
+                        if let Some(aid) = actor_id {
+                            self.set_entity_animation(scene, aid, &ev.param);
+                        }
+                    }
+                    ChoreoEventKind::LookAt | ChoreoEventKind::Face => {
+                        if let Some(aid) = actor_id {
+                            let target_pos = if ev.param.eq_ignore_ascii_case("!player")
+                                || ev.param.is_empty()
+                            {
+                                Some(self.player_pos + Vec3::Z * self.eye_height)
+                            } else {
+                                self.resolve_actor(scene, &ev.param, &targets)
+                                    .map(|tid| scene.entities[tid].pos)
+                            };
+                            if let Some(tp) = target_pos {
+                                self.choreos[idx].active_looks.retain(|(id, _)| *id != aid);
+                                self.choreos[idx].active_looks.push((aid, tp));
+                            }
+                        }
+                    }
+                    ChoreoEventKind::MoveTo => {
+                        if let Some(aid) = actor_id
+                            && let Some(tid) = self.resolve_actor(scene, &ev.param, &targets)
+                        {
+                            let speed = if ev.param2.eq_ignore_ascii_case("run") {
+                                160.0
+                            } else {
+                                75.0
+                            };
+                            let dest = scene.entities[tid].pos;
+                            self.choreos[idx]
+                                .active_moves
+                                .retain(|(id, _, _)| *id != aid);
+                            self.choreos[idx].active_moves.push((aid, dest, speed));
+                        }
+                    }
+                    ChoreoEventKind::FireTrigger => {
+                        let num = ev.param.trim().parse::<u32>().unwrap_or(1).clamp(1, 16);
+                        let out_name = format!("OnTrigger{num}");
+                        self.io
+                            .fire_output(ch_entity, &out_name, actor_id, self.time, None);
+                    }
+                    ChoreoEventKind::Generic => {}
+                }
+            }
+
+            // Advance active MoveTo targets.
+            let mut keep_moves = Vec::new();
+            let moves = std::mem::take(&mut self.choreos[idx].active_moves);
+            for (aid, dest, speed) in moves {
+                if let Some(ent) = scene.entities.get_mut(aid) {
+                    let delta = dest - ent.pos;
+                    let flat = Vec3::new(delta.x, delta.y, 0.0);
+                    let dist = flat.length();
+                    if dist > 2.0 {
+                        let step = (speed * dt).min(dist);
+                        let dir = flat / dist;
+                        ent.pos += dir * step;
+                        ent.angles.y = dir.y.atan2(dir.x).to_degrees();
+                        keep_moves.push((aid, dest, speed));
+                    } else {
+                        ent.pos.x = dest.x;
+                        ent.pos.y = dest.y;
+                    }
+                }
+            }
+            self.choreos[idx].active_moves = keep_moves;
+
+            // Advance active LookAt / Face targets.
+            let looks = self.choreos[idx].active_looks.clone();
+            for (aid, target_pos) in looks {
+                if let Some(ent) = scene.entities.get_mut(aid) {
+                    let d = target_pos - ent.pos;
+                    if d.x.abs() > 1e-3 || d.y.abs() > 1e-3 {
+                        let target_yaw = d.y.atan2(d.x).to_degrees();
+                        let diff = ((target_yaw - ent.angles.y + 540.0) % 360.0) - 180.0;
+                        let max_turn = 180.0 * dt;
+                        ent.angles.y += diff.clamp(-max_turn, max_turn);
+                    }
+                }
+            }
+
+            if ch_time >= duration + 1e-4 && self.choreos[idx].active_moves.is_empty() {
+                self.choreos[idx].playing = false;
+                self.choreos[idx].active_looks.clear();
+                self.io
+                    .fire_output(ch_entity, "OnCompletion", None, self.time, None);
+            }
+        }
+    }
+
+    fn update_scripted_seqs(&mut self, scene: &mut Scene, dt: f32) {
+        let count = self.scripted_seqs.len();
+        for idx in 0..count {
+            if !self.scripted_seqs[idx].active
+                || self.killed.contains(&self.scripted_seqs[idx].entity)
+            {
+                continue;
+            }
+            let Some(aid) = self.scripted_seqs[idx].actor else {
+                self.scripted_seqs[idx].active = false;
+                continue;
+            };
+            let ss_entity = self.scripted_seqs[idx].entity;
+            let goal_pos = scene.entities[ss_entity].pos;
+            let goal_yaw = scene.entities[ss_entity].angles.y;
+
+            if self.scripted_seqs[idx].moving {
+                let speed = if self.scripted_seqs[idx].move_to == 2 {
+                    160.0
+                } else {
+                    75.0
+                };
+                if let Some(ent) = scene.entities.get_mut(aid) {
+                    let delta = Vec3::new(goal_pos.x - ent.pos.x, goal_pos.y - ent.pos.y, 0.0);
+                    let dist = delta.length();
+                    if dist > 4.0 {
+                        let dir = delta / dist;
+                        let step = (speed * dt).min(dist);
+                        ent.pos += dir * step;
+                        ent.angles.y = dir.y.atan2(dir.x).to_degrees();
+                        continue;
+                    }
+                    ent.pos.x = goal_pos.x;
+                    ent.pos.y = goal_pos.y;
+                    ent.angles.y = goal_yaw;
+                }
+                self.scripted_seqs[idx].moving = false;
+                let play_anim = self.scripted_seqs[idx].play_anim.clone();
+                if !play_anim.is_empty() {
+                    self.set_entity_animation(scene, aid, &play_anim);
+                }
+            }
+
+            // Finish once actor animation completes or timed fallback (1.2s) elapses.
+            self.scripted_seqs[idx].anim_timer += dt;
+            let has_anim = self.anims.iter().find(|a| a.entity == aid);
+            let done = match has_anim {
+                Some(a) if !a.player.looping => {
+                    a.player.finished || self.scripted_seqs[idx].anim_timer >= 8.0
+                }
+                _ => self.scripted_seqs[idx].anim_timer >= 1.2,
+            };
+            if done {
+                let post_idle = self.scripted_seqs[idx].post_idle.clone();
+                self.scripted_seqs[idx].active = false;
+                if !post_idle.is_empty() {
+                    self.set_entity_animation(scene, aid, &post_idle);
+                }
+                self.io
+                    .fire_output(ss_entity, "OnEndSequence", Some(aid), self.time, None);
+            }
+        }
+    }
+
+    fn update_audio_world(&mut self, scene: &Scene, dt: f32) {
+        // Keep ambient voice positions synced with moving SourceEntityName emitters.
+        for a in &self.ambients {
+            if !a.active || a.global || self.killed.contains(&a.entity) {
+                continue;
+            }
+            let pos = a
+                .source_name
+                .as_deref()
+                .and_then(|sn| self.resolve_actor(scene, sn, &[]))
+                .map(|aid| scene.entities[aid].pos)
+                .or_else(|| scene.entities.get(a.entity).map(|e| e.pos));
+            if let Some(p) = pos {
+                self.audio.set_entity_pos(a.entity, p);
+            }
+        }
+
+        // Select nearest enabled env_soundscape within radius.
+        let mut best: Option<(f32, &str)> = None;
+        for sc in &self.soundscapes {
+            if sc.disabled || self.killed.contains(&sc.entity) {
+                continue;
+            }
+            let Some(e) = scene.entities.get(sc.entity) else {
+                continue;
+            };
+            let dist = e.pos.distance(self.player_pos);
+            if (sc.radius < 0.0 || dist <= sc.radius) && best.is_none_or(|(bd, _)| dist < bd) {
+                best = Some((dist, sc.name.as_str()));
+            }
+        }
+        self.active_soundscape = best.map(|(_, n)| n.to_owned());
+
+        // Decay subtitles.
+        for sub in &mut self.subtitles {
+            sub.remaining -= dt;
+        }
+        self.subtitles.retain(|s| s.remaining > 0.0);
     }
 
     fn press_button(&mut self, b_idx: usize, activator: Option<usize>) {

@@ -62,12 +62,14 @@ cargo test --workspace --release --locked
   - Контроллер от первого лица (`WASD`, `Пробел` — прыжок, `Shift` — бег, `Ctrl` — присед, `E` — действие/подбор, `ЛКМ` — бросок пропа, `V` — свободный полёт `noclip`), AABB-коллизия по треугольникам, подъём по ступенькам, `trigger_changelevel`.
   - **Source 1 Entity I/O VM**: очередь отложенных событий (`\x1b` и `,`), `!player`/`!self`/`!activator`/wildcard `*`, `logic_auto`, `logic_relay`, `logic_timer`, `logic_branch`, `logic_case`, `math_counter`.
   - **Динамика мира, эффекты и физика пропов**: `func_door`, `func_movelinear`, `func_door_rotating` (с сохранением pivot), `func_button`, `func_tracktrain` + `path_track` (с переносом игрока, пропов и `parentname`-объектов), `func_brush`, `func_breakable`, `point_viewcontrol`, `env_fade`, `env_shake`, `point_teleport`, `game_text`/`env_message`, триггеры (`once`, `multiple`, `teleport`, `push`, `hurt`, `look`), `env_spark`, динамические `prop_physics` (чтение массы и `surfaceprop` из `.phy`).
+  - **Анимация MDL, катсцены `.vcd` и аудио**: скелетный скиннинг с кросс-фейдом и 1D pose parameters (автосинхронизация вершин и BLAS под RTX), `logic_choreographed_scene`, `scripted_sequence`, `ambient_generic`, `env_soundscape`, WAV-декодер (PCM 8/16/24/32, float32, IMA ADPCM), `soundscript`, субтитры `closecaption`, 3D-микшер и вывод через `winmm` на Windows.
+  - Формат сцен: `XSC2` (с обратной совместимостью чтения `XSC1`).
 
 ## Текущие ограничения
 
 - Импорт карт и модов Source 1 не запускает оригинальные DLL, скрипты, NPC или сетевой код.
-- Поддерживаются статические MDL/VVD/VTX (без скелетной анимации), VMT/VTF, VMF и VBSP 19–21 (GoldSrc BSP 30 не поддерживается).
-- Дорожная карта полной совместимости **Half-Life 2: Глава 1** (выполнены Этапы 1–4; далее скелетная анимация MDL, `.vcd`-катсцены, звук и NPC) зафиксирована в [docs/roadmap_hl2_rtx.md](docs/roadmap_hl2_rtx.md).
+- Поддерживаются MDL/VVD/VTX (статические и скелетные с CPU-скиннингом и синхронизацией BLAS), VMT/VTF, VMF и VBSP 19–21 (GoldSrc BSP 30 не поддерживается). Для MP3 читаются только заголовки (длительность/частота) без PCM-декодирования; вывод звука реализован через `winmm` на Windows.
+- Дорожная карта полной совместимости **Half-Life 2: Глава 1** (выполнены Этапы 1–5; далее ИИ NPC и прохождение `d1_trainstation_01..06`) зафиксирована в [docs/roadmap_hl2_rtx.md](docs/roadmap_hl2_rtx.md).
 - Нативный NVIDIA DLSS (Streamline SDK) пока не подключён — активен кроссплатформенный темпоральный апскейлер WGSL TAAU.
 - Масштаб и оси совпадают с Hammer: `+X` вперёд, `+Y` влево, `+Z` вверх; углы `pitch, yaw, roll` в градусах.
 

@@ -1,5 +1,8 @@
 //! Xsource uses Source coordinates throughout: +Z up, +X forward, +Y left.
 //! Distances are Hammer units. Angles are pitch, yaw, roll in degrees.
+pub mod anim;
+pub mod audio;
+pub mod choreo;
 mod demo;
 pub use demo::demo;
 pub mod import;

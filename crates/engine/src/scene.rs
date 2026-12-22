@@ -4,6 +4,7 @@ use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{BufReader, BufWriter, Read, Write},
     path::Path,
@@ -133,6 +134,9 @@ pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     pub bounds: Bounds,
+    pub skeleton: Option<Arc<crate::anim::SkeletonData>>,
+    #[serde(skip)]
+    pub version: u64,
 }
 impl Mesh {
     pub fn vertex(&mut self, v: Vertex) {
@@ -354,6 +358,10 @@ pub struct Scene {
     pub entities: Vec<Entity>,
     pub lightmap: Option<Arc<Texture>>,
     pub notes: Vec<String>,
+    pub vcd_scenes: BTreeMap<String, String>,
+    pub sound_scripts: BTreeMap<String, crate::audio::SoundScriptEntry>,
+    pub audio_clips: BTreeMap<String, Arc<crate::audio::AudioClip>>,
+    pub captions: BTreeMap<String, String>,
 }
 impl Scene {
     pub fn new(name: &str) -> Self {
@@ -368,6 +376,10 @@ impl Scene {
             entities: vec![],
             lightmap: None,
             notes: vec![],
+            vcd_scenes: BTreeMap::new(),
+            sound_scripts: BTreeMap::new(),
+            audio_clips: BTreeMap::new(),
+            captions: BTreeMap::new(),
         }
     }
     pub fn empty_level() -> Self {
@@ -500,6 +512,27 @@ impl Scene {
                     && m.indices.iter().all(|&i| (i as usize) < m.vertices.len()),
                 "Invalid mesh indices"
             );
+            if let Some(skel) = &m.skeleton {
+                ensure!(
+                    skel.vertices.len() == m.vertices.len(),
+                    "Skeleton vertex count mismatch"
+                );
+                let bone_count = skel.bones.len();
+                ensure!(
+                    skel.bones
+                        .iter()
+                        .all(|b| b.parent < 0 || (b.parent as usize) < bone_count),
+                    "Invalid bone parent index"
+                );
+                ensure!(
+                    skel.vertices.iter().all(|v| v
+                        .bones
+                        .iter()
+                        .zip(v.weights.iter())
+                        .all(|(&b, &w)| w <= 0.0 || (b as usize) < bone_count)),
+                    "Invalid skin bone index"
+                );
+            }
         }
         for e in &self.entities {
             ensure!(
@@ -538,7 +571,7 @@ impl Scene {
                 .open(&tmp)?,
         );
         let write = || -> Result<()> {
-            out.write_all(b"XSC1")?;
+            out.write_all(b"XSC2")?;
             let mut zip = ZlibEncoder::new(out, Compression::fast());
             bincode::options().serialize_into(&mut zip, self)?;
             let mut writer = zip.finish()?;
@@ -553,14 +586,68 @@ impl Scene {
         fs::rename(&tmp, path).context("Cannot replace scene file")
     }
     pub fn load(path: &Path) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct MeshV1 {
+            vertices: Vec<Vertex>,
+            indices: Vec<u32>,
+            bounds: Bounds,
+        }
+        #[derive(Deserialize)]
+        struct SceneV1 {
+            name: String,
+            camera: Camera,
+            sun: Vec3,
+            sunlight: f32,
+            haze: f32,
+            materials: Vec<Material>,
+            meshes: Vec<Arc<MeshV1>>,
+            entities: Vec<Entity>,
+            lightmap: Option<Arc<Texture>>,
+            notes: Vec<String>,
+        }
+
         let mut input = BufReader::new(fs::File::open(path)?);
         let mut magic = [0; 4];
         input.read_exact(&mut magic)?;
-        ensure!(&magic == b"XSC1", "Unknown Xscene version");
+        ensure!(
+            &magic == b"XSC2" || &magic == b"XSC1",
+            "Unknown Xscene version"
+        );
         let mut stream = BufReader::new(ZlibDecoder::new(input));
-        let s: Self = bincode::options()
-            .with_limit(1024 * 1024 * 1024)
-            .deserialize_from(&mut stream)?;
+        let opts = bincode::options().with_limit(1024 * 1024 * 1024);
+        let s = if &magic == b"XSC2" {
+            opts.deserialize_from::<_, Self>(&mut stream)?
+        } else {
+            let v1: SceneV1 = opts.deserialize_from(&mut stream)?;
+            Self {
+                name: v1.name,
+                camera: v1.camera,
+                sun: v1.sun,
+                sunlight: v1.sunlight,
+                haze: v1.haze,
+                materials: v1.materials,
+                meshes: v1
+                    .meshes
+                    .into_iter()
+                    .map(|m| {
+                        Arc::new(Mesh {
+                            vertices: m.vertices.clone(),
+                            indices: m.indices.clone(),
+                            bounds: m.bounds,
+                            skeleton: None,
+                            version: 0,
+                        })
+                    })
+                    .collect(),
+                entities: v1.entities,
+                lightmap: v1.lightmap,
+                notes: v1.notes,
+                vcd_scenes: BTreeMap::new(),
+                sound_scripts: BTreeMap::new(),
+                audio_clips: BTreeMap::new(),
+                captions: BTreeMap::new(),
+            }
+        };
         ensure!(stream.read(&mut [0])? == 0, "Unexpected scene data");
         s.validate()?;
         Ok(s)

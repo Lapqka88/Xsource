@@ -161,6 +161,7 @@ impl Builder {
     }
     fn finish(mut self, pixel_uvs: bool) -> Result<Scene> {
         self.resolve(pixel_uvs);
+        self.resolve_stage5_assets();
         let n = self.models.len();
         if n > 0 {
             self.scene.notes.insert(

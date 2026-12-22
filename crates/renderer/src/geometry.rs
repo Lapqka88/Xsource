@@ -162,6 +162,9 @@ struct Span {
     indices: Range<u32>,
     instances: Range<u32>,
     shadow: Range<u32>,
+    version: u64,
+    dynamic: bool,
+    size_desc: Option<BlasTriangleGeometrySizeDescriptor>,
     blas: Option<Blas>,
 }
 
@@ -221,6 +224,9 @@ impl Geometry {
                 indices: start..idx.len() as u32,
                 instances: 0..0,
                 shadow: 0..0,
+                version: m.version,
+                dynamic: m.skeleton.is_some(),
+                size_desc: None,
                 blas: None,
             });
         }
@@ -230,7 +236,7 @@ impl Geometry {
             "Mesh data exceeds GPU buffer limit"
         );
 
-        let mut v_usage = Usage::VERTEX;
+        let mut v_usage = Usage::VERTEX | Usage::COPY_DST;
         let mut i_usage = Usage::INDEX;
         if rt_enabled {
             v_usage |= Usage::STORAGE | Usage::BLAS_INPUT;
@@ -253,16 +259,29 @@ impl Geometry {
                     index_count: Some(span.indices.len() as u32),
                     flags: AccelerationStructureGeometryFlags::OPAQUE,
                 };
+                let (flags, update_mode) = if span.dynamic {
+                    (
+                        AccelerationStructureFlags::PREFER_FAST_BUILD
+                            | AccelerationStructureFlags::ALLOW_UPDATE,
+                        AccelerationStructureUpdateMode::PreferUpdate,
+                    )
+                } else {
+                    (
+                        AccelerationStructureFlags::PREFER_FAST_TRACE,
+                        AccelerationStructureUpdateMode::Build,
+                    )
+                };
                 let blas = d.create_blas(
                     &CreateBlasDescriptor {
                         label: Some("Mesh BLAS"),
-                        flags: AccelerationStructureFlags::PREFER_FAST_TRACE,
-                        update_mode: AccelerationStructureUpdateMode::Build,
+                        flags,
+                        update_mode,
                     },
                     BlasGeometrySizeDescriptors::Triangles {
                         descriptors: vec![size_desc.clone()],
                     },
                 );
+                span.size_desc = Some(size_desc.clone());
                 span.blas = Some(blas);
                 descs.push(Some(size_desc));
             }
@@ -349,12 +368,80 @@ impl Geometry {
         })
     }
 
+    pub fn mesh_count(&self) -> usize {
+        self.spans.len()
+    }
+
+    pub fn sync_meshes(
+        &mut self,
+        q: &Queue,
+        encoder: Option<&mut CommandEncoder>,
+        s: &Scene,
+    ) -> bool {
+        let mut dirty_blas = Vec::new();
+        for (idx, (span, mesh)) in self.spans.iter_mut().zip(s.meshes.iter()).enumerate() {
+            if span.version == mesh.version || span.vertex_count as usize != mesh.vertices.len() {
+                continue;
+            }
+            let verts: Vec<Vertex> = mesh
+                .vertices
+                .iter()
+                .map(|a| Vertex {
+                    pos: a.pos.to_array(),
+                    material: a.material,
+                    normal: a.normal.to_array(),
+                    _pad: 0,
+                    uv: a.uv.to_array(),
+                    lm: a.lm.to_array(),
+                })
+                .collect();
+            let byte_offset = (span.first as u64) * (size_of::<Vertex>() as u64);
+            q.write_buffer(&self.vertices, byte_offset, bytemuck::cast_slice(&verts));
+            span.version = mesh.version;
+            if span.blas.is_some() && span.size_desc.is_some() {
+                dirty_blas.push(idx);
+            }
+        }
+        if dirty_blas.is_empty() {
+            return false;
+        }
+        if let Some(enc) = encoder {
+            let entries: Vec<BlasBuildEntry<'_>> = dirty_blas
+                .iter()
+                .filter_map(|&idx| {
+                    let span = &self.spans[idx];
+                    let blas = span.blas.as_ref()?;
+                    let size = span.size_desc.as_ref()?;
+                    Some(BlasBuildEntry {
+                        blas,
+                        geometry: BlasGeometries::TriangleGeometries(vec![BlasTriangleGeometry {
+                            size,
+                            vertex_buffer: &self.vertices,
+                            first_vertex: span.first as u32,
+                            vertex_stride: size_of::<Vertex>() as u64,
+                            index_buffer: Some(&self.indices),
+                            first_index: Some(span.indices.start),
+                            transform_buffer: None,
+                            transform_buffer_offset: None,
+                        }]),
+                    })
+                })
+                .collect();
+            if !entries.is_empty() {
+                enc.build_acceleration_structures(entries.iter(), std::iter::empty());
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn update_rt(
         &mut self,
         d: &Device,
         q: &Queue,
         encoder: &mut CommandEncoder,
         s: &Scene,
+        force_rebuild: bool,
     ) -> bool {
         let Some(rt) = self.rt.as_mut() else {
             return false;
@@ -383,7 +470,7 @@ impl Geometry {
         }
         count.hash(&mut hasher);
         let sig = hasher.finish();
-        if rt.built_once && sig == rt.signature {
+        if rt.built_once && !force_rebuild && sig == rt.signature {
             return false;
         }
 

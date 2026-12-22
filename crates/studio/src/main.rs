@@ -1,3 +1,4 @@
+mod audio_out;
 mod capture;
 mod commands;
 mod editor;

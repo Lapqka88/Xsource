@@ -561,6 +561,11 @@ impl Renderer {
 
     pub fn draw(&mut self, s: &Scene, camera: &Camera, o: Options) -> Stats {
         let _ = self.resize_scaled(self.targets.output_size, o.upscale);
+        if let Some(world) = self.scene.as_ref()
+            && world.geometry.mesh_count() != s.meshes.len()
+        {
+            let _ = self.upload(s);
+        }
         let Some(world) = self.scene.as_mut() else {
             return Stats::default();
         };
@@ -639,7 +644,8 @@ impl Renderer {
 
         let mut encoder = d.create_command_encoder(&Default::default());
         if use_rt {
-            let recreated = world.geometry.update_rt(d, q, &mut encoder, s);
+            let blas_dirty = world.geometry.sync_meshes(q, Some(&mut encoder), s);
+            let recreated = world.geometry.update_rt(d, q, &mut encoder, s, blas_dirty);
             if recreated && let (Some(rt_pipe), Some(rt)) = (&self.world_rt, &world.geometry.rt) {
                 world.rt_group = Some(make_group(
                     d,
@@ -659,6 +665,8 @@ impl Renderer {
                     ],
                 ));
             }
+        } else {
+            world.geometry.sync_meshes(q, None, s);
         }
         if o.shadows && !(use_rt && o.rtx_shadows) {
             let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

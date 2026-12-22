@@ -240,6 +240,22 @@ impl Builder {
             .find_map(|ext| self.fs.read(&format!("{stem}.{ext}")).ok())
             .with_context(|| format!("Missing {stem}.dx90.vtx"))?;
         let t = mdl::parse_vtx(&raw, &l)?;
+        if h.flags & mdl::FLAG_STATIC_PROP == 0 && !h.bones.is_empty() {
+            let dirs = h.texture_paths.clone();
+            let mut resolve_mat = |label: &str| {
+                let path = dirs
+                    .iter()
+                    .map(|d| name(&format!("{d}/{label}")))
+                    .find(|k| self.fs.exists(&format!("materials/{k}.vmt")))
+                    .unwrap_or_else(|| name(label));
+                self.material(&path)
+            };
+            if let Ok(skinned) =
+                crate::anim::assemble_skinned_mdl(&h, &v, &t, &header, skin, body, &mut resolve_mat)
+            {
+                return Ok(self.push_mesh(skinned));
+            }
+        }
         let read = mdl::assemble_lossy(&h, &v, &t)?;
         let model = read.model;
         let mut choices = Vec::new();
@@ -284,6 +300,132 @@ impl Builder {
         }
         ensure!(!mesh.indices.is_empty(), "Empty MDL: {key}");
         Ok(self.push_mesh(mesh))
+    }
+    pub(super) fn resolve_stage5_assets(&mut self) {
+        use std::collections::BTreeSet;
+        const MAX_TOTAL_AUDIO: usize = 64 * 1024 * 1024;
+
+        // 1. Load .vcd scenes referenced by logic_choreographed_scene entities.
+        let mut vcd_refs = Vec::new();
+        let mut sound_refs = BTreeSet::<String>::new();
+        let mut soundscape_refs = BTreeSet::<String>::new();
+        for e in &self.scene.entities {
+            let class = e.property("classname").unwrap_or("");
+            if class.eq_ignore_ascii_case("logic_choreographed_scene")
+                && let Some(sf) = e
+                    .property("SceneFile")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                vcd_refs.push(sf.replace('\\', "/").to_ascii_lowercase());
+            } else if class.eq_ignore_ascii_case("ambient_generic")
+                && let Some(msg) = e
+                    .property("message")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                sound_refs.insert(msg.to_owned());
+            } else if (class.eq_ignore_ascii_case("env_soundscape")
+                || class.eq_ignore_ascii_case("env_soundscape_triggerable"))
+                && let Some(sc) = e
+                    .property("soundscape")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                soundscape_refs.insert(sc.to_owned());
+            }
+        }
+        for raw_path in vcd_refs {
+            let key = raw_path.trim_start_matches('/').to_owned();
+            if self.scene.vcd_scenes.contains_key(&key) {
+                continue;
+            }
+            if let Ok(bytes) = self.fs.read(&key) {
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                if let Ok(parsed) = crate::choreo::parse_vcd(&text) {
+                    for ev in &parsed.events {
+                        if ev.kind == crate::choreo::ChoreoEventKind::Speak
+                            && !ev.param.trim().is_empty()
+                        {
+                            sound_refs.insert(ev.param.trim().to_owned());
+                        }
+                    }
+                }
+                self.scene.vcd_scenes.insert(key, text);
+            }
+        }
+
+        // 2. Parse soundscripts if any sounds or soundscapes are referenced.
+        if !sound_refs.is_empty() || !soundscape_refs.is_empty() {
+            let script_paths: Vec<String> =
+                if let Ok(raw) = self.fs.read("scripts/game_sounds_manifest.txt") {
+                    crate::audio::parse_manifest_paths(&String::from_utf8_lossy(&raw))
+                } else {
+                    self.fs
+                        .keys()
+                        .filter(|k| k.starts_with("scripts/game_sounds") && k.ends_with(".txt"))
+                        .map(ToOwned::to_owned)
+                        .collect()
+                };
+            let mut all_scripts = std::collections::BTreeMap::new();
+            for sp in script_paths {
+                if let Ok(raw) = self.fs.read(&sp) {
+                    for (k, v) in
+                        crate::audio::parse_sound_scripts_text(&String::from_utf8_lossy(&raw))
+                    {
+                        all_scripts.entry(k).or_insert(v);
+                    }
+                }
+            }
+            let mut wave_keys = BTreeSet::<String>::new();
+            for sr in sound_refs.iter().chain(soundscape_refs.iter()) {
+                let lower = sr.to_ascii_lowercase();
+                if let Some(entry) = all_scripts.get(&lower) {
+                    for w in &entry.waves {
+                        wave_keys.insert(w.clone());
+                    }
+                    self.scene.sound_scripts.insert(lower, entry.clone());
+                } else if let Some(wp) = vformats::soundscript::sound_wave_archive_path(sr)
+                    && vformats::soundscript::is_raw_wave_reference(sr)
+                {
+                    wave_keys.insert(wp);
+                }
+            }
+
+            // 3. Decode and embed referenced audio clips (capped at 64 MiB PCM).
+            let mut total_bytes = 0usize;
+            for wk in wave_keys {
+                if self.scene.audio_clips.contains_key(&wk) || total_bytes >= MAX_TOTAL_AUDIO {
+                    continue;
+                }
+                if let Ok(raw) = self.fs.read(&wk)
+                    && let Ok(clip) = crate::audio::decode_audio(&wk, &raw)
+                {
+                    let mem = clip.samples.len() * size_of::<f32>();
+                    if total_bytes + mem <= MAX_TOTAL_AUDIO {
+                        total_bytes += mem;
+                        self.scene.audio_clips.insert(wk, Arc::new(clip));
+                    }
+                }
+            }
+        }
+
+        // 4. Load closecaptions (Russian preferred, English fallback) filtered to referenced keys.
+        if !sound_refs.is_empty() {
+            let cc_bytes = self
+                .fs
+                .read("resource/closecaption_russian.txt")
+                .or_else(|_| self.fs.read("resource/closecaption_english.txt"));
+            if let Ok(raw) = cc_bytes {
+                let all_cc = crate::audio::parse_closecaption(&raw);
+                for sr in &sound_refs {
+                    let key = sr.trim_start_matches('#').to_ascii_lowercase();
+                    if let Some(txt) = all_cc.get(&key) {
+                        self.scene.captions.insert(key, txt.clone());
+                    }
+                }
+            }
+        }
     }
     pub(super) fn phy_info(&mut self, key: &str) -> Option<(f32, Option<String>)> {
         let key = key.to_ascii_lowercase().replace('\\', "/");

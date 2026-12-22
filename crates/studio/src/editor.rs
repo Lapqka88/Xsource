@@ -89,6 +89,7 @@ pub struct StudioApp {
 
     pub playing: bool,
     pub sim: Option<Simulation>,
+    audio_out: Option<crate::audio_out::AudioOutput>,
     edit_backup: Option<(Scene, Option<usize>)>,
     play_level_changed: bool,
     cursor_locked: bool,
@@ -192,6 +193,7 @@ impl StudioApp {
             fly_speed: 420.0,
             playing: false,
             sim: None,
+            audio_out: None,
             edit_backup: None,
             play_level_changed: false,
             cursor_locked: false,
@@ -767,6 +769,7 @@ impl StudioApp {
         if self.playing {
             self.playing = false;
             self.sim = None;
+            self.audio_out = None;
             if let Some((backup, sel)) = self.edit_backup.take() {
                 self.scene = backup;
                 self.selected = sel;
@@ -791,6 +794,9 @@ impl StudioApp {
                 .map(|(p, _)| p.settings)
                 .unwrap_or_default();
             self.sim = Some(Simulation::start_with_settings(&self.scene, &settings));
+            if self.ui_capture.is_none() {
+                self.audio_out = Some(crate::audio_out::AudioOutput::new());
+            }
             self.playing = true;
             self.options.selected = None;
             self.options.grid = false;
@@ -838,6 +844,10 @@ impl StudioApp {
         input.yaw = yaw;
         input.pitch = pitch;
         sim.step(&mut self.scene, input, dt);
+        if let Some(out) = self.audio_out.as_mut() {
+            let cam = sim.camera(self.scene.camera.fov);
+            out.pump(sim, &self.scene, &cam);
+        }
         self.handle_play_changelevel();
         ctx.request_repaint();
     }

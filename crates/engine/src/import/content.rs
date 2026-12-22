@@ -65,8 +65,21 @@ fn accepted(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| {
         matches!(
             ext,
-            "vmt" | "vtf" | "mdl" | "vvd" | "vtx" | "phy" | "bsp" | "vmf" | "png" | "tga" | "jpg"
-        )
+            "vmt"
+                | "vtf"
+                | "mdl"
+                | "vvd"
+                | "vtx"
+                | "phy"
+                | "bsp"
+                | "vmf"
+                | "png"
+                | "tga"
+                | "jpg"
+                | "vcd"
+                | "wav"
+                | "mp3"
+        ) || (ext == "txt" && (path.starts_with("scripts/") || path.starts_with("resource/")))
     })
 }
 pub fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>> {
@@ -143,7 +156,15 @@ impl Content {
             return Ok(());
         }
         self.roots.push(root.clone());
-        for name in ["models", "materials", "maps"] {
+        for name in [
+            "models",
+            "materials",
+            "maps",
+            "scenes",
+            "scripts",
+            "sound",
+            "resource",
+        ] {
             let sub = root.join(name);
             if sub.is_dir() && !sub.is_symlink() {
                 self.index(&root, &sub, 0);
@@ -161,7 +182,7 @@ impl Content {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_lowercase();
-            if f.ends_with("_dir.vpk") && !f.contains("_sound") {
+            if f.ends_with("_dir.vpk") {
                 vpks.push(p);
             } else if f.ends_with(".gma") {
                 gmas.push(p);
@@ -217,7 +238,7 @@ impl Content {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_lowercase();
-                if name.ends_with("_dir.vpk") && !name.contains("_sound") {
+                if name.ends_with("_dir.vpk") {
                     if let Err(e) = self.vpk(&path) {
                         self.warnings.push(format!("{}: {e}", path.display()));
                     }
@@ -440,6 +461,9 @@ impl Content {
             .collect::<Vec<_>>();
         out.sort_unstable();
         out
+    }
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
     }
     pub fn exists(&self, key: &str) -> bool {
         clean(key).is_some_and(|k| {

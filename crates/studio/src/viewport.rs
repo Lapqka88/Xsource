@@ -764,6 +764,34 @@ fn draw_play_overlay(painter: &Painter, rect: Rect, sim: Option<&xsource::sim::S
             painter.galley(bg.min + egui::vec2(12.0, 7.0), galley, fg);
         }
 
+        if !sim.subtitles.is_empty() {
+            let mut y = rect.bottom() - if sim.prompt.is_some() { 94.0 } else { 62.0 };
+            for sub in sim.subtitles.iter().rev() {
+                let text = if let Some(sp) = &sub.speaker {
+                    format!("{sp}: {}", sub.text)
+                } else {
+                    sub.text.clone()
+                };
+                let galley = painter.layout(
+                    text,
+                    FontId::proportional(13.0),
+                    theme::TEXT_PRIMARY,
+                    (rect.width() * 0.72).max(240.0),
+                );
+                let size = galley.size() + egui::vec2(20.0, 10.0);
+                let bg = Rect::from_center_size(Pos2::new(c.x, y - size.y * 0.5), size);
+                painter.rect_filled(bg, 5.0, Color32::from_rgba_unmultiplied(12, 15, 20, 210));
+                painter.rect_stroke(
+                    bg,
+                    5.0,
+                    Stroke::new(1.0, theme::BORDER),
+                    egui::StrokeKind::Inside,
+                );
+                painter.galley(bg.min + egui::vec2(10.0, 5.0), galley, theme::TEXT_PRIMARY);
+                y -= size.y + 6.0;
+            }
+        }
+
         if let Some(prompt) = &sim.prompt
             && !in_cutscene
         {

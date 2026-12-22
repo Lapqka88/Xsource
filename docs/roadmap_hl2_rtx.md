@@ -5,17 +5,19 @@
 > [!IMPORTANT]
 > Совместимость оценивается отдельно для каждого формата и подсистемы. Для проверки HL2 используются только локальные файлы владельца; игровые ассеты в репозиторий не добавляются.
 
-## Текущий статус (Этапы 1–4 выполнены)
+## Текущий статус (Этапы 1–5 выполнены)
 
 | Подсистема | Статус | Детали |
 | --- | --- | --- |
 | Импорт карт BSP/VMF | Готово | VBSP 19–21, VMF, displacement-рельеф, HDR lightmaps, сохранение pivot для `func_door_rotating`/`func_tracktrain`/`func_rotating` |
-| Ресурсы Source 1 | Готово | `gameinfo.txt` (`SearchPaths`), `*_dir.vpk`, `.gma`, `custom/`, `addons/`, VMT/VTF, статические MDL/VVD/VTX, `.phy` (масса/материал поверхности) |
+| Ресурсы Source 1 | Готово | `gameinfo.txt` (`SearchPaths`), `*_dir.vpk` (включая `*_sound*`), `.gma`, `custom/`, `addons/`, VMT/VTF, MDL/VVD/VTX (статические и скелетные), `.phy`, `.vcd`, `soundscript`, `.wav`/`.mp3`, `closecaption_*.txt` |
+| Формат сцен | Готово | `XSC2` с обратной совместимостью чтения `XSC1` |
 | Проекты и перекомпиляция | Готово | `xproject.json` v1, конвертация модов в `.xscene`, экспорт автономного билда |
-| Рантайм и редактор | Готово | **Xsource Studio** (`eframe`/`egui`), Undo/Redo, 3D-гизмо, `xsource-player`, `trigger_changelevel` |
-| Рендер RTX + TAAU / DLSS | Готово | `wgpu 30` `EXPERIMENTAL_RAY_QUERY` (BLAS/TLAS, тени, отражения, RTGI, RTX Релайт), Motion Vectors + Halton Jitter + YCoCg TAAU/RCAS, честная детекция NVIDIA/Streamline |
+| Рантайм и редактор | Готово | **Xsource Studio** (`eframe`/`egui`), Undo/Redo, 3D-гизмо, `xsource-player`, `trigger_changelevel`, субтитры, `winmm`-аудио |
+| Рендер RTX + TAAU / DLSS | Готово | `wgpu 30` `EXPERIMENTAL_RAY_QUERY` (BLAS/TLAS с динамическим обновлением скелетных мешей, тени, отражения, RTGI, RTX Релайт), Motion Vectors + Halton Jitter + YCoCg TAAU/RCAS, честная детекция NVIDIA/Streamline |
 | Физика игрока и пропов | Базовая | AABB-vs-triangle (SAT), ходьба, бег, прыжок, присед, ступеньки, `noclip`, `prop_physics` (гравитация, отскок, подбор `E` и бросок `ЛКМ`) |
 | Entity I/O VM и динамика | Готово | Очередь событий (`\x1b`/`,`), `!player`/`!self`/`!activator`/wildcard `*`, `logic_*`, `math_counter`, `func_tracktrain`+`path_track`, `func_door_rotating`, `func_button`, `func_brush`, `func_breakable`, `point_viewcontrol`, `env_fade`, `env_shake`, `point_teleport`, `game_text`/`env_message`, триггеры |
+| Анимация, `.vcd` и аудио | Готово | Скелетный скиннинг MDL (`Bone`/`AnimationClip`/`SequenceInfo`, кросс-фейд, 1D pose parameters), `.vcd` + `logic_choreographed_scene` + `scripted_sequence`, WAV (PCM 8/16/24/32, float32, IMA ADPCM), MP3-заголовки (длительность), `soundscript`, `closecaption`, 3D-микшер |
 
 ## Этап 3 (выполнен): RTX Ray Tracing + TAAU / DLSS
 
@@ -48,20 +50,11 @@
 - **Камеры, экранные эффекты и телепортация**: `point_viewcontrol` (камеры катсцен), `env_fade`, `env_shake`, `point_teleport`, `game_text`, `env_message`.
 - **Физика пропов**: парсинг `.phy` (`vformats::phy`), динамические тела `prop_physics` (банки, ящики, чемоданы), подбор и бросок предметов (`E`).
 
-## Этап 5 (текущий): Скелетная анимация MDL, катсцены `.vcd` и звук
+## Этап 5 (выполнен): Скелетная анимация MDL, катсцены `.vcd` и звук
 
-Цель: полноценные персонажи, диалоги и скриптовые сцены.
+Реализовано в `crates/engine/src/{anim,choreo,audio}.rs`, `crates/engine/src/sim.rs`, `crates/renderer/src/geometry.rs` (динамический upload вершин + BLAS update) и `crates/studio/src/audio_out.rs` (`winmm` двойной буфер на Windows, no-op на других ОС). Формат сцен обновлён до `XSC2` с обратной совместимостью `XSC1`. Декодирование PCM для MP3 не включено (только метаданные длительности/частоты) во избежание сторонних зависимостей.
 
-- **Скелетная анимация MDL**:
-  - Расширение загрузчика для чтения костей (`MdlBone`), весов вершин из `.vvd`, описаний анимаций (`MdlAnimationDescription`) и последовательностей (`mstudioseqdesc_t`).
-  - GPU-скиннинг (или буфер матриц костей) с поддержкой `prop_dynamic` (`SetAnimation` / `DefaultAnim`), блендингом и `pose parameters`.
-  - Автоматическое обновление BLAS (или переключение в `PreferUpdate`) для анимированных персонажей под RTX.
-- **Катсцены и хореография**:
-  - Парсер и проигрыватель файлов `.vcd` для `logic_choreographed_scene` (таймлайн речи, жестов, взгляда, перемещения) и `scripted_sequence`.
-- **Аудио-подсистема**:
-  - Декодирование `.wav`/`.mp3`, парсер `soundscript` (`vformats::soundscript`), сущности `ambient_generic`, `env_soundscape`, 3D-позиционирование и вывод субтитров.
-
-## Этап 6: NPC, навигация и прохождение `d1_trainstation_01..06`
+## Этап 6 (текущий): NPC, навигация и прохождение `d1_trainstation_01..06`
 
 - **Базовый ИИ и маршруты**: граф навигации (`info_node`, `path_corner`), состояния `idle / walk_to / look_at / play_sequence / follow`, базовое поведение граждан, метрокопов, G-Man, Барни, Аликс и Кляйнера.
 - **Ключевые сцены Главы 1**:
