@@ -3,6 +3,7 @@ mod assets;
 mod bsp;
 mod compiled;
 mod content;
+mod sky;
 mod vmf;
 mod volumes;
 use crate::{Entity, Kind, Mesh, Scene, Vec3, rotation};

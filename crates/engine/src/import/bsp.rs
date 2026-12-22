@@ -152,7 +152,7 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
     }
     let mut objects = BTreeMap::new();
     let mut areaportal_window_targets = HashSet::<String>::new();
-    let mut sky_cameras = Vec::<Vec3>::new();
+    let mut sky_cameras = Vec::new();
     let mut play_anchors = Vec::<Vec3>::new();
     match map.entities(&l) {
         Ok(entities) => {
@@ -172,7 +172,15 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
                     areaportal_window_targets.insert(tgt.to_ascii_lowercase());
                 }
                 if cn == "sky_camera" {
-                    sky_cameras.push(e.pos);
+                    let scale = crate::io::prop_f32(&e, "scale", 16.);
+                    sky_cameras.push((
+                        e.pos,
+                        if scale.is_finite() && (1.0..=256.).contains(&scale) {
+                            scale
+                        } else {
+                            16.
+                        },
+                    ));
                 } else if matches!(
                     cn.as_str(),
                     "info_player_start" | "info_node" | "info_node_hint" | "info_landmark"
@@ -192,27 +200,23 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
         }
         Err(e) => b.scene.notes.push(format!("Entities: {e}")),
     }
-    let isolated_sky_cameras: Vec<Vec3> = sky_cameras
-        .into_iter()
-        .filter(|&sc| {
-            !play_anchors.is_empty()
-                && play_anchors
-                    .iter()
-                    .all(|&pa| pa.distance_squared(sc) > 2500.0 * 2500.0)
-        })
-        .collect();
-    let in_isolated_skybox = |pos: Vec3| -> bool {
-        isolated_sky_cameras.iter().any(|&sc| {
-            pos.distance_squared(sc) < 2200.0 * 2200.0
-                && play_anchors
-                    .iter()
-                    .all(|&pa| pa.distance_squared(pos) > 2500.0 * 2500.0)
-        })
-    };
+    ensure!(!models.is_empty(), "BSP без worldspawn");
+    let sky = super::sky::Sky::load(
+        &map,
+        models[0].head_node,
+        &planes,
+        &l,
+        faces.len(),
+        &sky_cameras,
+        &play_anchors,
+    )
+    .unwrap_or_else(|err| {
+        b.scene.notes.push(format!("3D-небо: {err}"));
+        Default::default()
+    });
     let mut count = 0;
     let mut terrain_count = 0;
-    let mut chunks = BTreeMap::<[i32; 3], Mesh>::new();
-    ensure!(!models.is_empty(), "BSP без worldspawn");
+    let mut chunks = BTreeMap::<(u16, [i32; 3]), Mesh>::new();
     match super::volumes::load(&map, models[0].head_node, &planes, &l, use_hdr) {
         Ok(space) => {
             let liquids = space
@@ -261,7 +265,7 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
         let Some(list) = faces.get(first..first + len) else {
             continue;
         };
-        for f in list {
+        for (face_index, f) in list.iter().enumerate() {
             let Some(info) = infos.get(f.texinfo as usize) else {
                 continue;
             };
@@ -310,7 +314,9 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
                 .collect::<Vec<_>>();
             let target = if i == 0 {
                 let key = (positions[0] / 1024.).floor().as_ivec3().to_array();
-                chunks.entry(key).or_default()
+                chunks
+                    .entry((sky.face(first + face_index), key))
+                    .or_default()
             } else {
                 &mut sub
             };
@@ -379,14 +385,14 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
             }
         }
     }
-    for ([x, y, z], chunk) in chunks {
-        let mut ent = Entity::new(format!("Сектор {x} {y} {z}"), Kind::World, Vec3::ZERO);
-        if !chunk.indices.is_empty() && in_isolated_skybox(chunk.bounds.center()) {
-            ent.hidden = true;
-            ent.solid = false;
-            ent.properties.push(("xsource_skybox".into(), "1".into()));
+    for ((layer, [x, y, z]), mut chunk) in chunks {
+        if chunk.indices.is_empty() {
+            continue;
         }
-        mesh_entity(b, chunk, ent);
+        let mut ent = Entity::new(format!("Сектор {x} {y} {z}"), Kind::World, chunk.recenter());
+        ent.mesh = Some(b.push_mesh(chunk));
+        sky.project(layer, &mut ent);
+        b.scene.entities.push(ent);
     }
     match map.static_props(&l) {
         Ok(Some(props)) => {
@@ -395,9 +401,11 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
                     continue;
                 };
                 let origin: Vec3 = p.origin.into();
-                if in_isolated_skybox(origin) {
-                    continue;
-                }
+                let first = usize::from(p.first_leaf);
+                let layer = props
+                    .leaves
+                    .get(first..first + usize::from(p.leaf_count))
+                    .map_or(0, |leaves| sky.prop(leaves));
                 let Ok(id) = b.model(path, p.skin.max(0) as usize, 0) else {
                     continue;
                 };
@@ -414,6 +422,7 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
                 e.scale = Vec3::splat(p.uniform_scale.unwrap_or(1.).clamp(0.001, 100.));
                 e.solid = p.solid != 0;
                 e.mesh = Some(id);
+                sky.project(layer, &mut e);
                 if let Some([r, g, bl, _]) = p.diffuse_modulation {
                     e.tint = Vec3::new(r as f32, g as f32, bl as f32) / 255.;
                 }
@@ -422,6 +431,17 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
         }
         Err(e) => b.scene.notes.push(format!("Static props: {e}")),
         Ok(None) => {}
+    }
+    let background = b
+        .scene
+        .entities
+        .iter()
+        .filter(|e| e.is_background())
+        .count();
+    if !sky_cameras.is_empty() {
+        b.scene
+            .notes
+            .push(format!("3D-небо: {background} объектов"));
     }
     b.scene.lightmap = atlas.finish();
     b.scene.notes.insert(

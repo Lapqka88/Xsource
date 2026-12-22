@@ -162,12 +162,25 @@ pub struct Stats {
     pub total: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Layer {
+    World,
+    Sky,
+    Shadow,
+}
+
+#[derive(Clone, Copy)]
+struct BatchItem {
+    data: Instance,
+    layer: Option<Layer>,
+    shadow: bool,
+}
+
 struct Span {
     first: i32,
     vertex_count: u32,
     indices: Range<u32>,
-    instances: Range<u32>,
-    shadow: Range<u32>,
+    ranges: [Range<u32>; 3],
     version: u64,
     dynamic: bool,
     has_blend: bool,
@@ -190,11 +203,12 @@ pub struct Geometry {
     pub indices: Buffer,
     instances: Buffer,
     spans: Vec<Span>,
-    batches: Vec<Vec<(Instance, bool, bool)>>,
+    batches: Vec<Vec<BatchItem>>,
     upload: Vec<Instance>,
     prev_models: HashMap<usize, Mat4>,
     light_grid: crate::probes::Grid,
-    transparent: Vec<(f32, usize, u32)>,
+    transparent: [Vec<(f32, usize, u32)>; 2],
+    pub has_sky: bool,
     pub rt: Option<RtResources>,
 }
 
@@ -233,8 +247,7 @@ impl Geometry {
                 first,
                 vertex_count: m.vertices.len() as u32,
                 indices: start..idx.len() as u32,
-                instances: 0..0,
-                shadow: 0..0,
+                ranges: Default::default(),
                 version: m.version,
                 dynamic: m.skeleton.is_some(),
                 has_blend: m
@@ -381,7 +394,8 @@ impl Geometry {
             instances,
             spans,
             batches,
-            transparent: Vec::new(),
+            transparent: Default::default(),
+            has_sky: false,
             upload: vec![],
             prev_models: HashMap::new(),
             light_grid: crate::probes::Grid::new(s),
@@ -471,7 +485,7 @@ impl Geometry {
         let mut count = 0usize;
         for (id, e) in s.entities.iter().enumerate() {
             let Some(i) = e.mesh else { continue };
-            if e.hidden || e.kind == Kind::Trigger {
+            if e.hidden || e.kind == Kind::Trigger || e.is_background() {
                 continue;
             }
             if self.spans.get(i).and_then(|sp| sp.blas.as_ref()).is_none()
@@ -521,7 +535,7 @@ impl Geometry {
                 break;
             }
             let Some(i) = e.mesh else { continue };
-            if e.hidden || e.kind == Kind::Trigger {
+            if e.hidden || e.kind == Kind::Trigger || e.is_background() {
                 continue;
             }
             let Some(span) = self.spans.get(i) else {
@@ -591,7 +605,8 @@ impl Geometry {
             let c = b.center();
             let half = b.size() * 0.5;
             let in_view = visible(&view, c, half);
-            let in_sun = o.shadows && visible(&shadow, c, half);
+            let is_sky = e.is_background();
+            let in_sun = !is_sky && o.shadows && visible(&shadow, c, half);
             if !in_view && !in_sun {
                 continue;
             }
@@ -603,45 +618,68 @@ impl Geometry {
                     .extend(if Some(id) == o.selected { 1. } else { 0. })
                     .to_array(),
                 meta: [e.material.unwrap_or(u32::MAX), i as u32],
-                probe: if matches!(e.kind, Kind::Prop | Kind::Door) {
+                probe: if !is_sky && matches!(e.kind, Kind::Prop | Kind::Door) {
                     self.light_grid.nearest(s, id, c)
                 } else {
                     [0; 4]
                 },
             };
-            self.batches[i].push((instance, in_view, in_sun));
+            self.batches[i].push(BatchItem {
+                data: instance,
+                layer: in_view.then_some(if is_sky { Layer::Sky } else { Layer::World }),
+                shadow: in_sun,
+            });
         }
         self.upload.clear();
-        self.transparent.clear();
+        self.has_sky = false;
+        for list in &mut self.transparent {
+            list.clear();
+        }
         for (i, (span, batch)) in self.spans.iter_mut().zip(&self.batches).enumerate() {
-            let start = self.upload.len() as u32;
-            self.upload
-                .extend(batch.iter().filter(|b| b.1).map(|b| b.0));
-            let end = self.upload.len() as u32;
-            span.instances = start..end;
-            for instance_id in start..end {
-                let inst = &self.upload[instance_id as usize];
-                if s.materials
-                    .get(inst.meta[0] as usize)
-                    .map_or(span.has_blend, |m| m.detail.translucent)
-                {
-                    let world = Mat4::from_cols_array_2d(&inst.model);
-                    let center = world.transform_point3(s.meshes[i].bounds.center());
-                    self.transparent
-                        .push(((camera * center.extend(1.)).w, i, instance_id));
+            for layer in [Layer::World, Layer::Sky, Layer::Shadow] {
+                let idx = layer as usize;
+                let start = self.upload.len() as u32;
+                self.upload.extend(
+                    batch
+                        .iter()
+                        .filter(|b| {
+                            if layer == Layer::Shadow {
+                                b.shadow
+                            } else {
+                                b.layer == Some(layer)
+                            }
+                        })
+                        .map(|b| b.data),
+                );
+                let end = self.upload.len() as u32;
+                span.ranges[idx] = start..end;
+                if start == end || layer == Layer::Shadow {
+                    continue;
+                }
+                self.has_sky |= layer == Layer::Sky;
+                stats.draws += 1;
+                stats.visible += span.ranges[idx].len();
+                stats.triangles += span.indices.len() / 3 * span.ranges[idx].len();
+                for instance_id in start..end {
+                    let inst = &self.upload[instance_id as usize];
+                    if s.materials
+                        .get(inst.meta[0] as usize)
+                        .map_or(span.has_blend, |m| m.detail.translucent)
+                    {
+                        let world = Mat4::from_cols_array_2d(&inst.model);
+                        let center = world.transform_point3(s.meshes[i].bounds.center());
+                        self.transparent[idx].push((
+                            (camera * center.extend(1.)).w,
+                            i,
+                            instance_id,
+                        ));
+                    }
                 }
             }
-            if end != start {
-                stats.draws += 1;
-                stats.visible += span.instances.len();
-                stats.triangles += span.indices.len() / 3 * span.instances.len();
-            }
-            self.upload
-                .extend(batch.iter().filter(|b| b.2).map(|b| b.0));
-            span.shadow = end..self.upload.len() as u32;
         }
-        self.transparent
-            .sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        for list in &mut self.transparent {
+            list.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        }
         let data = bytemuck::cast_slice(&self.upload);
         if data.len() as u64 > self.instances.size() {
             self.instances = instance_buffer(d, s.entities.len());
@@ -652,23 +690,22 @@ impl Geometry {
         stats
     }
 
-    pub fn draw_transparent(&self, pass: &mut RenderPass<'_>) {
-        for &(_, mesh, instance) in &self.transparent {
+    pub fn draw_transparent(&self, pass: &mut RenderPass<'_>, layer: Layer) {
+        let Some(list) = self.transparent.get(layer as usize) else {
+            return;
+        };
+        for &(_, mesh, instance) in list {
             let span = &self.spans[mesh];
             pass.draw_indexed(span.indices.clone(), span.first, instance..instance + 1);
         }
     }
 
-    pub fn draw(&self, pass: &mut RenderPass<'_>, shadow: bool) {
+    pub fn draw(&self, pass: &mut RenderPass<'_>, layer: Layer) {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_vertex_buffer(1, self.instances.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         for span in &self.spans {
-            let r = if shadow {
-                &span.shadow
-            } else {
-                &span.instances
-            };
+            let r = &span.ranges[layer as usize];
             if !r.is_empty() {
                 pass.draw_indexed(span.indices.clone(), span.first, r.clone());
             }

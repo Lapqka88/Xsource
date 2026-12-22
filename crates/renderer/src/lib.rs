@@ -766,33 +766,53 @@ impl Renderer {
             });
             p.set_pipeline(&self.shadow);
             p.set_bind_group(0, &world.shadow_group, &[]);
-            world.geometry.draw(&mut p, true);
+            world.geometry.draw(&mut p, geometry::Layer::Shadow);
         }
-        {
+        // Draw the scaled 3D sky before the world. Preserve color and motion
+        // while clearing depth, so even overlapping mountains stay behind
+        // doors and windows. Sky geometry does not cast shadows into the map.
+        for layer in [geometry::Layer::Sky, geometry::Layer::World] {
+            let sky = layer == geometry::Layer::Sky;
+            if sky && !world.geometry.has_sky {
+                continue;
+            }
+            let attachment = |v| {
+                color_clear(v).map(|mut a| {
+                    if !sky && world.geometry.has_sky {
+                        a.ops.load = wgpu::LoadOp::Load;
+                    }
+                    a
+                })
+            };
             let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(if use_rt {
+                label: Some(if sky {
+                    "3D sky"
+                } else if use_rt {
                     "Forward HDR RT"
                 } else {
                     "Forward HDR"
                 }),
                 color_attachments: &[
-                    color_clear(&self.targets.hdr),
-                    color_clear(&self.targets.motion),
+                    attachment(&self.targets.hdr),
+                    attachment(&self.targets.motion),
                 ],
                 depth_stencil_attachment: depth(&self.targets.depth),
                 ..Default::default()
             });
-            if use_rt && let (Some(rt_pipe), Some(rt_group)) = (&self.world_rt, &world.rt_group) {
+            if !sky
+                && use_rt
+                && let (Some(rt_pipe), Some(rt_group)) = (&self.world_rt, &world.rt_group)
+            {
                 p.set_pipeline(rt_pipe);
                 p.set_bind_group(0, rt_group, &[]);
             } else {
                 p.set_pipeline(&self.world);
                 p.set_bind_group(0, &world.group, &[]);
             }
-            world.geometry.draw(&mut p, false);
+            world.geometry.draw(&mut p, layer);
             p.set_pipeline(&self.blend);
             p.set_bind_group(0, &world.blend_group, &[]);
-            world.geometry.draw_transparent(&mut p);
+            world.geometry.draw_transparent(&mut p, layer);
         }
         if use_temporal {
             let idx = self.targets.history_idx;

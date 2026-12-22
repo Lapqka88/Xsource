@@ -336,6 +336,10 @@ impl Entity {
     pub fn transform(&self) -> Mat4 {
         Mat4::from_scale_rotation_translation(self.scale, rotation(self.angles), self.pos)
     }
+    /// Scaled decorations belong to a separate, non-interactive depth layer.
+    pub fn is_background(&self) -> bool {
+        !self.solid && self.property("xsource_skybox") == Some("1")
+    }
     pub fn property(&self, key: &str) -> Option<&str> {
         self.properties
             .iter()
@@ -513,7 +517,7 @@ impl Scene {
         let mut best = max_distance;
         let mut hit = None;
         for (id, e) in self.entities.iter().enumerate() {
-            if !include(id, e) {
+            if e.is_background() || !include(id, e) {
                 continue;
             }
             let Some(t) = self.bounds(e).ray(origin, dir) else {
