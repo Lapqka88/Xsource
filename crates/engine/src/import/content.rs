@@ -1,7 +1,7 @@
 //! Read-only search paths. Asset names from maps never become absolute files.
 use anyhow::{Context, Result, anyhow, ensure};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::{Cursor, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -40,6 +40,7 @@ pub struct Content {
     entries: HashMap<String, Entry>,
     roots: Vec<PathBuf>,
     archives: usize,
+    mounted_packs: HashSet<PathBuf>,
     game_title: Option<String>,
     pub warnings: Vec<String>,
 }
@@ -309,12 +310,23 @@ impl Content {
             if rel.contains(':') || rel.starts_with('/') || rel.split('/').any(|p| p == "..") {
                 continue;
             }
-            let target = if rel.is_empty() || rel == "." {
+            let mut target = if rel.is_empty() || rel == "." {
                 base_dir
             } else {
                 base_dir.join(rel)
             };
+            if !target.exists()
+                && target
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("vpk"))
+                && let Some(stem) = target.file_stem().and_then(|s| s.to_str())
+            {
+                target = target.with_file_name(format!("{stem}_dir.vpk"));
+            }
             if !target.exists() {
+                if wildcard {
+                    continue;
+                }
                 self.warnings.push(format!("SearchPath отсутствует: {val}"));
                 continue;
             }
@@ -349,12 +361,16 @@ impl Content {
             } else if ty.is_file()
                 && let Some(key) = clean(&path.strip_prefix(base).unwrap().to_string_lossy())
                 && accepted(&key)
+                && (!key.ends_with(".bsp") || entry.metadata().is_ok_and(|m| m.len() > 0))
             {
                 self.entries.entry(key).or_insert(Entry::File(path));
             }
         }
     }
     fn vpk(&mut self, path: &Path) -> Result<()> {
+        if self.mounted_packs.contains(path) {
+            return Ok(());
+        }
         let limits = Limits::default();
         let bytes = read_limited(path, limits.max_input_bytes)?;
         let pack = vpk::parse(&bytes, &limits)?;
@@ -384,6 +400,7 @@ impl Content {
                 prefix: e.preload.to_vec(),
             });
         }
+        self.mounted_packs.insert(path.to_owned());
         self.archives += 1;
         Ok(())
     }

@@ -271,6 +271,32 @@ enum InteractTarget {
     Actor(usize),
 }
 
+/// Runtime state that can be transferred between independent Source maps.
+/// Entity and asset indices are local to a map and never travel with it.
+#[derive(Clone, Debug)]
+pub struct Transition {
+    pub destination: String,
+    pub landmark: Option<(String, Vec3)>,
+    health: f32,
+    yaw: f32,
+    pitch: f32,
+    velocity: Vec3,
+    crouching: bool,
+    volume: f32,
+}
+
+fn landmark(scene: &Scene, name: &str) -> Option<Vec3> {
+    scene
+        .entities
+        .iter()
+        .find(|e| {
+            e.property("classname")
+                .is_some_and(|c| c.eq_ignore_ascii_case("info_landmark"))
+                && entity_targetname(e).eq_ignore_ascii_case(name)
+        })
+        .map(|e| e.pos)
+}
+
 #[derive(Clone, Debug)]
 pub struct Simulation {
     pub player_pos: Vec3,
@@ -286,6 +312,8 @@ pub struct Simulation {
     pub active_triggers: Vec<usize>,
     pub prompt: Option<String>,
     pub next_level: Option<String>,
+    change_landmark: Option<String>,
+    arrival: bool,
     pub npcs: NpcWorld,
     pub active_goal: Option<String>,
     pub allow_cameras: bool,
@@ -598,6 +626,8 @@ impl Simulation {
             active_triggers: Vec::new(),
             prompt: None,
             next_level: None,
+            change_landmark: None,
+            arrival: false,
             npcs: NpcWorld::from_scene(scene),
             active_goal: None,
             allow_cameras: !scene.has_staged_intro(),
@@ -640,6 +670,71 @@ impl Simulation {
 
     pub fn in_cutscene_camera(&self) -> bool {
         self.active_camera.is_some()
+    }
+
+    pub fn take_transition(&mut self, scene: &Scene) -> Option<Transition> {
+        let destination = self.next_level.take()?;
+        let landmark = self
+            .change_landmark
+            .take()
+            .and_then(|name| Some((name.clone(), self.player_pos - landmark(scene, &name)?)));
+        Some(Transition {
+            destination,
+            landmark,
+            health: self.health,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            velocity: self.player_vel,
+            crouching: self.crouching,
+            volume: self.audio.master_volume,
+        })
+    }
+
+    /// Apply only to a freshly created simulation. A broken landmark pair
+    /// falls back to the new spawn. Don't bounce off a reverse transition
+    /// until the player has exited its volume.
+    pub fn arrive(&mut self, scene: &Scene, transfer: &Transition) -> bool {
+        self.arrival = true;
+        self.health = transfer.health;
+        self.audio.master_volume = transfer.volume;
+        let mut placed = false;
+        if let Some((name, offset)) = &transfer.landmark
+            && let Some(anchor) = landmark(scene, name)
+        {
+            let height = if transfer.crouching {
+                CROUCH_HEIGHT
+            } else {
+                STAND_HEIGHT
+            };
+            for lift in [0., 0.25, 2., STEP_HEIGHT] {
+                let pos = anchor + *offset + Vec3::Z * lift;
+                if pos.is_finite()
+                    && !collides_excluding(scene, player_bounds(pos, height), None, None)
+                {
+                    self.player_pos = pos;
+                    self.player_vel = transfer.velocity;
+                    self.crouching = transfer.crouching;
+                    self.eye_height = if transfer.crouching {
+                        CROUCH_EYE
+                    } else {
+                        STAND_EYE
+                    };
+                    self.yaw = transfer.yaw;
+                    self.pitch = transfer.pitch;
+                    placed = true;
+                    break;
+                }
+            }
+        }
+        let bounds = player_bounds(self.player_pos, self.height());
+        for t in &mut self.triggers {
+            if t.class == "trigger_changelevel"
+                && aabb_intersects(bounds, scene.bounds(&scene.entities[t.entity]))
+            {
+                t.player_inside = true;
+            }
+        }
+        placed
     }
 
     pub fn release_camera(&mut self) {
@@ -911,8 +1006,21 @@ impl Simulation {
             if self.killed.contains(&entity_idx) {
                 continue;
             }
-            if matches!(state, LogicEntity::Auto { .. }) {
-                state.tick(entity_idx, 0.0, &mut self.io);
+            if let LogicEntity::Auto { ref mut fired } = state {
+                *fired = true;
+                self.io
+                    .fire_output(entity_idx, "OnMapSpawn", None, 0., None);
+                self.io.fire_output(
+                    entity_idx,
+                    if self.arrival {
+                        "OnMapTransition"
+                    } else {
+                        "OnNewGame"
+                    },
+                    None,
+                    0.,
+                    None,
+                );
                 self.logic[i].1 = state;
             }
         }
@@ -1777,10 +1885,13 @@ impl Simulation {
                 "trigger_changelevel" => {
                     if inside
                         && !trig.player_inside
+                        && prop_flags(e) & 2 == 0
+                        && self.next_level.is_none()
                         && let Some(map) =
                             e.property("map").map(str::trim).filter(|s| !s.is_empty())
                     {
                         self.next_level = Some(map.to_owned());
+                        self.change_landmark = clean_opt(e.property("landmark"));
                         events.push((trig.entity, "OnChangeLevel", None));
                         events.push((trig.entity, "OnStartTouch", None));
                     }
@@ -2294,6 +2405,14 @@ impl Simulation {
         // Triggers.
         if let Some(tr) = self.triggers.iter_mut().find(|t| t.entity == id) {
             match cmd.as_str() {
+                "changelevel" if tr.class == "trigger_changelevel" && !tr.disabled => {
+                    if let Some(map) = clean_opt(e.property("map")) {
+                        self.next_level = Some(map);
+                        self.change_landmark = clean_opt(e.property("landmark"));
+                        self.io
+                            .fire_output(id, "OnChangeLevel", activator, self.time, None);
+                    }
+                }
                 "enable" => tr.disabled = false,
                 "disable" => tr.disabled = true,
                 "toggle" => tr.disabled = !tr.disabled,

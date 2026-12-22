@@ -378,6 +378,21 @@ pub fn root_for(file: &Path) -> PathBuf {
     }
     file.parent().unwrap_or_else(|| Path::new(".")).to_owned()
 }
+
+/// A map opened directly should also see its sibling maps, even without
+/// an explicit --mount. Avoid implicitly scanning arbitrary parent folders.
+pub fn map_root(path: &Path) -> Option<PathBuf> {
+    let path = path.canonicalize().ok()?;
+    if !path.is_file()
+        || !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("bsp") || ext.eq_ignore_ascii_case("vmf"))
+    {
+        return None;
+    }
+    let root = root_for(&path);
+    (root.join("maps").is_dir() || root.join("gameinfo.txt").is_file()).then_some(root)
+}
 pub fn load(file: &Path, mounts: &[PathBuf]) -> Result<Scene> {
     if file
         .extension()

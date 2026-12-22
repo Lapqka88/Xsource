@@ -649,11 +649,14 @@ impl StudioApp {
     }
 
     fn handle_play_changelevel(&mut self) {
-        let Some(next_name) = self.sim.as_mut().and_then(|s| s.next_level.take()) else {
+        let Some(transfer) = self
+            .sim
+            .as_mut()
+            .and_then(|s| s.take_transition(&self.scene))
+        else {
             return;
         };
-        // Integration hook: once hl2-gameplay merges, capture `changelevel_landmark` & call
-        // `carry_player_state_from` + `apply_landmark_transition` on the new Simulation.
+        let next_name = transfer.destination.clone();
         if let Some((project, dir)) = self.project.as_ref() {
             let Some(idx) = project.levels.iter().position(|l| {
                 l.id.eq_ignore_ascii_case(&next_name)
@@ -678,7 +681,9 @@ impl StudioApp {
             match Scene::load(&path) {
                 Ok(scene) => {
                     self.scene = scene;
-                    self.sim = Some(Simulation::start_with_settings(&self.scene, &settings));
+                    let mut sim = Simulation::start_with_settings(&self.scene, &settings);
+                    sim.arrive(&self.scene, &transfer);
+                    self.sim = Some(sim);
                     self.needs_upload = true;
                     self.play_level_changed = true;
                     self.log(format!("Переход в игре на уровень «{}»", self.scene.name));
@@ -703,7 +708,9 @@ impl StudioApp {
                 && let Ok(scene) = import::open(fs, &asset)
             {
                 self.scene = scene;
-                self.sim = Some(Simulation::start(&self.scene));
+                let mut sim = Simulation::start(&self.scene);
+                sim.arrive(&self.scene, &transfer);
+                self.sim = Some(sim);
                 self.needs_upload = true;
                 self.play_level_changed = true;
                 self.log(format!("Переход в игре на карту «{asset}»"));
@@ -784,6 +791,11 @@ impl StudioApp {
     pub fn open_path(&mut self, path: &Path) {
         match import::load(path, &self.mounts) {
             Ok(scene) => {
+                if let Some(root) = import::map_root(path)
+                    && !self.mounts.contains(&root)
+                {
+                    self.mount_path(&root);
+                }
                 let is_xscene = path
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("xscene"));

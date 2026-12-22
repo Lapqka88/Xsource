@@ -32,6 +32,8 @@ struct Args {
     level: Option<String>,
     size: [u32; 2],
     rtx: bool,
+    start_paused: bool,
+    telemetry: bool,
     rtx_relight: bool,
     upscale: Option<UpscaleMode>,
     ui_capture: Option<PathBuf>,
@@ -45,6 +47,8 @@ impl Default for Args {
             level: None,
             size: [1440, 900],
             rtx: false,
+            start_paused: false,
+            telemetry: false,
             rtx_relight: false,
             upscale: None,
             ui_capture: None,
@@ -63,6 +67,8 @@ fn parse_args() -> Result<Args> {
         match arg.as_str() {
             "--mount" => a.mounts.push(value()?.into()),
             "--level" => a.level = Some(value()?),
+            "--paused" => a.start_paused = true,
+            "--stats" => a.telemetry = true,
             "--rtx" => a.rtx = true,
             "--rtx-relight" => {
                 a.rtx = true;
@@ -88,7 +94,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [PROJECT_OR_SCENE] [--mount GAME_DIR] [--level ID] [--rtx] [--rtx-relight] [--upscale MODE] [--size WxH] [--ui-capture FILE.png]",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [PROJECT_OR_SCENE_OR_GAME_DIR] [--paused] [--stats] [--mount GAME_DIR] [--level ID] [--rtx] [--rtx-relight] [--upscale MODE] [--size WxH] [--ui-capture FILE.png]",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -97,7 +103,49 @@ fn parse_args() -> Result<Args> {
             _ => bail!("Неизвестный аргумент: {arg}"),
         }
     }
+    if let Some(target) = a.target.clone() {
+        if let Some(root) = import::map_root(&target) {
+            if !a.mounts.contains(&root) {
+                a.mounts.insert(0, root);
+            }
+        } else if target.is_dir()
+            && !target.join(PROJECT_FILE).exists()
+            && target.join("maps").is_dir()
+            || target.is_file()
+                && target
+                    .file_name()
+                    .is_some_and(|f| f.eq_ignore_ascii_case("gameinfo.txt"))
+        {
+            let root = if target.is_dir() {
+                target
+            } else {
+                target.parent().context("Укажите папку игры")?.to_owned()
+            };
+            a.mounts.insert(0, root);
+            a.target = None;
+            if a.level.is_none() {
+                a.level = Some(String::new());
+            }
+        }
+    }
     Ok(a)
+}
+
+fn named_map<'a>(maps: &'a [String], name: &str) -> Option<&'a String> {
+    let key = name.trim().replace('\\', "/");
+    maps.iter()
+        .find(|m| m.eq_ignore_ascii_case(&key))
+        .or_else(|| {
+            maps.iter()
+                .find(|m| m.eq_ignore_ascii_case(&format!("maps/{key}.bsp")))
+        })
+        .or_else(|| {
+            maps.iter().find(|m| {
+                Path::new(m)
+                    .file_stem()
+                    .is_some_and(|stem| stem.eq_ignore_ascii_case(&key))
+            })
+        })
 }
 
 type LoadedProject = (Project, PathBuf);
@@ -107,13 +155,28 @@ fn discover_initial(args: &Args) -> Result<(Option<LoadedProject>, Scene, usize,
     if !args.mounts.is_empty() {
         let mut fs = import::Content::default();
         for m in &args.mounts {
-            let _ = fs.mount(m);
+            fs.mount(m)?;
         }
         mounted_maps = fs
             .list()
             .into_iter()
             .filter(|s| s.ends_with(".bsp") || s.ends_with(".vmf"))
             .collect();
+        if args.target.is_none()
+            && let Some(wanted) = &args.level
+        {
+            let selected = if wanted.is_empty() {
+                mounted_maps
+                    .iter()
+                    .find(|m| !m.starts_with("maps/background") && !m.starts_with("maps/credits"))
+                    .or(mounted_maps.first())
+            } else {
+                named_map(&mounted_maps, wanted)
+            }
+            .context("Карта не найдена в подключённых каталогах")?;
+            let scene = import::open(fs, selected)?;
+            return Ok((None, scene, 0, mounted_maps));
+        }
     }
 
     let target = args.target.clone().or_else(|| {
@@ -178,6 +241,10 @@ struct PlayerApp {
     level_idx: usize,
     settings: GameSettings,
     scene: Scene,
+    original: Scene,
+    checkpoint: Option<(Scene, Simulation)>,
+    entry: Option<xsource::sim::Transition>,
+    telemetry: bool,
     sim: Simulation,
     audio_out: Option<audio_out::AudioOutput>,
     options: Options,
@@ -260,7 +327,7 @@ impl PlayerApp {
         let audio_out = args.ui_capture.is_none().then(audio_out::AudioOutput::new);
 
         let mut cursor_locked = false;
-        if args.ui_capture.is_none() {
+        if args.ui_capture.is_none() && !args.start_paused {
             cc.egui_ctx
                 .send_viewport_cmd(ViewportCommand::CursorGrab(egui::CursorGrab::Locked));
             cc.egui_ctx
@@ -285,12 +352,16 @@ impl PlayerApp {
             map_search: String::new(),
             level_idx,
             settings,
+            original: scene.clone(),
+            checkpoint: None,
+            entry: None,
+            telemetry: args.telemetry,
             scene,
             sim,
             audio_out,
             options,
             stats: Stats::default(),
-            paused: false,
+            paused: args.start_paused,
             cursor_locked,
             notice: None,
             frame_ms: 0.0,
@@ -321,128 +392,149 @@ impl PlayerApp {
         }
     }
 
-    fn load_level_index(&mut self, ctx: &egui::Context, idx: usize) {
+    fn replace_level(
+        &mut self,
+        ctx: &egui::Context,
+        result: Result<Scene>,
+        idx: Option<usize>,
+        transfer: Option<xsource::sim::Transition>,
+    ) {
+        let result = result.and_then(|mut scene| {
+            scene.camera.fov = self.settings.fov;
+            self.renderer.upload(&scene)?;
+            Ok(scene)
+        });
+        let mut scene = match result {
+            Ok(s) => s,
+            Err(e) => {
+                self.notice = Some((format!("Ошибка загрузки карты — {e:#}"), Instant::now()));
+                return;
+            }
+        };
+        let mut sim = Simulation::start_with_settings(&scene, &self.settings);
+        sim.audio.master_volume = self.sim.audio.master_volume;
+        if let Some(t) = &transfer {
+            sim.arrive(&scene, t);
+        }
+        if let Some(i) = idx {
+            self.level_idx = i;
+        }
+        let title = if idx.is_some() {
+            self.project
+                .as_ref()
+                .map(|(p, _)| p.name.as_str())
+                .unwrap_or("Xsource Player")
+        } else {
+            "Xsource Player"
+        };
+        self.original = scene.clone();
+        self.checkpoint = None;
+        self.entry = transfer;
+        // Allocate per-entity animated mesh slots before the first viewport frame.
+        sim.step(
+            &mut scene,
+            PlayerInput {
+                yaw: sim.yaw,
+                pitch: sim.pitch,
+                ..Default::default()
+            },
+            0.,
+        );
+        self.scene = scene;
+        self.sim = sim;
+        self.notice = Some((format!("Загружено — {}", self.scene.name), Instant::now()));
+        ctx.send_viewport_cmd(ViewportCommand::Title(format!(
+            "{title} — {}",
+            self.scene.name
+        )));
+        self.last_frame = Instant::now();
+    }
+
+    fn load_level_index(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        transfer: Option<xsource::sim::Transition>,
+    ) {
         let Some((project, dir)) = self.project.as_ref() else {
             return;
         };
         let Some(entry) = project.levels.get(idx) else {
             return;
         };
-        let path: PathBuf = match project.level_path(dir, &entry.scene_file) {
-            Ok(p) => p,
-            Err(e) => {
-                self.notice = Some((format!("Ошибка пути: {e}"), Instant::now()));
-                return;
-            }
-        };
-        match Scene::load(&path) {
-            Ok(mut scene) => {
-                scene.camera.fov = self.settings.fov;
-                if let Err(e) = self.renderer.upload(&scene) {
-                    self.notice = Some((format!("Ошибка GPU: {e}"), Instant::now()));
-                    return;
-                }
-                let prev_vol = self.sim.audio.master_volume;
-                self.scene = scene;
-                self.level_idx = idx;
-                self.sim = Simulation::start_with_settings(&self.scene, &self.settings);
-                self.sim.audio.master_volume = prev_vol;
-                self.notice = Some((format!("Уровень: «{}»", entry.title), Instant::now()));
-                ctx.send_viewport_cmd(ViewportCommand::Title(format!(
-                    "{} — {}",
-                    project.name, entry.title
-                )));
-            }
-            Err(e) => {
-                self.notice = Some((format!("Не удалось загрузить уровень: {e}"), Instant::now()));
-            }
-        }
+        let result = project
+            .level_path(dir, &entry.scene_file)
+            .and_then(|p| Scene::load(&p));
+        self.replace_level(ctx, result, Some(idx), transfer);
     }
-
-    fn load_mounted_map(&mut self, ctx: &egui::Context, asset: &str) {
-        let mut fs = import::Content::default();
-        for m in &self.mounts {
-            if let Err(e) = fs.mount(m) {
-                self.notice = Some((format!("Ошибка контента: {e}"), Instant::now()));
-                return;
+    fn load_mounted_map(
+        &mut self,
+        ctx: &egui::Context,
+        asset: &str,
+        transfer: Option<xsource::sim::Transition>,
+    ) {
+        let result = (|| {
+            let mut fs = import::Content::default();
+            for m in &self.mounts {
+                fs.mount(m)?;
             }
-        }
-        match import::open(fs, asset) {
-            Ok(mut scene) => {
-                scene.camera.fov = self.settings.fov;
-                if let Err(e) = self.renderer.upload(&scene) {
-                    self.notice = Some((format!("Ошибка GPU: {e}"), Instant::now()));
-                    return;
-                }
-                let prev_vol = self.sim.audio.master_volume;
-                self.scene = scene;
-                self.sim = Simulation::start_with_settings(&self.scene, &self.settings);
-                self.sim.audio.master_volume = prev_vol;
-                self.notice = Some((format!("Карта: «{}»", self.scene.name), Instant::now()));
-                ctx.send_viewport_cmd(ViewportCommand::Title(format!(
-                    "Xsource Player — {}",
-                    self.scene.name
-                )));
-            }
-            Err(e) => {
-                self.notice = Some((format!("Не удалось загрузить {asset}: {e}"), Instant::now()));
-            }
-        }
+            import::open(fs, asset)
+        })();
+        self.replace_level(ctx, result, None, transfer);
     }
-
     fn restart_level(&mut self, ctx: &egui::Context) {
-        if self.project.is_some() {
-            self.load_level_index(ctx, self.level_idx);
-        } else {
-            let prev_vol = self.sim.audio.master_volume;
-            self.sim = Simulation::start_with_settings(&self.scene, &self.settings);
-            self.sim.audio.master_volume = prev_vol;
-            self.notice = Some(("Уровень перезапущен".into(), Instant::now()));
+        self.replace_level(ctx, Ok(self.original.clone()), None, self.entry.clone());
+    }
+    fn quick_save(&mut self) {
+        self.checkpoint = Some((self.scene.clone(), self.sim.clone()));
+        self.notice = Some((
+            "Точка возврата создана до выхода с карты".into(),
+            Instant::now(),
+        ));
+    }
+    fn quick_load(&mut self) {
+        let Some((s, sim)) = self.checkpoint.as_ref() else {
+            self.notice = Some((
+                "Сначала создайте точку возврата клавишей F5".into(),
+                Instant::now(),
+            ));
+            return;
+        };
+        if let Err(e) = self.renderer.upload(s) {
+            self.notice = Some((format!("Ошибка восстановления — {e}"), Instant::now()));
+            return;
         }
+        let volume = self.sim.audio.master_volume;
+        self.scene = s.clone();
+        self.sim = sim.clone();
+        self.sim.audio.master_volume = volume;
+        self.notice = Some(("Состояние восстановлено".into(), Instant::now()));
+        self.last_frame = Instant::now();
     }
 
     fn handle_changelevel(&mut self, ctx: &egui::Context) {
-        let Some(next_name) = self.sim.next_level.take() else {
+        let Some(transfer) = self.sim.take_transition(&self.scene) else {
             return;
         };
-        // Integration hook: once hl2-gameplay merges, capture `changelevel_landmark` & call
-        // `carry_player_state_from` + `apply_landmark_transition` after loading the target level.
+        let next_name = &transfer.destination;
         let found = self.project.as_ref().and_then(|(p, _)| {
             p.levels.iter().position(|l| {
-                l.id.eq_ignore_ascii_case(&next_name)
-                    || l.title.eq_ignore_ascii_case(&next_name)
+                l.id.eq_ignore_ascii_case(next_name)
+                    || l.title.eq_ignore_ascii_case(next_name)
                     || l.source_map.as_deref().is_some_and(|m| {
                         Path::new(m)
                             .file_stem()
-                            .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(&next_name))
+                            .is_some_and(|s| s.eq_ignore_ascii_case(next_name))
                     })
             })
         });
         if let Some(idx) = found {
-            self.load_level_index(ctx, idx);
-            return;
+            self.load_level_index(ctx, idx, Some(transfer));
+        } else if let Some(asset) = named_map(&self.mounted_maps, next_name).cloned() {
+            self.load_mounted_map(ctx, &asset, Some(transfer));
+        } else {
+            self.notice = Some((format!("Карта «{next_name}» не найдена"), Instant::now()));
         }
-        if !self.mounted_maps.is_empty() {
-            let wanted_bsp = format!("maps/{next_name}.bsp");
-            let map_hit = self
-                .mounted_maps
-                .iter()
-                .find(|m| {
-                    m.eq_ignore_ascii_case(&wanted_bsp)
-                        || Path::new(m)
-                            .file_stem()
-                            .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(&next_name))
-                })
-                .cloned();
-            if let Some(asset) = map_hit {
-                self.load_mounted_map(ctx, &asset);
-                return;
-            }
-        }
-        self.notice = Some((
-            format!("Переход на «{next_name}» не найден"),
-            Instant::now(),
-        ));
     }
 }
 
@@ -466,7 +558,27 @@ impl eframe::App for PlayerApp {
             self.set_paused(&ctx, !self.paused);
         }
 
+        if ctx.input(|i| i.key_pressed(Key::F1)) {
+            self.telemetry = !self.telemetry;
+        }
+        if ctx.input(|i| i.key_pressed(Key::F11)) {
+            let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
+        }
+        if !self.paused
+            && self.ui_capture.is_none()
+            && !ctx.input(|i| i.focused)
+            && self.frame_count > 5
+        {
+            self.set_paused(&ctx, true);
+        }
         if !self.paused {
+            if ctx.input(|i| i.key_pressed(Key::F5)) {
+                self.quick_save();
+            }
+            if ctx.input(|i| i.key_pressed(Key::F9)) {
+                self.quick_load();
+            }
             let mut yaw = self.sim.yaw;
             let mut pitch = self.sim.pitch;
             let mut input = PlayerInput::default();
@@ -567,7 +679,9 @@ impl eframe::App for PlayerApp {
                 self.scene.name,
                 self.gpu_name
             );
-            draw_badge(&painter, rect.left_top() + egui::vec2(12.0, 12.0), &title);
+            if self.telemetry {
+                draw_badge(&painter, rect.left_top() + egui::vec2(12.0, 12.0), &title);
+            }
 
             // Level transition notice
             if let Some((text, when)) = &self.notice {
@@ -599,7 +713,9 @@ impl eframe::App for PlayerApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                .default_width(350.0)
+                .default_width(438.0)
+                .max_height((ctx.content_rect().height() - 96.).max(300.))
+                .vscroll(true)
                 .show(&ctx, |ui| {
                     ui.horizontal(|ui| {
                         if ui
@@ -613,6 +729,27 @@ impl eframe::App for PlayerApp {
                         }
                     });
 
+                    ui.horizontal(|ui| {
+                        if ui.button("F5  Запомнить").clicked() {
+                            self.quick_save();
+                        }
+                        if ui
+                            .add_enabled(
+                                self.checkpoint.is_some(),
+                                egui::Button::new("F9  Вернуться"),
+                            )
+                            .clicked()
+                        {
+                            self.quick_load();
+                            resume = true;
+                        }
+                    });
+                    ui.label(RichText::new("Точка возврата действует до выхода с карты.").small());
+                    ui.checkbox(&mut self.telemetry, "F1  Показать частоту кадров");
+                    ui.checkbox(&mut self.sim.allow_cameras, "Разрешить камеры карты");
+                    ui.label(
+                        RichText::new("F11  Полный экран    •    Enter  Выйти из камеры").small(),
+                    );
                     if let Some((project, _)) = &self.project
                         && project.levels.len() > 1
                     {
@@ -735,11 +872,11 @@ impl eframe::App for PlayerApp {
                 self.set_paused(&ctx, false);
             }
             if let Some(i) = load_idx {
-                self.load_level_index(&ctx, i);
+                self.load_level_index(&ctx, i, None);
                 self.set_paused(&ctx, false);
             }
             if let Some(asset) = load_mounted {
-                self.load_mounted_map(&ctx, &asset);
+                self.load_mounted_map(&ctx, &asset, None);
                 self.set_paused(&ctx, false);
             }
             if quit {

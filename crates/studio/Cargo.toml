@@ -1,5 +1,6 @@
 [package]
 name = "xsource-studio"
+default-run = "xsource"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

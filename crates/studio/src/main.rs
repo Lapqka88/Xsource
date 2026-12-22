@@ -102,6 +102,11 @@ fn main() -> Result<()> {
             _ => bail!("Unknown argument: {s}"),
         }
     }
+    if let Some(root) = a.file.as_deref().and_then(import::map_root)
+        && !a.mounts.contains(&root)
+    {
+        a.mounts.insert(0, root);
+    }
     let t = Instant::now();
     let mut scene = if let Some(f) = &a.file {
         if f.is_dir()
