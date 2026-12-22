@@ -158,6 +158,7 @@ fn timed_fov_and_fade_skip_preserves_deferred_map_events() {
                 ("OnMapSpawn", "intro,SetFadeColor,255 128 0,0,1"),
                 ("OnMapSpawn", "intro,FadeTo,255 1,0,1"),
                 ("OnMapSpawn", "shot,Disable,,0.7,1"),
+                ("OnMapSpawn", "intro,SetBlendMode,6,0.72,1"),
                 ("OnMapSpawn", "exit,Teleport,,0.8,1"),
                 ("OnMapSpawn", "intro,Deactivate,,1,1"),
             ],
@@ -174,6 +175,11 @@ fn timed_fov_and_fade_skip_preserves_deferred_map_events() {
     assert_eq!((alt.from, alt.to), (3, 6));
     assert!((alt.blend - 0.5).abs() < 0.01);
     assert_eq!(alt.camera.pos.x, 300.);
+    let mut released = sim.clone();
+    let mut copy = s.clone();
+    released.seek_preview(&mut copy, 0.25);
+    assert!(released.in_cutscene_camera());
+    assert!(released.secondary_view(&copy, 70.).is_none());
     sim.skip_cinematic(&mut s);
     assert_eq!(sim.player_pos.x, 100.);
     assert_eq!(sim.camera(70.).fov, 70.);

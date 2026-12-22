@@ -584,9 +584,9 @@ impl Geometry {
         d: &Device,
         q: &Queue,
         s: &Scene,
-        camera: Mat4,
-        sun: Mat4,
+        [camera, sun]: [Mat4; 2],
         o: crate::Options,
+        backdrop: bool,
     ) -> Stats {
         let view = planes(camera);
         let shadow = planes(sun);
@@ -604,7 +604,11 @@ impl Geometry {
             }
             stats.total += 1;
             let world = held.map_or_else(|| e.transform(), |h| h.transform);
-            let prev = self.prev_models.insert(id, world).unwrap_or(world);
+            let prev = if backdrop {
+                world
+            } else {
+                self.prev_models.insert(id, world).unwrap_or(world)
+            };
             let b = s.meshes[i].bounds.transformed(world);
             let c = b.center();
             let half = b.size() * 0.5;
@@ -619,7 +623,13 @@ impl Geometry {
                 prev_model: prev.to_cols_array_2d(),
                 tint: e
                     .tint
-                    .extend(if Some(id) == o.selected { 1. } else { 0. })
+                    .extend(if Some(id) == o.selected {
+                        1.
+                    } else if o.secondary.is_some() && !backdrop && s.meshes[i].skeleton.is_some() {
+                        0.25
+                    } else {
+                        0.
+                    })
                     .to_array(),
                 meta: [e.material.unwrap_or(u32::MAX), i as u32],
                 probe: if !is_sky && (held.is_some() || matches!(e.kind, Kind::Prop | Kind::Door)) {

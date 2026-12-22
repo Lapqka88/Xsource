@@ -43,6 +43,7 @@ pub struct Options {
     pub grid: bool,
     pub selected: Option<usize>,
     pub held: Option<xsource::sim::HeldView>,
+    pub secondary: Option<xsource::sim::SecondaryView>,
     pub time: f32,
     pub rtx_shadows: bool,
     pub rtx_reflections: bool,
@@ -65,6 +66,7 @@ impl Default for Options {
             grid: false,
             selected: None,
             held: None,
+            secondary: None,
             time: 0.,
             rtx_shadows: false,
             rtx_reflections: false,
@@ -167,6 +169,15 @@ struct Targets {
     output: wgpu::Texture,
     post_group: BindGroup,
     taau_groups: [BindGroup; 2],
+    composite: Option<Composite>,
+}
+
+// Created only for maps that request a second view. The GPU reuses the
+// world, atlas, depth, motion buffer and acceleration structures.
+struct Composite {
+    main: TextureView,
+    backdrop: TextureView,
+    group: BindGroup,
 }
 
 struct World {
@@ -194,6 +205,7 @@ pub struct Renderer {
     world: RenderPipeline,
     world_rt: Option<RenderPipeline>,
     post: RenderPipeline,
+    compose: RenderPipeline,
     taau: RenderPipeline,
     linear: wgpu::Sampler,
     compare: wgpu::Sampler,
@@ -324,7 +336,41 @@ impl Targets {
             output,
             post_group,
             taau_groups,
+            composite: None,
         }
+    }
+
+    fn prepare_composite(
+        &mut self,
+        d: &Device,
+        pipeline: &RenderPipeline,
+        u: &Buffer,
+        lin: &wgpu::Sampler,
+    ) {
+        self.composite.get_or_insert_with(|| {
+            let layer = |size| {
+                target(d, FINAL, size, wgpu::TextureUsages::empty())
+                    .create_view(&Default::default())
+            };
+            let main = layer(self.output_size);
+            let backdrop = layer(self.internal_size);
+            let group = make_group(
+                d,
+                pipeline,
+                &[
+                    u.as_entire_binding(),
+                    Res::TextureView(&main),
+                    Res::TextureView(&backdrop),
+                    Res::TextureView(&self.hdr),
+                    Res::Sampler(lin),
+                ],
+            );
+            Composite {
+                main,
+                backdrop,
+                group,
+            }
+        });
     }
 }
 
@@ -441,6 +487,7 @@ impl Renderer {
             ),
         );
         let post_mod = shader("Post", "", include_str!("post.wgsl"));
+        let compose_mod = shader("Camera composite", "", include_str!("compose.wgsl"));
         let taau_mod = shader("TAAU", "", include_str!("taau.wgsl"));
         let world = pipeline(d, &world_mod, "vs", Some("fs"), &[HDR, MOTION], true);
         let shadow = pipeline(d, &world_mod, "vs_shadow", Some("fs_shadow"), &[], true);
@@ -458,6 +505,7 @@ impl Renderer {
             pipeline(d, &rt_mod, "vs", Some("fs"), &[HDR, MOTION], true)
         });
         let post = pipeline(d, &post_mod, "quad", Some("resolve"), &[FINAL], false);
+        let compose = pipeline(d, &compose_mod, "quad", Some("compose"), &[FINAL], false);
         let taau = pipeline(d, &taau_mod, "quad", Some("resolve"), &[HDR, FINAL], false);
         let uniform = geometry::buffer(
             d,
@@ -494,6 +542,7 @@ impl Renderer {
             world,
             world_rt,
             post,
+            compose,
             taau,
             linear,
             compare,
@@ -653,13 +702,43 @@ impl Renderer {
         {
             let _ = self.upload(s);
         }
+        let mut extra = Stats::default();
+        if let Some(view) = o.secondary {
+            self.targets.prepare_composite(
+                &self.device,
+                &self.compose,
+                &self.uniform,
+                &self.linear,
+            );
+            // Separate submissions order all queue writes to the shared
+            // uniform and instance buffers before the corresponding draw.
+            extra = self.draw_view(
+                s,
+                &view.camera,
+                Options {
+                    held: None,
+                    flashlight: false,
+                    selected: None,
+                    grid: false,
+                    ..o
+                },
+                true,
+            );
+        }
+        let mut stats = self.draw_view(s, camera, o, false);
+        stats.draws += extra.draws;
+        stats.triangles += extra.triangles;
+        stats
+    }
+
+    fn draw_view(&mut self, s: &Scene, camera: &Camera, o: Options, backdrop: bool) -> Stats {
         let Some(world) = self.scene.as_mut() else {
             return Stats::default();
         };
         let [out_w, out_h] = self.targets.output_size.map(|i| i as f32);
         let [in_w, in_h] = self.targets.internal_size.map(|i| i as f32);
         let vp_unjittered = camera.matrix(out_w / out_h);
-        let use_temporal = o.upscale.is_temporal();
+        let use_temporal = !backdrop && o.upscale.is_temporal();
         let (vp, jitter) = if use_temporal {
             let j = halton_jitter(self.frame_index);
             let jm = Mat4::from_translation(Vec3::new(j[0] * 2.0 / in_w, -j[1] * 2.0 / in_h, 0.0));
@@ -701,7 +780,14 @@ impl Renderer {
                 if self.history_valid { 1. } else { 0. },
             ],
             flags: [o.view as u32, o.shadows as u32, o.ao as u32, o.aa as u32],
-            shading: [o.normal_maps as u32, 0, 0, 0],
+            shading: o.secondary.map_or([o.normal_maps as u32, 0, 0, 0], |v| {
+                [
+                    o.normal_maps as u32,
+                    u32::from(v.from),
+                    u32::from(v.to),
+                    v.blend.clamp(0., 1.).to_bits(),
+                ]
+            }),
             rt_flags: if use_rt {
                 [
                     o.rtx_shadows as u32,
@@ -743,7 +829,9 @@ impl Renderer {
             r.update(m);
         }
         q.write_buffer(&world.materials, 0, bytemuck::cast_slice(&world.records));
-        let stats = world.geometry.update(d, q, s, vp_unjittered, sun_vp, o);
+        let stats = world
+            .geometry
+            .update(d, q, s, [vp_unjittered, sun_vp], o, backdrop);
 
         let mut encoder = d.create_command_encoder(&Default::default());
         if use_rt {
@@ -850,13 +938,23 @@ impl Renderer {
             p.set_bind_group(0, &world.blend_group, &[]);
             world.geometry.draw_transparent(&mut p, layer);
         }
+        let pair = self
+            .targets
+            .composite
+            .as_ref()
+            .filter(|_| o.secondary.is_some());
+        let resolved = match pair {
+            Some(pair) if backdrop => &pair.backdrop,
+            Some(pair) => &pair.main,
+            None => &self.targets.view,
+        };
         if use_temporal {
             let idx = self.targets.history_idx;
             let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("TAAU Resolve"),
                 color_attachments: &[
                     color_clear(&self.targets.history[idx]),
-                    color_clear(&self.targets.view),
+                    color_clear(resolved),
                 ],
                 ..Default::default()
             });
@@ -868,17 +966,33 @@ impl Renderer {
         } else {
             let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Resolve"),
-                color_attachments: &[color_clear(&self.targets.view)],
+                color_attachments: &[color_clear(resolved)],
                 ..Default::default()
             });
             p.set_pipeline(&self.post);
             p.set_bind_group(0, &self.targets.post_group, &[]);
             p.draw(0..3, 0..1);
-            self.history_valid = false;
+            if !backdrop {
+                self.history_valid = false;
+            }
+        }
+        if let Some(pair) = pair
+            && !backdrop
+        {
+            let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Camera composite"),
+                color_attachments: &[color_clear(&self.targets.view)],
+                ..Default::default()
+            });
+            p.set_pipeline(&self.compose);
+            p.set_bind_group(0, &pair.group, &[]);
+            p.draw(0..3, 0..1);
         }
         q.submit([encoder.finish()]);
-        self.prev_vp = vp_unjittered;
-        self.frame_index = self.frame_index.wrapping_add(1);
+        if !backdrop {
+            self.prev_vp = vp_unjittered;
+            self.frame_index = self.frame_index.wrapping_add(1);
+        }
         stats
     }
 }

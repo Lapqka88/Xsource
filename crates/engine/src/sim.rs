@@ -112,6 +112,8 @@ struct PathTrackState {
     entity: usize,
     name: String,
     pos: Vec3,
+    angles: Vec3,
+    facing: i32,
     next: Option<String>,
     alt: Option<String>,
     use_alt: bool,
@@ -129,9 +131,50 @@ struct TrainState {
     max_speed: f32,
     dir: f32,
     height: f32,
-    fixed_orientation: bool,
+    orientation: i32,
     no_pitch: bool,
     initial_target: Option<String>,
+}
+
+impl TrainState {
+    fn angles_at(&self, tracks: &[PathTrackState], pos: Vec3, previous: Vec3) -> Vec3 {
+        if self.orientation == 0 {
+            return previous;
+        }
+        let (Some(start), Some(end)) = (self.current_track, self.next_track) else {
+            return previous;
+        };
+        let (a, b) = (&tracks[start], &tracks[end]);
+        let delta = b.pos - a.pos;
+        let Some(dir) = delta.try_normalize() else {
+            return previous;
+        };
+        let heading = Vec3::new(
+            -dir.z.clamp(-1., 1.).asin().to_degrees(),
+            dir.y.atan2(dir.x).to_degrees(),
+            0.,
+        );
+        let face = |track: &PathTrackState, fallback| match track.facing {
+            0 => fallback,
+            2 => track.angles,
+            _ => heading,
+        };
+        let mut angles = face(a, previous);
+        if self.orientation >= 2 {
+            let mut t = ((pos - Vec3::Z * self.height - a.pos).dot(delta) / delta.length_squared())
+                .clamp(0., 1.);
+            if self.orientation == 3 {
+                t = t * t * (3. - 2. * t);
+            }
+            // Interpolate the short arc across 360 degrees.
+            let turn = (face(b, angles) - angles).map(|deg| (deg + 180.).rem_euclid(360.) - 180.);
+            angles += turn * t;
+        }
+        if self.no_pitch {
+            angles.x = previous.x;
+        }
+        angles
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -503,6 +546,8 @@ impl Simulation {
                         entity,
                         name: entity_targetname(e).to_owned(),
                         pos: e.pos,
+                        angles: e.angles,
+                        facing: prop_i32(e, "orientationtype", 1),
                         next: clean_opt(e.property("target")),
                         alt: clean_opt(e.property("altpath")),
                         use_alt: false,
@@ -523,8 +568,11 @@ impl Simulation {
                         max_speed,
                         dir: 1.0,
                         height: prop_f32(e, "height", 0.0),
-                        fixed_orientation: flags & 16 != 0
-                            || prop_i32(e, "orientationtype", 1) == 0,
+                        orientation: if flags & 16 != 0 {
+                            0
+                        } else {
+                            prop_i32(e, "orientationtype", 1).clamp(0, 3)
+                        },
                         no_pitch: flags & 1 != 0,
                         initial_target: clean_opt(e.property("target")),
                     });
@@ -969,16 +1017,8 @@ impl Simulation {
             }
             if let Some(cur) = self.trains[idx].current_track {
                 self.trains[idx].next_track = self.resolve_next_track(cur, self.trains[idx].dir);
-                if !self.trains[idx].fixed_orientation
-                    && let Some(next) = self.trains[idx].next_track
-                    && let Some(dir) =
-                        (self.path_tracks[next].pos - self.path_tracks[cur].pos).try_normalize()
-                    && let Some(e) = scene.entities.get_mut(entity_id)
-                {
-                    e.angles.y = dir.y.atan2(dir.x).to_degrees();
-                    if !self.trains[idx].no_pitch {
-                        e.angles.x = (-dir.z.clamp(-1., 1.)).asin().to_degrees();
-                    }
+                if let Some(e) = scene.entities.get_mut(entity_id) {
+                    e.angles = self.trains[idx].angles_at(&self.path_tracks, pos, e.angles);
                 }
                 // Spawning at a path node counts as the first passage. In
                 // particular, consume single-use outputs before the next car.
@@ -1607,15 +1647,9 @@ impl Simulation {
                 let target_pos = track.pos + Vec3::Z * self.trains[idx].height;
                 let to_target = target_pos - pos;
                 let dist = to_target.length();
-                if dist > 1e-4 && !self.trains[idx].fixed_orientation {
-                    let forward = to_target / dist;
-                    new_angles.y = forward.y.atan2(forward.x).to_degrees();
-                    if !self.trains[idx].no_pitch {
-                        new_angles.x = (-forward.z.clamp(-1.0, 1.0)).asin().to_degrees();
-                    }
-                }
                 if dist <= remaining + 1e-4 {
                     pos = target_pos;
+                    new_angles = self.trains[idx].angles_at(&self.path_tracks, pos, new_angles);
                     remaining = (remaining - dist).max(0.0);
                     on_pass_events.push(track.entity);
                     if let Some(s) = track.new_speed {
@@ -1639,6 +1673,7 @@ impl Simulation {
                     }
                 } else {
                     pos += (to_target / dist) * remaining;
+                    new_angles = self.trains[idx].angles_at(&self.path_tracks, pos, new_angles);
                     break;
                 }
             }

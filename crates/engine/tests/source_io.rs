@@ -209,6 +209,38 @@ fn tracktrain_speed_cap_does_not_start_motion_and_first_stop_is_consumed() {
 }
 
 #[test]
+fn camera_train_eases_authored_angles_on_the_short_arc() {
+    let mut s = base_room();
+    let mut a = point_entity("east", "path_track", Vec3::new(0., 0., 128.));
+    let mut b = point_entity("west", "path_track", Vec3::new(100., 0., 128.));
+    a.angles = Vec3::new(-10., 350., 0.);
+    b.angles = Vec3::new(30., 10., 0.);
+    prop(&mut a, "target", "west");
+    prop(&mut a, "orientationtype", "2");
+    prop(&mut b, "orientationtype", "2");
+    s.entities.extend([a, b]);
+    let mut camera = point_entity("dolly", "func_tracktrain", Vec3::ZERO);
+    for (name, value) in [
+        ("target", "east"),
+        ("startspeed", "100"),
+        ("speed", "100"),
+        ("orientationtype", "3"),
+    ] {
+        prop(&mut camera, name, value);
+    }
+    let id = s.entities.len();
+    s.entities.push(camera);
+    let mut sim = Simulation::start(&s);
+    sim.seek_preview(&mut s, 0.25);
+    let e = &s.entities[id];
+    let t = e.pos.x / 100.;
+    assert!((t - 0.25).abs() < 0.02);
+    let ease = t * t * (3. - 2. * t);
+    assert!((e.angles.x - (-10. + 40. * ease)).abs() < 0.1);
+    assert!((e.angles.y - (350. + 20. * ease)).abs() < 0.1);
+}
+
+#[test]
 fn tracktrain_moves_fires_onpass_and_carries_player() {
     let mut s = base_room();
 

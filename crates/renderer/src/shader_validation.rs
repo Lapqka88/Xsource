@@ -51,5 +51,6 @@ fn both_world_paths_match_host_layout() {
 #[test]
 fn frame_passes_validate_with_common_uniforms() {
     check("", include_str!("post.wgsl"));
+    check("", include_str!("compose.wgsl"));
     check("", include_str!("taau.wgsl"));
 }

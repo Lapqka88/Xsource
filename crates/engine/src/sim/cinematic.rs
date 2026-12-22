@@ -238,6 +238,14 @@ impl Simulation {
         if !self.intro_active() || self.killed.contains(&id) {
             return None;
         }
+        // Keep the complete player view once the foreground camera releases
+        // control. Using the actor mask here would remove the world around
+        // NPCs for the last frames of a transition.
+        let needs_second = |mode| matches!(mode, 2..=5) || (mode == 6 && self.view_cam.is_some());
+        let blend = state.blend.sample(self.time);
+        if !(blend < 1. && needs_second(state.from) || blend > 0. && needs_second(state.to)) {
+            return None;
+        }
         let e = scene.entities.get(id)?;
         let mut camera = Camera {
             pos: e.pos,
@@ -258,7 +266,7 @@ impl Simulation {
             camera,
             from: state.from,
             to: state.to,
-            blend: state.blend.sample(self.time),
+            blend,
         })
     }
 

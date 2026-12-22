@@ -731,6 +731,7 @@ impl eframe::App for PlayerApp {
             };
             self.options.time = self.sim.time;
             self.options.held = self.sim.held_view(&cam);
+            self.options.secondary = self.sim.secondary_view(&self.scene, self.settings.fov);
             self.stats = self.renderer.draw(&self.scene, &cam, self.options);
 
             let painter = ui.painter_at(rect);

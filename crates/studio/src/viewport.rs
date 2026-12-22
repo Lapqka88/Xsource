@@ -207,6 +207,10 @@ pub fn show(app: &mut StudioApp, ui: &mut Ui, dt: f32) {
     app.ensure_gpu_upload();
     let active_cam = app.active_camera();
     app.options.held = app.sim.as_ref().and_then(|sim| sim.held_view(&active_cam));
+    app.options.secondary = app
+        .sim
+        .as_ref()
+        .and_then(|sim| sim.secondary_view(&app.scene, app.scene.camera.fov));
     app.options.time = app.start_time.elapsed().as_secs_f32();
     app.stats = app.renderer.draw(&app.scene, &active_cam, app.options);
 
