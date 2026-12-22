@@ -1,11 +1,18 @@
 //! Main Xsource Studio application controller built on eframe 0.38 and egui-wgpu.
 use crate::{
-    Args, capture,
+    Args,
+    builder_tools::{
+        CameraPreset, apply_camera_preset, compute_spawn_position, drop_entities_to_floor,
+        snap_vec3,
+    },
+    capture,
     commands::{History, SceneSnapshot},
+    palette::{PaletteState, PresetId, spawn_preset_into_scene},
     panels,
+    profiler::ProfilerState,
     project_ui::{self, ProjectUiState},
     theme,
-    viewport::{self, GizmoState},
+    viewport::{self, GizmoSpace, GizmoState, ViewportOverlays},
 };
 use anyhow::{Context, Result};
 use eframe::egui::{self, Key, ViewportCommand};
@@ -19,15 +26,24 @@ use std::{
     time::Instant,
 };
 use xsource::{
-    Camera, Entity, Kind, Scene, Vec3, import,
+    Camera, Entity, Kind, Mat4, Scene, Vec3,
+    anim::{AnimPlayer, skin_mesh},
+    import,
     project::{PROJECT_FILE, Project},
-    sim::{PlayerInput, Simulation},
+    sim::{PlayerInput, STAND_EYE, Simulation},
 };
-use xsource_renderer::{Options, Renderer, Stats};
+use xsource_renderer::{Options, Renderer, Stats, UpscaleMode};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LeftTab {
+    Hierarchy,
+    Palette,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RightTab {
     Object,
+    Io,
     Materials,
     Scene,
 }
@@ -36,6 +52,7 @@ pub enum RightTab {
 pub enum BottomTab {
     Project,
     Content,
+    Profiler,
     Console,
 }
 
@@ -47,27 +64,47 @@ pub enum ContentFilter {
     Materials,
 }
 
-#[derive(Clone, Copy)]
-pub enum SpawnItem {
-    Cube,
-    Cylinder,
-    Light,
-    Spawn,
-    Door,
-    Trigger,
-    Point,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AtmospherePreset {
+    Day,
+    SunsetCity17,
+    Night,
+    StudioRtx,
 }
 
-impl SpawnItem {
-    pub const ALL: [(Self, &'static str); 7] = [
-        (Self::Cube, "Куб / Браш"),
-        (Self::Cylinder, "Цилиндр"),
-        (Self::Light, "Источник света"),
-        (Self::Spawn, "Старт игрока"),
-        (Self::Door, "Дверь"),
-        (Self::Trigger, "Триггер"),
-        (Self::Point, "Точка"),
+impl AtmospherePreset {
+    pub const ALL: [(Self, &'static str); 4] = [
+        (Self::Day, "День"),
+        (Self::SunsetCity17, "Закат / Сити 17"),
+        (Self::Night, "Ночь"),
+        (Self::StudioRtx, "Студия RTX"),
     ];
+}
+
+pub struct AnimPreviewState {
+    pub entity: Option<usize>,
+    pub mesh_id: Option<usize>,
+    pub sequence: usize,
+    pub playing: bool,
+    pub looping: bool,
+    pub time: f32,
+    pub speed: f32,
+    pub seq_search: String,
+}
+
+impl Default for AnimPreviewState {
+    fn default() -> Self {
+        Self {
+            entity: None,
+            mesh_id: None,
+            sequence: 0,
+            playing: false,
+            looping: true,
+            time: 0.0,
+            speed: 1.0,
+            seq_search: String::new(),
+        }
+    }
 }
 
 pub struct StudioApp {
@@ -79,9 +116,12 @@ pub struct StudioApp {
     pub scene: Scene,
     pub scene_path: Option<PathBuf>,
     pub selected: Option<usize>,
+    pub selection: Vec<usize>,
+    pub clipboard: Vec<Entity>,
     pub history: History,
 
     pub options: Options,
+    pub overlays: ViewportOverlays,
     pub gizmo: GizmoState,
     pub snap_step: Option<f32>,
     pub angle_snap: f32,
@@ -90,7 +130,7 @@ pub struct StudioApp {
     pub playing: bool,
     pub sim: Option<Simulation>,
     audio_out: Option<crate::audio_out::AudioOutput>,
-    edit_backup: Option<(Scene, Option<usize>)>,
+    edit_backup: Option<(Scene, Option<usize>, Vec<usize>)>,
     play_level_changed: bool,
     cursor_locked: bool,
 
@@ -110,9 +150,14 @@ pub struct StudioApp {
     pub show_left: bool,
     pub show_right: bool,
     pub show_bottom: bool,
+    pub left_tab: LeftTab,
     pub right_tab: RightTab,
     pub bottom_tab: BottomTab,
     pub show_tech_window: bool,
+
+    pub palette: PaletteState,
+    pub profiler: ProfilerState,
+    pub anim_preview: AnimPreviewState,
 
     pub hierarchy_search: String,
     pub hierarchy_filter: Option<Kind>,
@@ -185,8 +230,11 @@ impl StudioApp {
                 })
                 .cloned(),
             selected: None,
+            selection: Vec::new(),
+            clipboard: Vec::new(),
             history: History::default(),
             options: args.options,
+            overlays: ViewportOverlays::default(),
             gizmo: GizmoState::default(),
             snap_step: Some(16.0),
             angle_snap: 15.0,
@@ -210,9 +258,13 @@ impl StudioApp {
             show_left: true,
             show_right: true,
             show_bottom: true,
+            left_tab: LeftTab::Hierarchy,
             right_tab: RightTab::Object,
             bottom_tab: BottomTab::Console,
             show_tech_window: false,
+            palette: PaletteState::default(),
+            profiler: ProfilerState::default(),
+            anim_preview: AnimPreviewState::default(),
             hierarchy_search: String::new(),
             hierarchy_filter: None,
             material_search: String::new(),
@@ -246,10 +298,220 @@ impl StudioApp {
         {
             app.open_project_path(f);
         }
+        if let Some(sel) = args.select
+            && sel < app.scene.entities.len()
+        {
+            app.select_single(Some(sel));
+        }
+        if let Some(tabs) = &args.tabs {
+            app.apply_tab_spec(tabs);
+        }
         if args.play {
             app.toggle_play(&cc.egui_ctx);
         }
         Ok(app)
+    }
+
+    fn apply_tab_spec(&mut self, spec: &str) {
+        for part in spec.split(',') {
+            match part.trim().to_ascii_lowercase().as_str() {
+                "hierarchy" => self.left_tab = LeftTab::Hierarchy,
+                "palette" => self.left_tab = LeftTab::Palette,
+                "object" => self.right_tab = RightTab::Object,
+                "io" => self.right_tab = RightTab::Io,
+                "materials" => self.right_tab = RightTab::Materials,
+                "scene" => self.right_tab = RightTab::Scene,
+                "project" => self.bottom_tab = BottomTab::Project,
+                "content" => self.bottom_tab = BottomTab::Content,
+                "profiler" => self.bottom_tab = BottomTab::Profiler,
+                "console" => self.bottom_tab = BottomTab::Console,
+                _ => {}
+            }
+        }
+    }
+
+    pub fn capture_snapshot(&self) -> SceneSnapshot {
+        SceneSnapshot::capture(&self.scene, self.selected, &self.selection)
+    }
+
+    pub fn is_selected(&self, idx: usize) -> bool {
+        self.selection.contains(&idx)
+    }
+
+    pub fn select_single(&mut self, idx: Option<usize>) {
+        let valid = idx.filter(|&i| i < self.scene.entities.len());
+        self.selected = valid;
+        self.selection.clear();
+        if let Some(i) = valid {
+            self.selection.push(i);
+        }
+        if !self.playing {
+            self.options.selected = valid;
+        }
+        self.sync_anim_preview_target();
+    }
+
+    pub fn toggle_select(&mut self, idx: usize) {
+        if idx >= self.scene.entities.len() {
+            return;
+        }
+        toggle_selection_vec(&mut self.selected, &mut self.selection, idx);
+        if !self.playing {
+            self.options.selected = self.selected;
+        }
+        self.sync_anim_preview_target();
+    }
+
+    pub fn select_range_in_order(&mut self, ordered: &[usize], target: usize) {
+        if target >= self.scene.entities.len() {
+            return;
+        }
+        let anchor = self.selected.unwrap_or(target);
+        select_range_vec(
+            &mut self.selected,
+            &mut self.selection,
+            ordered,
+            anchor,
+            target,
+        );
+        if !self.playing {
+            self.options.selected = self.selected;
+        }
+        self.sync_anim_preview_target();
+    }
+
+    pub fn select_all_visible(&mut self) {
+        if self.playing {
+            return;
+        }
+        self.selection = self
+            .scene
+            .entities
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| (!e.hidden).then_some(i))
+            .collect();
+        self.selected = self.selection.first().copied();
+        self.options.selected = self.selected;
+        self.sync_anim_preview_target();
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
+        self.selection.clear();
+        if !self.playing {
+            self.options.selected = None;
+        }
+        self.sync_anim_preview_target();
+    }
+
+    fn sync_anim_preview_target(&mut self) {
+        let new_mesh = self
+            .selected
+            .and_then(|i| self.scene.entities.get(i))
+            .and_then(|e| e.mesh)
+            .filter(|&mid| {
+                self.scene
+                    .meshes
+                    .get(mid)
+                    .is_some_and(|m| m.skeleton.is_some())
+            });
+        if self.anim_preview.entity != self.selected || self.anim_preview.mesh_id != new_mesh {
+            self.anim_preview.playing = false;
+            self.anim_preview.entity = self.selected;
+            self.anim_preview.mesh_id = new_mesh;
+            self.anim_preview.sequence = 0;
+            self.anim_preview.time = 0.0;
+            if let Some(mid) = new_mesh
+                && let Some(skel) = self.scene.meshes.get(mid).and_then(|m| m.skeleton.as_ref())
+            {
+                self.anim_preview.looping = skel.sequences.first().is_none_or(|s| s.looping);
+            }
+        }
+    }
+
+    pub fn apply_anim_preview_pose(&mut self) {
+        let Some(mid) = self.anim_preview.mesh_id else {
+            return;
+        };
+        let Some(skel) = self
+            .scene
+            .meshes
+            .get(mid)
+            .and_then(|m| m.skeleton.as_ref())
+            .cloned()
+        else {
+            return;
+        };
+        if skel.sequences.is_empty() {
+            return;
+        }
+        let seq_idx = self.anim_preview.sequence.min(skel.sequences.len() - 1);
+        let mut player = AnimPlayer::new(seq_idx, self.anim_preview.looping);
+        player.time = self.anim_preview.time.max(0.0);
+        let mats = player.sample_bone_matrices(&skel);
+        let mesh = Arc::make_mut(&mut self.scene.meshes[mid]);
+        mesh.bounds = skin_mesh(&skel, &mats, &mut mesh.vertices);
+        mesh.version = mesh.version.wrapping_add(1);
+    }
+
+    pub fn reset_anim_preview_pose(&mut self) {
+        self.anim_preview.playing = false;
+        self.anim_preview.time = 0.0;
+        let Some(mid) = self.anim_preview.mesh_id else {
+            return;
+        };
+        let Some(skel) = self
+            .scene
+            .meshes
+            .get(mid)
+            .and_then(|m| m.skeleton.as_ref())
+            .cloned()
+        else {
+            return;
+        };
+        let identity = vec![Mat4::IDENTITY; skel.bones.len()];
+        let mesh = Arc::make_mut(&mut self.scene.meshes[mid]);
+        mesh.bounds = skin_mesh(&skel, &identity, &mut mesh.vertices);
+        mesh.version = mesh.version.wrapping_add(1);
+    }
+
+    fn update_anim_preview(&mut self, ctx: &egui::Context, dt: f32) {
+        if self.playing || !self.anim_preview.playing {
+            return;
+        }
+        let Some(mid) = self.anim_preview.mesh_id else {
+            self.anim_preview.playing = false;
+            return;
+        };
+        let Some(skel) = self
+            .scene
+            .meshes
+            .get(mid)
+            .and_then(|m| m.skeleton.as_ref())
+            .cloned()
+        else {
+            self.anim_preview.playing = false;
+            return;
+        };
+        if skel.sequences.is_empty() {
+            self.anim_preview.playing = false;
+            return;
+        }
+        let seq_idx = self.anim_preview.sequence.min(skel.sequences.len() - 1);
+        let mut player = AnimPlayer::new(seq_idx, self.anim_preview.looping);
+        player.time = self.anim_preview.time;
+        player.rate = self.anim_preview.speed.clamp(0.05, 4.0);
+        let finished = player.advance(dt, &skel);
+        self.anim_preview.time = player.time;
+        if finished {
+            self.anim_preview.playing = false;
+        }
+        let mats = player.sample_bone_matrices(&skel);
+        let mesh = Arc::make_mut(&mut self.scene.meshes[mid]);
+        mesh.bounds = skin_mesh(&skel, &mats, &mut mesh.vertices);
+        mesh.version = mesh.version.wrapping_add(1);
+        ctx.request_repaint();
     }
 
     pub fn find_player_binary() -> Option<PathBuf> {
@@ -329,7 +591,7 @@ impl StudioApp {
                 return;
             }
         };
-        let source = if let Some((backup, _)) = &self.edit_backup {
+        let source = if let Some((backup, _, _)) = &self.edit_backup {
             backup
         } else {
             &self.scene
@@ -390,42 +652,67 @@ impl StudioApp {
         let Some(next_name) = self.sim.as_mut().and_then(|s| s.next_level.take()) else {
             return;
         };
-        let Some((project, dir)) = self.project.as_ref() else {
-            self.log(format!(
-                "Переход trigger_changelevel -> {next_name} (проект не открыт)"
-            ));
+        // Integration hook: once hl2-gameplay merges, capture `changelevel_landmark` & call
+        // `carry_player_state_from` + `apply_landmark_transition` on the new Simulation.
+        if let Some((project, dir)) = self.project.as_ref() {
+            let Some(idx) = project.levels.iter().position(|l| {
+                l.id.eq_ignore_ascii_case(&next_name)
+                    || l.title.eq_ignore_ascii_case(&next_name)
+                    || l.source_map.as_deref().is_some_and(|m| {
+                        Path::new(m)
+                            .file_stem()
+                            .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(&next_name))
+                    })
+            }) else {
+                self.log(format!("Уровень «{next_name}» не найден в проекте"));
+                return;
+            };
+            let path = match project.level_path(dir, &project.levels[idx].scene_file) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.log(format!("Ошибка пути уровня: {e}"));
+                    return;
+                }
+            };
+            let settings = project.settings;
+            match Scene::load(&path) {
+                Ok(scene) => {
+                    self.scene = scene;
+                    self.sim = Some(Simulation::start_with_settings(&self.scene, &settings));
+                    self.needs_upload = true;
+                    self.play_level_changed = true;
+                    self.log(format!("Переход в игре на уровень «{}»", self.scene.name));
+                }
+                Err(e) => self.log(format!("Ошибка загрузки уровня «{next_name}»: {e}")),
+            }
             return;
-        };
-        let Some(idx) = project.levels.iter().position(|l| {
-            l.id.eq_ignore_ascii_case(&next_name)
-                || l.title.eq_ignore_ascii_case(&next_name)
-                || l.source_map.as_deref().is_some_and(|m| {
-                    Path::new(m)
+        }
+
+        // Also support live changelevel across mounted Source maps when no xproject is open!
+        if !self.mounts.is_empty() {
+            let wanted_bsp = format!("maps/{next_name}.bsp");
+            let found = self.content_items.iter().find(|it| {
+                it.eq_ignore_ascii_case(&wanted_bsp)
+                    || Path::new(it)
                         .file_stem()
                         .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(&next_name))
-                })
-        }) else {
-            self.log(format!("Уровень «{next_name}» не найден в проекте"));
-            return;
-        };
-        let path = match project.level_path(dir, &project.levels[idx].scene_file) {
-            Ok(p) => p,
-            Err(e) => {
-                self.log(format!("Ошибка пути уровня: {e}"));
-                return;
-            }
-        };
-        let settings = project.settings;
-        match Scene::load(&path) {
-            Ok(scene) => {
+                        && (it.ends_with(".bsp") || it.ends_with(".vmf"))
+            });
+            if let Some(asset) = found.cloned()
+                && let Ok(fs) = self.build_temp_content()
+                && let Ok(scene) = import::open(fs, &asset)
+            {
                 self.scene = scene;
-                self.sim = Some(Simulation::start_with_settings(&self.scene, &settings));
+                self.sim = Some(Simulation::start(&self.scene));
                 self.needs_upload = true;
                 self.play_level_changed = true;
-                self.log(format!("Переход в игре на уровень «{}»", self.scene.name));
+                self.log(format!("Переход в игре на карту «{asset}»"));
+                return;
             }
-            Err(e) => self.log(format!("Ошибка загрузки уровня «{next_name}»: {e}")),
         }
+        self.log(format!(
+            "Переход trigger_changelevel -> {next_name} (карта не найдена в проекте или контенте)"
+        ));
     }
 
     pub fn active_camera(&self) -> Camera {
@@ -467,14 +754,17 @@ impl StudioApp {
         if self.playing {
             self.playing = false;
             self.sim = None;
+            self.audio_out = None;
             self.edit_backup = None;
             self.cursor_locked = false;
         }
         self.scene = scene;
         self.scene_path = path;
         self.selected = None;
+        self.selection.clear();
         self.options.selected = None;
         self.selected_material = 0;
+        self.anim_preview = AnimPreviewState::default();
         self.history.clear();
         self.needs_upload = true;
     }
@@ -530,7 +820,7 @@ impl StudioApp {
         let Some(path) = target else {
             return;
         };
-        let source = if let Some((backup, _)) = &self.edit_backup {
+        let source = if let Some((backup, _, _)) = &self.edit_backup {
             backup
         } else {
             &self.scene
@@ -607,7 +897,11 @@ impl StudioApp {
         };
         match import::open(fs, asset) {
             Ok(scene) => {
-                self.log(format!("Открыт ресурс: {asset}"));
+                self.log(format!(
+                    "Открыт ресурс: {asset} ({} объектов, {} треуг.)",
+                    scene.entities.len(),
+                    scene.triangles()
+                ));
                 self.set_scene(scene, None);
             }
             Err(e) => self.log(format!("Ошибка открытия {asset}: {e}")),
@@ -632,7 +926,7 @@ impl StudioApp {
                 return;
             }
         };
-        let before = SceneSnapshot::capture(&self.scene, self.selected);
+        let before = self.capture_snapshot();
         let mat_offset = self.scene.materials.len() as u32;
         let mesh_offset = self.scene.meshes.len();
         self.scene.materials.extend(imported.materials);
@@ -643,95 +937,204 @@ impl StudioApp {
             }
             self.scene.meshes.push(Arc::new(m));
         }
-        let spawn_pos = self.scene.camera.pos + self.scene.camera.forward() * 220.0;
-        let mut last_idx = None;
+        let spawn_pos = compute_spawn_position(&self.scene, 0.0, true, self.snap_step);
+        let mut inserted = Vec::new();
         for mut e in imported.entities {
             e.mesh = e.mesh.map(|id| id + mesh_offset);
             e.material = e.material.map(|id| id + mat_offset);
             e.pos = spawn_pos;
             self.scene.entities.push(e);
-            last_idx = Some(self.scene.entities.len() - 1);
+            inserted.push(self.scene.entities.len() - 1);
         }
-        self.selected = last_idx;
-        self.options.selected = last_idx;
+        self.selection = inserted.clone();
+        self.selected = inserted.last().copied();
+        self.options.selected = self.selected;
+        self.sync_anim_preview_target();
         self.needs_upload = true;
         self.history.push(format!("Вставка {asset}"), before);
         self.log(format!("Вставлена модель: {asset}"));
     }
 
-    pub fn spawn_primitive(&mut self, item: SpawnItem) {
+    pub fn spawn_preset(&mut self, preset: PresetId) {
         if self.playing {
             return;
         }
-        let before = SceneSnapshot::capture(&self.scene, self.selected);
-        let pos = self.scene.camera.pos + self.scene.camera.forward() * 220.0;
-        let e = match item {
-            SpawnItem::Cube => Entity::block("Куб", pos, Vec3::splat(64.0), 0),
-            SpawnItem::Cylinder => {
-                let mut e = Entity::block("Цилиндр", pos, Vec3::new(48.0, 48.0, 96.0), 0);
-                e.mesh = Some(1);
-                e
-            }
-            SpawnItem::Light => {
-                let mut e = Entity::new("Свет", Kind::Light, pos);
-                e.power = 320.0;
-                e
-            }
-            SpawnItem::Spawn => Entity::new("Старт игрока", Kind::Spawn, pos),
-            SpawnItem::Door => {
-                let mut e = Entity::block("Дверь", pos, Vec3::new(16.0, 96.0, 128.0), 0);
-                e.kind = Kind::Door;
-                e.travel = Vec3::Z * 128.0;
-                e.power = 120.0;
-                e
-            }
-            SpawnItem::Trigger => {
-                let mut e = Entity::block("Триггер", pos, Vec3::splat(96.0), 0);
-                e.kind = Kind::Trigger;
-                e.solid = false;
-                e.hidden = true;
-                e
-            }
-            SpawnItem::Point => Entity::new("Точка", Kind::Point, pos),
-        };
-        let label = format!("Создание «{}»", e.name);
-        self.scene.entities.push(e);
-        let idx = self.scene.entities.len() - 1;
-        self.selected = Some(idx);
-        self.options.selected = Some(idx);
-        self.history.push(label, before);
+        let before = self.capture_snapshot();
+        let (idx, label, added_mesh) =
+            spawn_preset_into_scene(&mut self.scene, preset, &self.palette, self.snap_step);
+        if added_mesh {
+            self.needs_upload = true;
+        }
+        self.select_single(Some(idx));
+        self.history.push(label.clone(), before);
+        self.log(label);
+    }
+
+    pub fn copy_selected(&mut self) {
+        if self.playing || self.selection.is_empty() {
+            return;
+        }
+        let mut indices = self.selection.clone();
+        indices.sort_unstable();
+        self.clipboard = indices
+            .into_iter()
+            .filter_map(|i| self.scene.entities.get(i).cloned())
+            .collect();
+        self.log(format!(
+            "Скопировано объектов в буфер: {}",
+            self.clipboard.len()
+        ));
+    }
+
+    pub fn paste_clipboard(&mut self) {
+        if self.playing || self.clipboard.is_empty() {
+            return;
+        }
+        let before = self.capture_snapshot();
+        let offset = Vec3::new(
+            self.snap_step.unwrap_or(32.0),
+            self.snap_step.unwrap_or(32.0),
+            0.0,
+        );
+        let added = paste_entities_into_scene(&mut self.scene, &self.clipboard, offset);
+        self.selection = added.clone();
+        self.selected = added.last().copied();
+        self.options.selected = self.selected;
+        self.sync_anim_preview_target();
+        self.history
+            .push(format!("Вставка ({} об.)", added.len()), before);
+        self.log(format!("Вставлено объектов: {}", added.len()));
     }
 
     pub fn duplicate_selected(&mut self) {
-        if self.playing {
+        if self.playing || self.selection.is_empty() {
             return;
         }
-        let Some(idx) = self.selected.filter(|&i| i < self.scene.entities.len()) else {
-            return;
-        };
-        let before = SceneSnapshot::capture(&self.scene, self.selected);
-        let mut copy = self.scene.entities[idx].clone();
-        copy.name = format!("{} (копия)", copy.name);
-        copy.pos += Vec3::new(32.0, 32.0, 0.0);
-        self.scene.entities.push(copy);
-        let new_idx = self.scene.entities.len() - 1;
-        self.selected = Some(new_idx);
-        self.options.selected = Some(new_idx);
-        self.history.push("Дублирование", before);
+        let before = self.capture_snapshot();
+        let mut indices = self.selection.clone();
+        indices.sort_unstable();
+        let copies: Vec<Entity> = indices
+            .into_iter()
+            .filter_map(|i| self.scene.entities.get(i).cloned())
+            .collect();
+        let offset = Vec3::new(32.0, 32.0, 0.0);
+        let added = paste_entities_into_scene(&mut self.scene, &copies, offset);
+        self.selection = added.clone();
+        self.selected = added.last().copied();
+        self.options.selected = self.selected;
+        self.sync_anim_preview_target();
+        self.history
+            .push(format!("Дублирование ({})", added.len()), before);
     }
 
     pub fn delete_selected(&mut self) {
+        if self.playing || self.selection.is_empty() {
+            return;
+        }
+        let before = self.capture_snapshot();
+        let count = delete_entities_from_scene(&mut self.scene, &self.selection);
+        if count > 0 {
+            self.clear_selection();
+            self.history.push(format!("Удаление ({count} об.)"), before);
+        }
+    }
+
+    pub fn drop_selected_to_floor(&mut self) {
+        if self.playing || self.selection.is_empty() {
+            return;
+        }
+        let before = self.capture_snapshot();
+        let moved = drop_entities_to_floor(&mut self.scene, &self.selection);
+        if moved > 0 {
+            self.history.push("Прижать к полу", before);
+            self.log(format!("Прижато к полу объектов: {moved}"));
+        } else {
+            self.log("Под выбранными объектами не найдена поверхность");
+        }
+    }
+
+    pub fn align_selected_to_grid(&mut self) {
+        if self.playing || self.selection.is_empty() {
+            return;
+        }
+        let step = self.snap_step.unwrap_or(16.0).max(1.0);
+        let before = self.capture_snapshot();
+        let mut changed = false;
+        for &idx in &self.selection {
+            if let Some(e) = self.scene.entities.get_mut(idx) {
+                let snapped = snap_vec3(e.pos, step);
+                if (snapped - e.pos).length_squared() > 1e-6 {
+                    e.pos = snapped;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.history
+                .push(format!("Выравнивание по сетке ({step:.0})"), before);
+        }
+    }
+
+    pub fn reset_selected_angles(&mut self) {
+        if self.playing || self.selection.is_empty() {
+            return;
+        }
+        let before = self.capture_snapshot();
+        let mut changed = false;
+        for &idx in &self.selection {
+            if let Some(e) = self.scene.entities.get_mut(idx)
+                && e.angles != Vec3::ZERO
+            {
+                e.angles = Vec3::ZERO;
+                changed = true;
+            }
+        }
+        if changed {
+            self.history.push("Сброс углов", before);
+        }
+    }
+
+    pub fn reset_selected_scale(&mut self) {
+        if self.playing || self.selection.is_empty() {
+            return;
+        }
+        let before = self.capture_snapshot();
+        let mut changed = false;
+        for &idx in &self.selection {
+            if let Some(e) = self.scene.entities.get_mut(idx) {
+                let target = if matches!(e.mesh, Some(0 | 1)) {
+                    Vec3::splat(64.0)
+                } else {
+                    Vec3::ONE
+                };
+                if e.scale != target {
+                    e.scale = target;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.history.push("Сброс масштаба", before);
+        }
+    }
+
+    pub fn apply_camera_preset(&mut self, preset: CameraPreset) {
+        apply_camera_preset(&mut self.scene, &self.selection, preset);
+    }
+
+    pub fn apply_atmosphere_preset(&mut self, preset: AtmospherePreset) {
         if self.playing {
             return;
         }
-        let Some(idx) = self.selected.filter(|&i| i < self.scene.entities.len()) else {
-            return;
-        };
-        let before = SceneSnapshot::capture(&self.scene, self.selected);
-        let name = self.scene.entities.remove(idx).name;
-        self.selected = None;
-        self.options.selected = None;
-        self.history.push(format!("Удаление «{name}»"), before);
+        let before = self.capture_snapshot();
+        let rt_avail = self.renderer.capabilities().ray_tracing;
+        apply_atmosphere_to_scene(&mut self.scene, &mut self.options, preset, rt_avail);
+        let title = AtmospherePreset::ALL
+            .iter()
+            .find(|(p, _)| *p == preset)
+            .map_or("Атмосфера", |(_, n)| *n);
+        self.history.push(format!("Пресет «{title}»"), before);
+        self.log(format!("Применён пресет атмосферы «{title}»"));
     }
 
     pub fn focus_selected(&mut self) {
@@ -747,8 +1150,12 @@ impl StudioApp {
         if self.playing {
             return;
         }
-        if let Some(label) = self.history.undo(&mut self.scene, &mut self.selected) {
+        if let Some(label) =
+            self.history
+                .undo(&mut self.scene, &mut self.selected, &mut self.selection)
+        {
             self.options.selected = self.selected;
+            self.sync_anim_preview_target();
             self.needs_upload = true;
             self.log(format!("Отменено: {label}"));
         }
@@ -758,8 +1165,12 @@ impl StudioApp {
         if self.playing {
             return;
         }
-        if let Some(label) = self.history.redo(&mut self.scene, &mut self.selected) {
+        if let Some(label) =
+            self.history
+                .redo(&mut self.scene, &mut self.selected, &mut self.selection)
+        {
             self.options.selected = self.selected;
+            self.sync_anim_preview_target();
             self.needs_upload = true;
             self.log(format!("Повторено: {label}"));
         }
@@ -767,46 +1178,82 @@ impl StudioApp {
 
     pub fn toggle_play(&mut self, ctx: &egui::Context) {
         if self.playing {
-            self.playing = false;
-            self.sim = None;
-            self.audio_out = None;
-            if let Some((backup, sel)) = self.edit_backup.take() {
-                self.scene = backup;
-                self.selected = sel;
-                self.options.selected = sel;
-                if self.play_level_changed {
-                    self.needs_upload = true;
-                    self.play_level_changed = false;
-                }
-            }
-            if self.cursor_locked {
-                ctx.send_viewport_cmd(ViewportCommand::CursorGrab(egui::CursorGrab::None));
-                ctx.send_viewport_cmd(ViewportCommand::CursorVisible(true));
-                self.cursor_locked = false;
-            }
-            self.log("Возврат в режим редактирования");
+            self.stop_play(ctx);
         } else {
-            self.edit_backup = Some((self.scene.clone(), self.selected));
-            self.play_level_changed = false;
-            let settings = self
-                .project
-                .as_ref()
-                .map(|(p, _)| p.settings)
-                .unwrap_or_default();
-            self.sim = Some(Simulation::start_with_settings(&self.scene, &settings));
-            if self.ui_capture.is_none() {
-                self.audio_out = Some(crate::audio_out::AudioOutput::new());
-            }
-            self.playing = true;
-            self.options.selected = None;
-            self.options.grid = false;
-            if self.ui_capture.is_none() {
-                ctx.send_viewport_cmd(ViewportCommand::CursorGrab(egui::CursorGrab::Locked));
-                ctx.send_viewport_cmd(ViewportCommand::CursorVisible(false));
-                self.cursor_locked = true;
-            }
+            self.start_play(ctx, None);
+        }
+    }
+
+    pub fn start_play_from_camera(&mut self, ctx: &egui::Context) {
+        if self.playing {
+            self.stop_play(ctx);
+        }
+        let cam = self.scene.camera;
+        self.start_play(ctx, Some(cam));
+    }
+
+    fn start_play(&mut self, ctx: &egui::Context, from_camera: Option<Camera>) {
+        self.anim_preview.playing = false;
+        self.edit_backup = Some((self.scene.clone(), self.selected, self.selection.clone()));
+        self.play_level_changed = false;
+        let settings = self
+            .project
+            .as_ref()
+            .map(|(p, _)| p.settings)
+            .unwrap_or_default();
+        let mut sim = Simulation::start_with_settings(&self.scene, &settings);
+        if let Some(cam) = from_camera {
+            // Places player eyes exactly at the current editor camera position & look angles.
+            sim.player_pos = cam.pos - Vec3::Z * STAND_EYE;
+            sim.yaw = cam.yaw;
+            sim.pitch = cam.pitch.clamp(-89.0, 89.0);
+            sim.player_vel = Vec3::ZERO;
+            sim.grounded = false;
+        }
+        self.profiler.sync_from_sim(&sim);
+        self.sim = Some(sim);
+        if self.ui_capture.is_none() {
+            self.audio_out = Some(crate::audio_out::AudioOutput::new());
+        }
+        self.playing = true;
+        self.options.selected = None;
+        self.options.grid = false;
+        if self.ui_capture.is_none() {
+            ctx.send_viewport_cmd(ViewportCommand::CursorGrab(egui::CursorGrab::Locked));
+            ctx.send_viewport_cmd(ViewportCommand::CursorVisible(false));
+            self.cursor_locked = true;
+        }
+        if from_camera.is_some() {
+            self.log("Запущена игра от текущей камеры (Esc или F5 — выход)");
+        } else {
             self.log("Запущен режим игры (Esc или F5 — выход)");
         }
+    }
+
+    fn stop_play(&mut self, ctx: &egui::Context) {
+        if let Some(sim) = &self.sim {
+            self.profiler.sync_from_sim(sim);
+        }
+        self.playing = false;
+        self.sim = None;
+        self.audio_out = None;
+        if let Some((backup, sel, selection)) = self.edit_backup.take() {
+            self.scene = backup;
+            self.selected = sel;
+            self.selection = selection;
+            self.options.selected = sel;
+            self.sync_anim_preview_target();
+            if self.play_level_changed {
+                self.needs_upload = true;
+                self.play_level_changed = false;
+            }
+        }
+        if self.cursor_locked {
+            ctx.send_viewport_cmd(ViewportCommand::CursorGrab(egui::CursorGrab::None));
+            ctx.send_viewport_cmd(ViewportCommand::CursorVisible(true));
+            self.cursor_locked = false;
+        }
+        self.log("Возврат в режим редактирования");
     }
 
     fn update_play(&mut self, ctx: &egui::Context, dt: f32) {
@@ -848,12 +1295,21 @@ impl StudioApp {
             let cam = sim.camera(self.scene.camera.fov);
             out.pump(sim, &self.scene, &cam);
         }
+        self.profiler.sync_from_sim(sim);
         self.handle_play_changelevel();
         ctx.request_repaint();
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.key_pressed(Key::F5)) {
+        let (f5_shift, f5_plain) = ctx.input(|i| {
+            let pressed = i.key_pressed(Key::F5);
+            (pressed && i.modifiers.shift, pressed && !i.modifiers.shift)
+        });
+        if f5_shift {
+            self.start_play_from_camera(ctx);
+            return;
+        }
+        if f5_plain {
             self.toggle_play(ctx);
             return;
         }
@@ -867,7 +1323,26 @@ impl StudioApp {
             return;
         }
         let rmb = ctx.input(|i| i.pointer.secondary_down());
-        let (undo, redo, save, save_as, dup, del, focus, grid, q, w, e, r) = ctx.input(|i| {
+        let (
+            undo,
+            redo,
+            save,
+            save_as,
+            copy,
+            paste,
+            dup,
+            select_all,
+            align_grid,
+            drop_floor,
+            toggle_space,
+            del,
+            focus,
+            grid,
+            q,
+            w,
+            e,
+            r,
+        ) = ctx.input(|i| {
             let cmd = i.modifiers.command;
             let shift = i.modifiers.shift;
             (
@@ -875,10 +1350,16 @@ impl StudioApp {
                 (cmd && i.key_pressed(Key::Y)) || (cmd && shift && i.key_pressed(Key::Z)),
                 cmd && !shift && i.key_pressed(Key::S),
                 cmd && shift && i.key_pressed(Key::S),
+                cmd && !shift && i.key_pressed(Key::C),
+                cmd && !shift && i.key_pressed(Key::V),
                 cmd && i.key_pressed(Key::D),
+                cmd && !shift && i.key_pressed(Key::A),
+                cmd && shift && i.key_pressed(Key::G),
+                i.key_pressed(Key::End),
+                !cmd && i.key_pressed(Key::L),
                 i.key_pressed(Key::Delete),
-                i.key_pressed(Key::F),
-                i.key_pressed(Key::G),
+                !cmd && i.key_pressed(Key::F),
+                !cmd && !shift && i.key_pressed(Key::G),
                 i.key_pressed(Key::Q),
                 i.key_pressed(Key::W),
                 i.key_pressed(Key::E),
@@ -893,14 +1374,29 @@ impl StudioApp {
             self.save_scene(true);
         } else if save {
             self.save_scene(false);
+        } else if copy {
+            self.copy_selected();
+        } else if paste {
+            self.paste_clipboard();
         } else if dup {
             self.duplicate_selected();
+        } else if select_all {
+            self.select_all_visible();
+        } else if align_grid {
+            self.align_selected_to_grid();
+        } else if drop_floor {
+            self.drop_selected_to_floor();
         } else if del {
             self.delete_selected();
         } else if focus {
             self.focus_selected();
         } else if grid {
             self.options.grid = !self.options.grid;
+        } else if toggle_space && !rmb {
+            self.gizmo.space = match self.gizmo.space {
+                GizmoSpace::World => GizmoSpace::Local,
+                GizmoSpace::Local => GizmoSpace::World,
+            };
         } else if !rmb {
             if q {
                 self.gizmo.tool = viewport::Tool::Select;
@@ -924,6 +1420,128 @@ impl StudioApp {
     }
 }
 
+pub fn toggle_selection_vec(selected: &mut Option<usize>, selection: &mut Vec<usize>, idx: usize) {
+    if let Some(pos) = selection.iter().position(|&x| x == idx) {
+        selection.remove(pos);
+        if *selected == Some(idx) {
+            *selected = selection.last().copied();
+        }
+    } else {
+        selection.push(idx);
+        selection.sort_unstable();
+        selection.dedup();
+        *selected = Some(idx);
+    }
+}
+
+pub fn select_range_vec(
+    selected: &mut Option<usize>,
+    selection: &mut Vec<usize>,
+    ordered: &[usize],
+    anchor: usize,
+    target: usize,
+) {
+    let a_pos = ordered.iter().position(|&x| x == anchor);
+    let t_pos = ordered.iter().position(|&x| x == target);
+    if let (Some(a), Some(t)) = (a_pos, t_pos) {
+        let (lo, hi) = if a <= t { (a, t) } else { (t, a) };
+        selection.clear();
+        for &id in &ordered[lo..=hi] {
+            if !selection.contains(&id) {
+                selection.push(id);
+            }
+        }
+        selection.sort_unstable();
+        *selected = Some(target);
+    } else {
+        selection.clear();
+        selection.push(target);
+        *selected = Some(target);
+    }
+}
+
+pub fn paste_entities_into_scene(scene: &mut Scene, source: &[Entity], offset: Vec3) -> Vec<usize> {
+    let mut added = Vec::with_capacity(source.len());
+    for orig in source {
+        let mut copy = orig.clone();
+        copy.name = format!("{} (копия)", copy.name);
+        copy.pos += offset;
+        if let Some((_, tn)) = copy
+            .properties
+            .iter_mut()
+            .find(|(k, _)| k.eq_ignore_ascii_case("targetname"))
+            && !tn.trim().is_empty()
+        {
+            *tn = format!("{tn}_copy");
+        }
+        scene.entities.push(copy);
+        added.push(scene.entities.len() - 1);
+    }
+    added
+}
+
+pub fn delete_entities_from_scene(scene: &mut Scene, selection: &[usize]) -> usize {
+    let mut indices: Vec<usize> = selection
+        .iter()
+        .copied()
+        .filter(|&i| i < scene.entities.len())
+        .collect();
+    indices.sort_unstable();
+    indices.dedup();
+    let count = indices.len();
+    for idx in indices.into_iter().rev() {
+        scene.entities.remove(idx);
+    }
+    count
+}
+
+pub fn apply_atmosphere_to_scene(
+    scene: &mut Scene,
+    options: &mut Options,
+    preset: AtmospherePreset,
+    rt_avail: bool,
+) {
+    let sun_dir = |elev_deg: f32, azim_deg: f32| -> Vec3 {
+        let e = elev_deg.to_radians();
+        let a = azim_deg.to_radians();
+        Vec3::new(e.cos() * a.cos(), e.cos() * a.sin(), e.sin()).normalize()
+    };
+    match preset {
+        AtmospherePreset::Day => {
+            scene.sun = sun_dir(48.0, -38.0);
+            scene.sunlight = 2.5;
+            scene.haze = 0.00007;
+            options.exposure = 1.05;
+        }
+        AtmospherePreset::SunsetCity17 => {
+            scene.sun = sun_dir(14.0, 142.0);
+            scene.sunlight = 2.15;
+            scene.haze = 0.00028;
+            options.exposure = 1.15;
+        }
+        AtmospherePreset::Night => {
+            scene.sun = sun_dir(28.0, -130.0);
+            scene.sunlight = 0.42;
+            scene.haze = 0.00038;
+            options.exposure = 0.85;
+        }
+        AtmospherePreset::StudioRtx => {
+            scene.sun = sun_dir(56.0, -52.0);
+            scene.sunlight = 2.85;
+            scene.haze = 0.00002;
+            options.exposure = 1.0;
+            if rt_avail {
+                options.rtx_shadows = true;
+                options.rtx_reflections = true;
+                options.rtx_gi = true;
+                if options.upscale == UpscaleMode::Off {
+                    options.upscale = UpscaleMode::TaauNative;
+                }
+            }
+        }
+    }
+}
+
 impl eframe::App for StudioApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -938,11 +1556,14 @@ impl eframe::App for StudioApp {
                 self.frame_ms * 0.9 + ms * 0.1
             };
             self.fps = 1000.0 / self.frame_ms.max(0.01);
+            self.profiler.push_frame(dt);
         }
 
         self.handle_shortcuts(&ctx);
         if self.playing {
             self.update_play(&ctx, dt);
+        } else {
+            self.update_anim_preview(&ctx, dt);
         }
         self.update_title(&ctx);
 
@@ -953,24 +1574,24 @@ impl eframe::App for StudioApp {
         let mut show_bottom = self.show_bottom;
         egui::Panel::bottom("bottom_panel")
             .resizable(true)
-            .default_size(185.0)
-            .min_size(110.0)
+            .default_size(195.0)
+            .min_size(120.0)
             .show_collapsible(ui, &mut show_bottom, |ui| panels::bottom_panel(self, ui));
         self.show_bottom = show_bottom;
 
         let mut show_left = self.show_left;
         egui::Panel::left("hierarchy")
             .resizable(true)
-            .default_size(255.0)
-            .min_size(175.0)
-            .show_collapsible(ui, &mut show_left, |ui| panels::hierarchy_panel(self, ui));
+            .default_size(270.0)
+            .min_size(190.0)
+            .show_collapsible(ui, &mut show_left, |ui| panels::left_panel(self, ui));
         self.show_left = show_left;
 
         let mut show_right = self.show_right;
         egui::Panel::right("inspector")
             .resizable(true)
-            .default_size(315.0)
-            .min_size(220.0)
+            .default_size(335.0)
+            .min_size(240.0)
             .show_collapsible(ui, &mut show_right, |ui| panels::inspector_panel(self, ui));
         self.show_right = show_right;
 
@@ -1035,4 +1656,54 @@ pub(super) fn run(args: &Args, scene: Scene) -> Result<()> {
         Box::new(move |cc| Ok(Box::new(StudioApp::new(cc, scene, &args_owned)?))),
     )
     .map_err(|e| anyhow::anyhow!("Ошибка запуска Xsource Studio: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_select_toggle_and_range_work() {
+        let mut selected = Some(1);
+        let mut selection = vec![1];
+        toggle_selection_vec(&mut selected, &mut selection, 3);
+        assert_eq!(selection, vec![1, 3]);
+        assert_eq!(selected, Some(3));
+
+        toggle_selection_vec(&mut selected, &mut selection, 3);
+        assert_eq!(selection, vec![1]);
+        assert_eq!(selected, Some(1));
+
+        let ordered = vec![0, 1, 2, 3, 4];
+        select_range_vec(&mut selected, &mut selection, &ordered, 1, 4);
+        assert_eq!(selection, vec![1, 2, 3, 4]);
+        assert_eq!(selected, Some(4));
+    }
+
+    #[test]
+    fn paste_and_batch_delete_preserve_scene_integrity() {
+        let mut scene = Scene::empty_level();
+        let initial = scene.entities.len();
+        let clip = scene.entities.clone();
+        let added = paste_entities_into_scene(&mut scene, &clip, Vec3::new(32.0, 0.0, 0.0));
+        assert_eq!(added.len(), initial);
+        assert_eq!(scene.entities.len(), initial * 2);
+
+        let removed = delete_entities_from_scene(&mut scene, &added);
+        assert_eq!(removed, initial);
+        assert_eq!(scene.entities.len(), initial);
+        scene.validate().expect("scene valid after paste/delete");
+    }
+
+    #[test]
+    fn atmosphere_presets_set_valid_sun_and_rtx() {
+        let mut scene = Scene::empty_level();
+        let mut opts = Options::default();
+        for (preset, _) in AtmospherePreset::ALL {
+            apply_atmosphere_to_scene(&mut scene, &mut opts, preset, true);
+            assert!((scene.sun.length() - 1.0).abs() < 1e-4);
+            assert!(scene.sunlight > 0.0);
+        }
+        assert!(opts.rtx_enabled());
+    }
 }

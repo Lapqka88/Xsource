@@ -1,0 +1,289 @@
+//! Shared Play-mode HUD rendered in both Xsource Studio and standalone xsource-player.
+//! Pure egui::Painter drawing with Cyrillic/ASCII labels (zero tofu glyphs).
+use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Stroke};
+use xsource::{Scene, sim::Simulation};
+
+// Premultiplied equivalent of rgba(14, 18, 23, 210).
+const BG_HUD: Color32 = Color32::from_rgba_premultiplied(12, 15, 19, 210);
+const BORDER_HUD: Color32 = Color32::from_rgb(0x32, 0x39, 0x44);
+const HEV_AMBER: Color32 = Color32::from_rgb(0xf4, 0xaa, 0x36);
+const HEV_LOW: Color32 = Color32::from_rgb(0xe8, 0x48, 0x42);
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xe8, 0xee, 0xf4);
+const TEXT_MUTED: Color32 = Color32::from_rgb(0x9a, 0xa5, 0xb2);
+const ACCENT: Color32 = Color32::from_rgb(0xe4, 0x7a, 0x2e);
+
+/// Renders the full in-game HUD overlay (fade, crosshair, HEV health bar, captions, prompts, controls).
+pub fn draw_play_hud(
+    painter: &Painter,
+    rect: Rect,
+    scene: &Scene,
+    sim: Option<&Simulation>,
+    paused: bool,
+    exit_hint: &str,
+) {
+    let c = rect.center();
+    if let Some(sim) = sim {
+        let fade = sim.screen_fade;
+        if fade[3] > 0.005 {
+            let color = Color32::from_rgba_unmultiplied(
+                (fade[0].clamp(0.0, 1.0) * 255.0) as u8,
+                (fade[1].clamp(0.0, 1.0) * 255.0) as u8,
+                (fade[2].clamp(0.0, 1.0) * 255.0) as u8,
+                (fade[3].clamp(0.0, 1.0) * 255.0) as u8,
+            );
+            painter.rect_filled(rect, 0.0, color);
+        }
+    }
+
+    let in_cutscene = sim.is_some_and(Simulation::in_cutscene_camera);
+    let interactive = sim.is_some_and(|s| s.prompt.is_some() || s.held_prop.is_some());
+    if !in_cutscene && !paused {
+        draw_crosshair(painter, c, interactive);
+    }
+
+    let Some(sim) = sim else {
+        return;
+    };
+
+    // Centered/positioned game_text HUD message
+    if let Some(msg) = &sim.hud_message {
+        let mx = if msg.x < 0.0 {
+            c.x
+        } else {
+            rect.left() + msg.x.clamp(0.05, 0.95) * rect.width()
+        };
+        let my = if msg.y < 0.0 {
+            c.y - 36.0
+        } else {
+            rect.top() + msg.y.clamp(0.08, 0.9) * rect.height()
+        };
+        let fg = Color32::from_rgb(msg.color[0], msg.color[1], msg.color[2]);
+        let galley = painter.layout(
+            msg.text.clone(),
+            FontId::proportional(15.0),
+            fg,
+            (rect.width() * 0.72).max(240.0),
+        );
+        let bg = Rect::from_center_size(Pos2::new(mx, my), galley.size() + egui::vec2(24.0, 14.0));
+        painter.rect_filled(bg, 6.0, BG_HUD);
+        painter.rect_stroke(
+            bg,
+            6.0,
+            Stroke::new(1.0, BORDER_HUD),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(bg.min + egui::vec2(12.0, 7.0), galley, fg);
+    }
+
+    // Bottom-left HL2-style HEV / Health & status readout
+    if !in_cutscene && !paused {
+        draw_vital_panel(painter, rect, scene, sim);
+    }
+
+    // Subtitles stack
+    if !sim.subtitles.is_empty() && !paused {
+        let mut y = rect.bottom()
+            - if sim.prompt.is_some() && !in_cutscene {
+                96.0
+            } else {
+                64.0
+            };
+        for sub in sim.subtitles.iter().rev() {
+            let text = if let Some(sp) = &sub.speaker {
+                format!("{sp}: {}", sub.text)
+            } else {
+                sub.text.clone()
+            };
+            let galley = painter.layout(
+                text,
+                FontId::proportional(13.0),
+                TEXT_PRIMARY,
+                (rect.width() * 0.68).max(240.0),
+            );
+            let size = galley.size() + egui::vec2(20.0, 10.0);
+            let bg = Rect::from_center_size(Pos2::new(c.x, y - size.y * 0.5), size);
+            painter.rect_filled(bg, 5.0, BG_HUD);
+            painter.rect_stroke(
+                bg,
+                5.0,
+                Stroke::new(1.0, BORDER_HUD),
+                egui::StrokeKind::Inside,
+            );
+            painter.galley(bg.min + egui::vec2(10.0, 5.0), galley, TEXT_PRIMARY);
+            y -= size.y + 6.0;
+        }
+    }
+
+    // Interaction prompt
+    if let Some(prompt) = &sim.prompt
+        && !paused
+        && !in_cutscene
+    {
+        draw_badge_centered(
+            painter,
+            Pos2::new(c.x, rect.bottom() - 56.0),
+            prompt,
+            ACCENT,
+        );
+    }
+
+    // Bottom control hints
+    let controls = if in_cutscene {
+        format!("Камера сцены  •  {exit_hint}")
+    } else if sim.noclip {
+        format!(
+            "WASD — полёт  •  Пробел/Ctrl — вверх/вниз  •  Shift — быстро  •  E — действие  •  ЛКМ — бросить  •  V — ходьба  •  {exit_hint}"
+        )
+    } else {
+        format!(
+            "WASD — ход  •  Пробел — прыжок  •  Shift — бег  •  Ctrl — присед  •  E — действие  •  ЛКМ — бросить  •  V — полёт  •  {exit_hint}"
+        )
+    };
+    draw_badge_centered(
+        painter,
+        Pos2::new(c.x, rect.bottom() - 22.0),
+        &controls,
+        BORDER_HUD,
+    );
+}
+
+fn draw_crosshair(painter: &Painter, c: Pos2, interactive: bool) {
+    let color = if interactive {
+        HEV_AMBER
+    } else {
+        Color32::from_rgba_unmultiplied(245, 248, 250, 215)
+    };
+    let gap = if interactive { 3.5 } else { 2.5 };
+    let len = if interactive { 8.5 } else { 7.0 };
+    let stroke = Stroke::new(if interactive { 1.8 } else { 1.5 }, color);
+    painter.line_segment([c - egui::vec2(len, 0.0), c - egui::vec2(gap, 0.0)], stroke);
+    painter.line_segment([c + egui::vec2(gap, 0.0), c + egui::vec2(len, 0.0)], stroke);
+    painter.line_segment([c - egui::vec2(0.0, len), c - egui::vec2(0.0, gap)], stroke);
+    painter.line_segment([c + egui::vec2(0.0, gap), c + egui::vec2(0.0, len)], stroke);
+    if interactive {
+        painter.circle_filled(c, 1.4, HEV_AMBER);
+    }
+}
+
+fn draw_vital_panel(painter: &Painter, rect: Rect, scene: &Scene, sim: &Simulation) {
+    let hp = sim.health.clamp(0.0, 999.0);
+    let hp_color = if hp <= 25.0 { HEV_LOW } else { HEV_AMBER };
+
+    let panel_w = 152.0;
+    let panel_h = 48.0;
+    let base_y = rect.bottom() - 48.0;
+    let box_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 14.0, base_y - panel_h),
+        egui::vec2(panel_w, panel_h),
+    );
+    painter.rect_filled(box_rect, 5.0, BG_HUD);
+    painter.rect_stroke(
+        box_rect,
+        5.0,
+        Stroke::new(1.0, hp_color.linear_multiply(0.55)),
+        egui::StrokeKind::Inside,
+    );
+
+    // Small vector cross icon (medical / vitality)
+    let icon_c = Pos2::new(box_rect.left() + 18.0, box_rect.top() + 20.0);
+    painter.rect_filled(
+        Rect::from_center_size(icon_c, egui::vec2(10.0, 3.2)),
+        1.0,
+        hp_color,
+    );
+    painter.rect_filled(
+        Rect::from_center_size(icon_c, egui::vec2(3.2, 10.0)),
+        1.0,
+        hp_color,
+    );
+
+    painter.text(
+        Pos2::new(box_rect.left() + 30.0, box_rect.top() + 8.0),
+        Align2::LEFT_TOP,
+        "ЗДОРОВЬЕ",
+        FontId::proportional(10.0),
+        TEXT_MUTED,
+    );
+    painter.text(
+        Pos2::new(box_rect.right() - 10.0, box_rect.top() + 18.0),
+        Align2::RIGHT_CENTER,
+        format!("{:.0}", hp.round()),
+        FontId::proportional(22.0),
+        hp_color,
+    );
+
+    // Progress bar along bottom of vitality panel
+    let bar_bg = Rect::from_min_max(
+        Pos2::new(box_rect.left() + 10.0, box_rect.bottom() - 10.0),
+        Pos2::new(box_rect.right() - 10.0, box_rect.bottom() - 5.0),
+    );
+    painter.rect_filled(
+        bar_bg,
+        2.0,
+        Color32::from_rgba_unmultiplied(45, 52, 62, 200),
+    );
+    let frac = (hp / 100.0).clamp(0.0, 1.0);
+    let bar_fg = Rect::from_min_max(
+        bar_bg.min,
+        Pos2::new(bar_bg.left() + bar_bg.width() * frac, bar_bg.bottom()),
+    );
+    painter.rect_filled(bar_fg, 2.0, hp_color);
+
+    // Status pills above vitality panel (noclip, crouch, held prop, soundscape)
+    let mut pill_y = box_rect.top() - 8.0;
+    if let Some(prop_idx) = sim.held_prop {
+        let prop_name = scene
+            .entities
+            .get(prop_idx)
+            .map(|e| e.name.as_str())
+            .unwrap_or("Предмет");
+        pill_y = draw_left_pill(
+            painter,
+            Pos2::new(box_rect.left(), pill_y),
+            &format!("В руках: {prop_name}  •  ЛКМ — бросить"),
+            HEV_AMBER,
+        );
+    }
+    if sim.noclip {
+        pill_y = draw_left_pill(
+            painter,
+            Pos2::new(box_rect.left(), pill_y),
+            "РЕЖИМ ПОЛЁТА (NOCLIP)",
+            Color32::from_rgb(0x5c, 0xc9, 0x6b),
+        );
+    } else if sim.crouching {
+        pill_y = draw_left_pill(
+            painter,
+            Pos2::new(box_rect.left(), pill_y),
+            "ПРИСЕД",
+            TEXT_MUTED,
+        );
+    }
+    if let Some(sc) = &sim.active_soundscape {
+        let _ = draw_left_pill(
+            painter,
+            Pos2::new(box_rect.left(), pill_y),
+            &format!("Звуковая зона: {sc}"),
+            BORDER_HUD,
+        );
+    }
+}
+
+fn draw_left_pill(painter: &Painter, bottom_left: Pos2, text: &str, border: Color32) -> f32 {
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(11.0), TEXT_PRIMARY);
+    let size = galley.size() + egui::vec2(14.0, 7.0);
+    let bg = Rect::from_min_size(Pos2::new(bottom_left.x, bottom_left.y - size.y), size);
+    painter.rect_filled(bg, 4.0, BG_HUD);
+    painter.rect_stroke(bg, 4.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    painter.galley(bg.min + egui::vec2(7.0, 3.5), galley, TEXT_PRIMARY);
+    bg.top() - 5.0
+}
+
+pub fn draw_badge_centered(painter: &Painter, center: Pos2, text: &str, border: Color32) {
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(12.0), TEXT_PRIMARY);
+    let size = galley.size() + egui::vec2(18.0, 10.0);
+    let bg = Rect::from_center_size(center, size);
+    painter.rect_filled(bg, 5.0, BG_HUD);
+    painter.rect_stroke(bg, 5.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    painter.galley(bg.min + egui::vec2(9.0, 5.0), galley, TEXT_PRIMARY);
+}

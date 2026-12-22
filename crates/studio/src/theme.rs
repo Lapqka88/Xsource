@@ -13,6 +13,10 @@ pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xe6, 0xeb, 0xf0);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x8e, 0x99, 0xa6);
 pub const PLAY_GREEN: Color32 = Color32::from_rgb(0x39, 0x9e, 0x5a);
 pub const STOP_RED: Color32 = Color32::from_rgb(0xc9, 0x4b, 0x45);
+pub const IO_OUT: Color32 = Color32::from_rgb(0x4a, 0xc6, 0xe8);
+pub const IO_IN: Color32 = Color32::from_rgb(0x62, 0xc9, 0x7b);
+pub const IO_PATH: Color32 = Color32::from_rgb(0xf4, 0xb9, 0x42);
+pub const IO_PARENT: Color32 = Color32::from_rgb(0xb8, 0x86, 0xf2);
 
 pub fn apply(ctx: &egui::Context) {
     let mut visuals = Visuals::dark();

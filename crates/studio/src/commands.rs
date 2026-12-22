@@ -1,4 +1,4 @@
-//! Snapshot-based Undo/Redo history for editor actions and gizmo drags.
+//! Snapshot-based Undo/Redo history for editor actions, multi-selection and gizmo drags.
 use xsource::{Entity, Material, Scene, Vec3};
 
 const DEFAULT_LIMIT: usize = 100;
@@ -11,27 +11,63 @@ pub struct SceneSnapshot {
     pub sunlight: f32,
     pub haze: f32,
     pub selected: Option<usize>,
+    pub selection: Vec<usize>,
 }
 
 impl SceneSnapshot {
-    pub fn capture(scene: &Scene, selected: Option<usize>) -> Self {
+    pub fn capture(scene: &Scene, selected: Option<usize>, selection: &[usize]) -> Self {
+        let mut sel: Vec<usize> = selection
+            .iter()
+            .copied()
+            .filter(|&i| i < scene.entities.len())
+            .collect();
+        if let Some(primary) = selected.filter(|&i| i < scene.entities.len())
+            && !sel.contains(&primary)
+        {
+            sel.push(primary);
+        }
+        sel.sort_unstable();
+        sel.dedup();
         Self {
             entities: scene.entities.clone(),
             materials: scene.materials.clone(),
             sun: scene.sun,
             sunlight: scene.sunlight,
             haze: scene.haze,
-            selected,
+            selected: selected.filter(|&i| i < scene.entities.len()),
+            selection: sel,
         }
     }
 
-    pub fn apply(self, scene: &mut Scene, selected: &mut Option<usize>) {
+    pub fn apply(
+        self,
+        scene: &mut Scene,
+        selected: &mut Option<usize>,
+        selection: &mut Vec<usize>,
+    ) {
         scene.entities = self.entities;
         scene.materials = self.materials;
         scene.sun = self.sun;
         scene.sunlight = self.sunlight;
         scene.haze = self.haze;
-        *selected = self.selected.filter(|&i| i < scene.entities.len());
+        let len = scene.entities.len();
+        selection.clear();
+        for idx in self.selection {
+            if idx < len && !selection.contains(&idx) {
+                selection.push(idx);
+            }
+        }
+        selection.sort_unstable();
+        *selected = self
+            .selected
+            .filter(|&i| i < len)
+            .or_else(|| selection.last().copied());
+        if let Some(primary) = *selected
+            && !selection.contains(&primary)
+        {
+            selection.push(primary);
+            selection.sort_unstable();
+        }
     }
 }
 
@@ -83,22 +119,32 @@ impl History {
         }
     }
 
-    pub fn undo(&mut self, scene: &mut Scene, selected: &mut Option<usize>) -> Option<String> {
+    pub fn undo(
+        &mut self,
+        scene: &mut Scene,
+        selected: &mut Option<usize>,
+        selection: &mut Vec<usize>,
+    ) -> Option<String> {
         self.pending_drag = None;
         let (label, prev) = self.undo.pop()?;
-        let current = SceneSnapshot::capture(scene, *selected);
+        let current = SceneSnapshot::capture(scene, *selected, selection);
         self.redo.push((label.clone(), current));
-        prev.apply(scene, selected);
+        prev.apply(scene, selected, selection);
         self.dirty = true;
         Some(label)
     }
 
-    pub fn redo(&mut self, scene: &mut Scene, selected: &mut Option<usize>) -> Option<String> {
+    pub fn redo(
+        &mut self,
+        scene: &mut Scene,
+        selected: &mut Option<usize>,
+        selection: &mut Vec<usize>,
+    ) -> Option<String> {
         self.pending_drag = None;
         let (label, next) = self.redo.pop()?;
-        let current = SceneSnapshot::capture(scene, *selected);
+        let current = SceneSnapshot::capture(scene, *selected, selection);
         self.push_undo(label.clone(), current);
-        next.apply(scene, selected);
+        next.apply(scene, selected, selection);
         self.dirty = true;
         Some(label)
     }
@@ -147,48 +193,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn push_undo_redo_restores_state_and_selection() {
+    fn push_undo_redo_restores_state_and_multi_selection() {
         let mut scene = Scene::empty_level();
         let mut selected = Some(0);
+        let mut selection = vec![0, 1];
         let mut history = History::default();
 
-        let before = SceneSnapshot::capture(&scene, selected);
+        let before = SceneSnapshot::capture(&scene, selected, &selection);
         scene.entities[0].pos = Vec3::new(100.0, 20.0, 30.0);
         selected = Some(1);
+        selection = vec![1];
         history.push("Move", before);
 
         assert!(history.is_dirty());
         assert_eq!(
-            history.undo(&mut scene, &mut selected).as_deref(),
+            history
+                .undo(&mut scene, &mut selected, &mut selection)
+                .as_deref(),
             Some("Move")
         );
         assert_eq!(scene.entities[0].pos, Vec3::NEG_Z * 8.0);
         assert_eq!(selected, Some(0));
+        assert_eq!(selection, vec![0, 1]);
 
         assert_eq!(
-            history.redo(&mut scene, &mut selected).as_deref(),
+            history
+                .redo(&mut scene, &mut selected, &mut selection)
+                .as_deref(),
             Some("Move")
         );
         assert_eq!(scene.entities[0].pos, Vec3::new(100.0, 20.0, 30.0));
         assert_eq!(selected, Some(1));
+        assert_eq!(selection, vec![1]);
     }
 
     #[test]
     fn drag_coalesces_into_single_undo() {
         let mut scene = Scene::empty_level();
         let mut selected = Some(0);
+        let mut selection = vec![0];
         let mut history = History::default();
 
-        let before = SceneSnapshot::capture(&scene, selected);
+        let before = SceneSnapshot::capture(&scene, selected, &selection);
         history.begin_drag("Drag", before);
         scene.entities[0].pos.x = 10.0;
-        let ignored = SceneSnapshot::capture(&scene, selected);
+        let ignored = SceneSnapshot::capture(&scene, selected, &selection);
         history.begin_drag("Drag", ignored);
         scene.entities[0].pos.x = 42.0;
         history.commit_drag(true);
 
         assert_eq!(
-            history.undo(&mut scene, &mut selected).as_deref(),
+            history
+                .undo(&mut scene, &mut selected, &mut selection)
+                .as_deref(),
             Some("Drag")
         );
         assert_eq!(scene.entities[0].pos.x, 0.0);
@@ -199,15 +256,16 @@ mod tests {
     fn new_push_clears_redo_stack() {
         let mut scene = Scene::empty_level();
         let mut selected = Some(0);
+        let mut selection = vec![0];
         let mut history = History::default();
 
-        let b1 = SceneSnapshot::capture(&scene, selected);
+        let b1 = SceneSnapshot::capture(&scene, selected, &selection);
         scene.entities[0].pos.x = 10.0;
         history.push("A", b1);
-        history.undo(&mut scene, &mut selected);
+        history.undo(&mut scene, &mut selected, &mut selection);
         assert!(history.can_redo());
 
-        let b2 = SceneSnapshot::capture(&scene, selected);
+        let b2 = SceneSnapshot::capture(&scene, selected, &selection);
         scene.entities[0].pos.x = 20.0;
         history.push("B", b2);
         assert!(!history.can_redo());
@@ -217,21 +275,30 @@ mod tests {
     fn history_respects_limit() {
         let mut scene = Scene::empty_level();
         let mut selected = Some(0);
+        let mut selection = vec![0];
         let mut history = History::new(2);
 
         for i in 0..4 {
-            let b = SceneSnapshot::capture(&scene, selected);
+            let b = SceneSnapshot::capture(&scene, selected, &selection);
             scene.entities[0].pos.x = i as f32 + 1.0;
             history.push(format!("Step {i}"), b);
         }
         assert_eq!(
-            history.undo(&mut scene, &mut selected).as_deref(),
+            history
+                .undo(&mut scene, &mut selected, &mut selection)
+                .as_deref(),
             Some("Step 3")
         );
         assert_eq!(
-            history.undo(&mut scene, &mut selected).as_deref(),
+            history
+                .undo(&mut scene, &mut selected, &mut selection)
+                .as_deref(),
             Some("Step 2")
         );
-        assert!(history.undo(&mut scene, &mut selected).is_none());
+        assert!(
+            history
+                .undo(&mut scene, &mut selected, &mut selection)
+                .is_none()
+        );
     }
 }

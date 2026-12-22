@@ -1,11 +1,13 @@
-//! Standalone Xsource game runtime (no editor UI).
+//! Standalone Xsource game runtime (no editor UI) with HL2-ready HUD, Pause RTX/TAAU & level selector.
 #[path = "../audio_out.rs"]
 mod audio_out;
+#[path = "../play_hud.rs"]
+mod play_hud;
 
 use anyhow::{Context, Result, bail, ensure};
 use eframe::egui::{
-    self, Color32, CornerRadius, FontId, Key, Pos2, Rect, RichText, Stroke, ViewportCommand,
-    Visuals,
+    self, Color32, CornerRadius, FontId, Key, Pos2, Rect, RichText, ScrollArea, Stroke,
+    ViewportCommand, Visuals,
 };
 use eframe::egui_wgpu;
 use std::{
@@ -21,13 +23,17 @@ use xsource::{
     project::{GameSettings, PROJECT_FILE, Project},
     sim::{PlayerInput, Simulation},
 };
-use xsource_renderer::{Options, Renderer, Stats};
+use xsource_renderer::{Options, Renderer, Stats, UpscaleMode};
 
 #[derive(Clone)]
 struct Args {
     target: Option<PathBuf>,
+    mounts: Vec<PathBuf>,
     level: Option<String>,
     size: [u32; 2],
+    rtx: bool,
+    rtx_relight: bool,
+    upscale: Option<UpscaleMode>,
     ui_capture: Option<PathBuf>,
 }
 
@@ -35,8 +41,12 @@ impl Default for Args {
     fn default() -> Self {
         Self {
             target: None,
+            mounts: Vec::new(),
             level: None,
             size: [1440, 900],
+            rtx: false,
+            rtx_relight: false,
+            upscale: None,
             ui_capture: None,
         }
     }
@@ -51,7 +61,19 @@ fn parse_args() -> Result<Args> {
                 .with_context(|| format!("{arg} требует значение"))
         };
         match arg.as_str() {
+            "--mount" => a.mounts.push(value()?.into()),
             "--level" => a.level = Some(value()?),
+            "--rtx" => a.rtx = true,
+            "--rtx-relight" => {
+                a.rtx = true;
+                a.rtx_relight = true;
+            }
+            "--upscale" => {
+                let mode = value()?;
+                a.upscale = Some(UpscaleMode::from_cli(&mode).context(
+                    "Используйте --upscale off|native|quality|balanced|performance|ultra",
+                )?);
+            }
             "--ui-capture" => a.ui_capture = Some(value()?.into()),
             "--size" => {
                 let text = value()?;
@@ -66,7 +88,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [PROJECT_OR_SCENE] [--level ID] [--size WxH] [--ui-capture FILE.png]",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [PROJECT_OR_SCENE] [--mount GAME_DIR] [--level ID] [--rtx] [--rtx-relight] [--upscale MODE] [--size WxH] [--ui-capture FILE.png]",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -80,7 +102,20 @@ fn parse_args() -> Result<Args> {
 
 type LoadedProject = (Project, PathBuf);
 
-fn discover_initial(args: &Args) -> Result<(Option<LoadedProject>, Scene, usize)> {
+fn discover_initial(args: &Args) -> Result<(Option<LoadedProject>, Scene, usize, Vec<String>)> {
+    let mut mounted_maps = Vec::new();
+    if !args.mounts.is_empty() {
+        let mut fs = import::Content::default();
+        for m in &args.mounts {
+            let _ = fs.mount(m);
+        }
+        mounted_maps = fs
+            .list()
+            .into_iter()
+            .filter(|s| s.ends_with(".bsp") || s.ends_with(".vmf"))
+            .collect();
+    }
+
     let target = args.target.clone().or_else(|| {
         let exe_manifest = std::env::current_exe()
             .ok()
@@ -95,7 +130,7 @@ fn discover_initial(args: &Args) -> Result<(Option<LoadedProject>, Scene, usize)
     });
 
     let Some(path) = target else {
-        return Ok((None, xsource::demo(), 0));
+        return Ok((None, xsource::demo(), 0, mounted_maps));
     };
 
     if path.is_dir()
@@ -115,11 +150,19 @@ fn discover_initial(args: &Args) -> Result<(Option<LoadedProject>, Scene, usize)
             .unwrap_or(0);
         let scene_path = project.level_path(&dir, &project.levels[idx].scene_file)?;
         let scene = Scene::load(&scene_path)?;
-        return Ok((Some((project, dir)), scene, idx));
+        return Ok((Some((project, dir)), scene, idx, mounted_maps));
     }
 
-    let scene = import::load(&path, &[])?;
-    Ok((None, scene, 0))
+    let scene = if path.is_file() {
+        import::load(&path, &args.mounts)?
+    } else {
+        let mut fs = import::Content::default();
+        for m in &args.mounts {
+            fs.mount(m)?;
+        }
+        import::open(fs, &path.to_string_lossy())?
+    };
+    Ok((None, scene, 0, mounted_maps))
 }
 
 struct PlayerApp {
@@ -129,6 +172,9 @@ struct PlayerApp {
     gpu_name: String,
 
     project: Option<(Project, PathBuf)>,
+    mounts: Vec<PathBuf>,
+    mounted_maps: Vec<String>,
+    map_search: String,
     level_idx: usize,
     settings: GameSettings,
     scene: Scene,
@@ -159,6 +205,7 @@ impl PlayerApp {
         project: Option<(Project, PathBuf)>,
         mut scene: Scene,
         level_idx: usize,
+        mounted_maps: Vec<String>,
         args: &Args,
     ) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let mut visuals = Visuals::dark();
@@ -175,7 +222,33 @@ impl PlayerApp {
         let info = render_state.adapter.get_info();
         let gpu_name = info.name.clone();
         let mut renderer = Renderer::new(&render_state.device, &render_state.queue, &info);
-        renderer.resize_scaled([800, 600], xsource_renderer::UpscaleMode::Off);
+
+        let settings = project
+            .as_ref()
+            .map(|(p, _)| p.settings)
+            .unwrap_or_default();
+        scene.camera.fov = settings.fov;
+        let rt_avail = renderer.capabilities().ray_tracing;
+        let rtx_on = args.rtx && rt_avail;
+        let upscale = args.upscale.unwrap_or(if rtx_on {
+            UpscaleMode::TaauNative
+        } else {
+            UpscaleMode::Off
+        });
+        let options = Options {
+            shadows: settings.shadows,
+            ao: settings.ao,
+            aa: settings.aa,
+            exposure: settings.exposure,
+            rtx_shadows: rtx_on,
+            rtx_reflections: rtx_on,
+            rtx_gi: rtx_on,
+            rtx_relight: rtx_on && args.rtx_relight,
+            upscale,
+            ..Default::default()
+        };
+
+        renderer.resize_scaled([800, 600], options.upscale);
         renderer.upload(&scene)?;
         let tex_id = render_state.renderer.write().register_native_texture(
             &render_state.device,
@@ -183,18 +256,6 @@ impl PlayerApp {
             wgpu::FilterMode::Linear,
         );
 
-        let settings = project
-            .as_ref()
-            .map(|(p, _)| p.settings)
-            .unwrap_or_default();
-        scene.camera.fov = settings.fov;
-        let options = Options {
-            shadows: settings.shadows,
-            ao: settings.ao,
-            aa: settings.aa,
-            exposure: settings.exposure,
-            ..Default::default()
-        };
         let sim = Simulation::start_with_settings(&scene, &settings);
         let audio_out = args.ui_capture.is_none().then(audio_out::AudioOutput::new);
 
@@ -219,6 +280,9 @@ impl PlayerApp {
             tex_id,
             gpu_name,
             project,
+            mounts: args.mounts.clone(),
+            mounted_maps,
+            map_search: String::new(),
             level_idx,
             settings,
             scene,
@@ -278,9 +342,11 @@ impl PlayerApp {
                     self.notice = Some((format!("Ошибка GPU: {e}"), Instant::now()));
                     return;
                 }
+                let prev_vol = self.sim.audio.master_volume;
                 self.scene = scene;
                 self.level_idx = idx;
                 self.sim = Simulation::start_with_settings(&self.scene, &self.settings);
+                self.sim.audio.master_volume = prev_vol;
                 self.notice = Some((format!("Уровень: «{}»", entry.title), Instant::now()));
                 ctx.send_viewport_cmd(ViewportCommand::Title(format!(
                     "{} — {}",
@@ -293,11 +359,44 @@ impl PlayerApp {
         }
     }
 
+    fn load_mounted_map(&mut self, ctx: &egui::Context, asset: &str) {
+        let mut fs = import::Content::default();
+        for m in &self.mounts {
+            if let Err(e) = fs.mount(m) {
+                self.notice = Some((format!("Ошибка контента: {e}"), Instant::now()));
+                return;
+            }
+        }
+        match import::open(fs, asset) {
+            Ok(mut scene) => {
+                scene.camera.fov = self.settings.fov;
+                if let Err(e) = self.renderer.upload(&scene) {
+                    self.notice = Some((format!("Ошибка GPU: {e}"), Instant::now()));
+                    return;
+                }
+                let prev_vol = self.sim.audio.master_volume;
+                self.scene = scene;
+                self.sim = Simulation::start_with_settings(&self.scene, &self.settings);
+                self.sim.audio.master_volume = prev_vol;
+                self.notice = Some((format!("Карта: «{}»", self.scene.name), Instant::now()));
+                ctx.send_viewport_cmd(ViewportCommand::Title(format!(
+                    "Xsource Player — {}",
+                    self.scene.name
+                )));
+            }
+            Err(e) => {
+                self.notice = Some((format!("Не удалось загрузить {asset}: {e}"), Instant::now()));
+            }
+        }
+    }
+
     fn restart_level(&mut self, ctx: &egui::Context) {
         if self.project.is_some() {
             self.load_level_index(ctx, self.level_idx);
         } else {
+            let prev_vol = self.sim.audio.master_volume;
             self.sim = Simulation::start_with_settings(&self.scene, &self.settings);
+            self.sim.audio.master_volume = prev_vol;
             self.notice = Some(("Уровень перезапущен".into(), Instant::now()));
         }
     }
@@ -306,6 +405,8 @@ impl PlayerApp {
         let Some(next_name) = self.sim.next_level.take() else {
             return;
         };
+        // Integration hook: once hl2-gameplay merges, capture `changelevel_landmark` & call
+        // `carry_player_state_from` + `apply_landmark_transition` after loading the target level.
         let found = self.project.as_ref().and_then(|(p, _)| {
             p.levels.iter().position(|l| {
                 l.id.eq_ignore_ascii_case(&next_name)
@@ -319,12 +420,29 @@ impl PlayerApp {
         });
         if let Some(idx) = found {
             self.load_level_index(ctx, idx);
-        } else {
-            self.notice = Some((
-                format!("Переход на «{next_name}» не найден в проекте"),
-                Instant::now(),
-            ));
+            return;
         }
+        if !self.mounted_maps.is_empty() {
+            let wanted_bsp = format!("maps/{next_name}.bsp");
+            let map_hit = self
+                .mounted_maps
+                .iter()
+                .find(|m| {
+                    m.eq_ignore_ascii_case(&wanted_bsp)
+                        || Path::new(m)
+                            .file_stem()
+                            .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(&next_name))
+                })
+                .cloned();
+            if let Some(asset) = map_hit {
+                self.load_mounted_map(ctx, &asset);
+                return;
+            }
+        }
+        self.notice = Some((
+            format!("Переход на «{next_name}» не найден"),
+            Instant::now(),
+        ));
     }
 }
 
@@ -394,7 +512,10 @@ impl eframe::App for PlayerApp {
             let ppp = ctx.pixels_per_point();
             let px_w = (rect.width() * ppp).round().clamp(64.0, 8192.0) as u32;
             let px_h = (rect.height() * ppp).round().clamp(64.0, 8192.0) as u32;
-            if self.renderer.resize_scaled([px_w, px_h], self.options.upscale) {
+            if self
+                .renderer
+                .resize_scaled([px_w, px_h], self.options.upscale)
+            {
                 self.render_state
                     .renderer
                     .write()
@@ -418,73 +539,38 @@ impl eframe::App for PlayerApp {
                 Color32::WHITE,
             );
 
-            let c = rect.center();
-            let fade = self.sim.screen_fade;
-            if fade[3] > 0.005 {
-                let color = Color32::from_rgba_unmultiplied(
-                    (fade[0].clamp(0.0, 1.0) * 255.0) as u8,
-                    (fade[1].clamp(0.0, 1.0) * 255.0) as u8,
-                    (fade[2].clamp(0.0, 1.0) * 255.0) as u8,
-                    (fade[3].clamp(0.0, 1.0) * 255.0) as u8,
-                );
-                painter.rect_filled(rect, 0.0, color);
-            }
+            play_hud::draw_play_hud(
+                &painter,
+                rect,
+                &self.scene,
+                Some(&self.sim),
+                self.paused,
+                "Esc — пауза",
+            );
 
-            let in_cutscene = self.sim.in_cutscene_camera();
-            if !in_cutscene {
-                // Crosshair
-                let stroke = Stroke::new(1.6, Color32::from_rgba_unmultiplied(245, 248, 250, 210));
-                painter.line_segment([c - egui::vec2(7.0, 0.0), c - egui::vec2(2.0, 0.0)], stroke);
-                painter.line_segment([c + egui::vec2(2.0, 0.0), c + egui::vec2(7.0, 0.0)], stroke);
-                painter.line_segment([c - egui::vec2(0.0, 7.0), c - egui::vec2(0.0, 2.0)], stroke);
-                painter.line_segment([c + egui::vec2(0.0, 2.0), c + egui::vec2(0.0, 7.0)], stroke);
-            }
-
-            if let Some(msg) = &self.sim.hud_message {
-                let mx = if msg.x < 0.0 {
-                    c.x
-                } else {
-                    rect.left() + msg.x.clamp(0.05, 0.95) * rect.width()
-                };
-                let my = if msg.y < 0.0 {
-                    c.y - 36.0
-                } else {
-                    rect.top() + msg.y.clamp(0.08, 0.9) * rect.height()
-                };
-                let fg = Color32::from_rgb(msg.color[0], msg.color[1], msg.color[2]);
-                let galley = painter.layout(
-                    msg.text.clone(),
-                    FontId::proportional(15.0),
-                    fg,
-                    (rect.width() * 0.72).max(240.0),
-                );
-                let bg = Rect::from_center_size(
-                    Pos2::new(mx, my),
-                    galley.size() + egui::vec2(24.0, 14.0),
-                );
-                painter.rect_filled(bg, 6.0, Color32::from_rgba_unmultiplied(12, 15, 20, 200));
-                painter.rect_stroke(
-                    bg,
-                    6.0,
-                    Stroke::new(1.0, Color32::from_rgb(0x32, 0x39, 0x44)),
-                    egui::StrokeKind::Inside,
-                );
-                painter.galley(bg.min + egui::vec2(12.0, 7.0), galley, fg);
-            }
-
-            // Telemetry badge
+            // Top-left telemetry badge
+            let rtx_tag = if self.options.rtx_enabled() && self.renderer.capabilities().ray_tracing
+            {
+                "RTX  •  "
+            } else {
+                ""
+            };
             let title = format!(
-                "{:.0} FPS ({:.1} ms)  •  {}  •  {}",
-                self.fps, self.frame_ms, self.scene.name, self.gpu_name
+                "{rtx_tag}{}  •  {:.0} FPS ({:.1} ms)  •  {}  •  {}",
+                self.options.upscale.short_label(),
+                self.fps,
+                self.frame_ms,
+                self.scene.name,
+                self.gpu_name
             );
             draw_badge(&painter, rect.left_top() + egui::vec2(12.0, 12.0), &title);
 
             // Level transition notice
             if let Some((text, when)) = &self.notice {
                 if when.elapsed().as_secs_f32() < 3.0 {
-                    draw_badge_centered(
+                    play_hud::draw_badge_centered(
                         &painter,
-                        Pos2::new(c.x, rect.top() + 56.0),
+                        Pos2::new(rect.center().x, rect.top() + 56.0),
                         text,
                         Color32::from_rgb(0x3d, 0x7c, 0xc9),
                     );
@@ -492,130 +578,151 @@ impl eframe::App for PlayerApp {
                     self.notice = None;
                 }
             }
-
-            if !self.sim.subtitles.is_empty() && !self.paused {
-                let mut y = rect.bottom()
-                    - if self.sim.prompt.is_some() && !in_cutscene {
-                        94.0
-                    } else {
-                        62.0
-                    };
-                for sub in self.sim.subtitles.iter().rev() {
-                    let text = if let Some(sp) = &sub.speaker {
-                        format!("{sp}: {}", sub.text)
-                    } else {
-                        sub.text.clone()
-                    };
-                    let galley = painter.layout(
-                        text,
-                        FontId::proportional(13.0),
-                        Color32::from_rgb(0xf0, 0xf3, 0xf7),
-                        (rect.width() * 0.72).max(240.0),
-                    );
-                    let size = galley.size() + egui::vec2(20.0, 10.0);
-                    let bg = Rect::from_center_size(Pos2::new(c.x, y - size.y * 0.5), size);
-                    painter.rect_filled(bg, 5.0, Color32::from_rgba_unmultiplied(12, 15, 20, 210));
-                    painter.rect_stroke(
-                        bg,
-                        5.0,
-                        Stroke::new(1.0, Color32::from_rgb(0x32, 0x39, 0x44)),
-                        egui::StrokeKind::Inside,
-                    );
-                    painter.galley(
-                        bg.min + egui::vec2(10.0, 5.0),
-                        galley,
-                        Color32::from_rgb(0xf0, 0xf3, 0xf7),
-                    );
-                    y -= size.y + 6.0;
-                }
-            }
-
-            if let Some(prompt) = &self.sim.prompt
-                && !self.paused
-                && !in_cutscene
-            {
-                draw_badge_centered(
-                    &painter,
-                    Pos2::new(c.x, rect.bottom() - 56.0),
-                    prompt,
-                    Color32::from_rgb(0xe4, 0x7a, 0x2e),
-                );
-            }
-            let controls = if in_cutscene {
-                "Камера сцены  •  Esc — пауза"
-            } else if self.sim.noclip {
-                "WASD — полёт  •  Пробел/Ctrl — вверх/вниз  •  Shift — быстро  •  E — действие  •  ЛКМ — бросить  •  V — ходьба  •  Esc — пауза"
-            } else {
-                "WASD — ход  •  Пробел — прыжок  •  Shift — бег  •  Ctrl — присед  •  E — действие  •  ЛКМ — бросить  •  V — полёт  •  Esc — пауза"
-            };
-            draw_badge_centered(
-                &painter,
-                Pos2::new(c.x, rect.bottom() - 24.0),
-                controls,
-                Color32::from_rgb(0x32, 0x39, 0x44),
-            );
         });
 
         if self.paused {
             let mut resume = false;
             let mut restart = false;
             let mut load_idx = None;
+            let mut load_mounted = None;
             let mut quit = false;
+            let rt_avail = self.renderer.capabilities().ray_tracing;
+            let in_sz = self.renderer.internal_size();
+            let out_sz = self.renderer.output_size();
+            let dlss_summary = self.renderer.capabilities().dlss.summary.clone();
+
             egui::Window::new("Пауза")
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                .default_width(300.0)
+                .default_width(350.0)
                 .show(&ctx, |ui| {
-                    if ui.button(RichText::new("Продолжить").strong()).clicked() {
-                        resume = true;
-                    }
-                    if ui.button("Перезапустить уровень").clicked() {
-                        restart = true;
-                    }
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(RichText::new("Продолжить").strong().color(Color32::WHITE))
+                            .clicked()
+                        {
+                            resume = true;
+                        }
+                        if ui.button("Перезапустить уровень").clicked() {
+                            restart = true;
+                        }
+                    });
+
                     if let Some((project, _)) = &self.project
                         && project.levels.len() > 1
                     {
                         ui.separator();
-                        ui.label(RichText::new("Выбор уровня").strong());
-                        for (i, lvl) in project.levels.iter().enumerate() {
-                            if ui
-                                .selectable_label(i == self.level_idx, &lvl.title)
-                                .clicked()
-                            {
-                                load_idx = Some(i);
-                            }
-                        }
+                        ui.label(RichText::new("Выбор уровня проекта").strong());
+                        ScrollArea::vertical()
+                            .id_salt("player_project_levels")
+                            .max_height(120.0)
+                            .show(ui, |ui| {
+                                for (i, lvl) in project.levels.iter().enumerate() {
+                                    if ui
+                                        .selectable_label(i == self.level_idx, &lvl.title)
+                                        .clicked()
+                                    {
+                                        load_idx = Some(i);
+                                    }
+                                }
+                            });
+                    } else if !self.mounted_maps.is_empty() {
+                        ui.separator();
+                        ui.label(RichText::new("Выбор карты (Source)").strong());
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.map_search)
+                                .hint_text("Поиск карты (например d1_trainstation)…")
+                                .desired_width(f32::INFINITY),
+                        );
+                        let q = self.map_search.to_ascii_lowercase();
+                        ScrollArea::vertical()
+                            .id_salt("player_mounted_maps")
+                            .max_height(130.0)
+                            .show(ui, |ui| {
+                                for m in &self.mounted_maps {
+                                    if !q.is_empty() && !m.to_ascii_lowercase().contains(&q) {
+                                        continue;
+                                    }
+                                    if ui.selectable_label(false, m).clicked() {
+                                        load_mounted = Some(m.clone());
+                                    }
+                                }
+                            });
                     }
+
                     ui.separator();
-                    ui.label(RichText::new("Настройки графики").strong());
-                    ui.checkbox(&mut self.options.shadows, "Тени солнца");
-                    ui.checkbox(&mut self.options.ao, "SSAO");
-                    ui.checkbox(&mut self.options.aa, "FXAA");
+                    ui.label(RichText::new("Графика и звук").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut self.options.shadows, "Тени солнца");
+                        ui.checkbox(&mut self.options.ao, "SSAO");
+                        ui.checkbox(&mut self.options.aa, "FXAA");
+                    });
                     ui.add(
                         egui::Slider::new(&mut self.options.exposure, 0.2..=3.0).text("Экспозиция"),
                     );
                     ui.add(egui::Slider::new(&mut self.settings.fov, 40.0..=115.0).text("FOV °"));
-                    let rt_avail = self.renderer.capabilities().ray_tracing;
+                    ui.add(
+                        egui::Slider::new(&mut self.sim.audio.master_volume, 0.0..=1.5)
+                            .text("Громкость"),
+                    );
+
                     ui.separator();
-                    ui.label(RichText::new("RTX и апскейлинг").strong());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("RTX и апскейлинг").strong());
+                        let mut rtx_all = self.options.rtx_enabled() && rt_avail;
+                        if ui
+                            .add_enabled(
+                                rt_avail,
+                                egui::Button::new(if rtx_all {
+                                    "RTX: ВКЛ"
+                                } else {
+                                    "RTX: ВЫКЛ"
+                                })
+                                .small(),
+                            )
+                            .clicked()
+                        {
+                            rtx_all = !rtx_all;
+                            self.options.rtx_shadows = rtx_all;
+                            self.options.rtx_reflections = rtx_all;
+                            self.options.rtx_gi = rtx_all;
+                            if rtx_all && self.options.upscale == UpscaleMode::Off {
+                                self.options.upscale = UpscaleMode::TaauNative;
+                            }
+                        }
+                    });
                     ui.add_enabled_ui(rt_avail, |ui| {
-                        ui.checkbox(&mut self.options.rtx_shadows, "RTX Тени");
-                        ui.checkbox(&mut self.options.rtx_reflections, "RTX Отражения");
-                        ui.checkbox(&mut self.options.rtx_gi, "RTX GI");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut self.options.rtx_shadows, "Тени");
+                            ui.checkbox(&mut self.options.rtx_reflections, "Отражения");
+                            ui.checkbox(&mut self.options.rtx_gi, "GI");
+                            ui.checkbox(&mut self.options.rtx_relight, "Релайт");
+                        });
                     });
                     egui::ComboBox::from_id_salt("player_upscale")
                         .selected_text(self.options.upscale.title())
+                        .width(ui.available_width())
                         .show_ui(ui, |ui| {
-                            for mode in xsource_renderer::UpscaleMode::ALL {
+                            for mode in UpscaleMode::ALL {
                                 ui.selectable_value(&mut self.options.upscale, mode, mode.title());
                             }
                         });
+                    ui.label(
+                        RichText::new(format!(
+                            "Рендер: {}x{} -> {}x{}  •  {dlss_summary}",
+                            in_sz[0], in_sz[1], out_sz[0], out_sz[1]
+                        ))
+                        .small()
+                        .color(Color32::from_rgb(0x8e, 0x99, 0xa6)),
+                    );
+
                     ui.separator();
                     if ui.button("Выход").clicked() {
                         quit = true;
                     }
                 });
+
             if resume {
                 self.set_paused(&ctx, false);
             }
@@ -627,19 +734,28 @@ impl eframe::App for PlayerApp {
                 self.load_level_index(&ctx, i);
                 self.set_paused(&ctx, false);
             }
+            if let Some(asset) = load_mounted {
+                self.load_mounted_map(&ctx, &asset);
+                self.set_paused(&ctx, false);
+            }
             if quit {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
         }
 
         self.frame_count = self.frame_count.saturating_add(1);
+        let capture_wait = if self.options.upscale.is_temporal() || self.options.rtx_enabled() {
+            10
+        } else {
+            4
+        };
         if let Some(path) = self.ui_capture.clone() {
             if self.capture_done.load(Ordering::Acquire) {
                 if let Some(err) = self.capture_error.lock().unwrap().take() {
                     eprintln!("ui-capture error: {err}");
                 }
                 ctx.send_viewport_cmd(ViewportCommand::Close);
-            } else if self.frame_count >= 4 && !self.capture_sent {
+            } else if self.frame_count >= capture_wait && !self.capture_sent {
                 self.capture_sent = true;
                 let done = Arc::clone(&self.capture_done);
                 let err_slot = Arc::clone(&self.capture_error);
@@ -681,21 +797,9 @@ fn draw_badge(painter: &egui::Painter, pos: Pos2, text: &str) {
     painter.galley(pos + egui::vec2(7.0, 4.0), galley, Color32::WHITE);
 }
 
-fn draw_badge_centered(painter: &egui::Painter, center: Pos2, text: &str, border: Color32) {
-    let galley = painter.layout_no_wrap(
-        text.to_owned(),
-        FontId::proportional(12.5),
-        Color32::from_rgb(0xe6, 0xeb, 0xf0),
-    );
-    let bg = Rect::from_center_size(center, galley.size() + egui::vec2(18.0, 10.0));
-    painter.rect_filled(bg, 5.0, Color32::from_rgba_unmultiplied(18, 22, 27, 215));
-    painter.rect_stroke(bg, 5.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
-    painter.galley(bg.min + egui::vec2(9.0, 5.0), galley, Color32::WHITE);
-}
-
 fn main() -> Result<()> {
     let args = parse_args()?;
-    let (project, scene, level_idx) = discover_initial(&args)?;
+    let (project, scene, level_idx, mounted_maps) = discover_initial(&args)?;
     let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
     if let egui_wgpu::WgpuSetup::CreateNew(ref mut create) = wgpu_options.wgpu_setup {
         create.device_descriptor = Arc::new(xsource_renderer::device_descriptor);
@@ -713,7 +817,12 @@ fn main() -> Result<()> {
         options,
         Box::new(move |cc| {
             Ok(Box::new(PlayerApp::new(
-                cc, project, scene, level_idx, &args,
+                cc,
+                project,
+                scene,
+                level_idx,
+                mounted_maps,
+                &args,
             )?))
         }),
     )

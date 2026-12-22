@@ -1,8 +1,13 @@
 mod audio_out;
+mod builder_tools;
 mod capture;
 mod commands;
 mod editor;
+mod io_inspector;
+mod palette;
 mod panels;
+mod play_hud;
+mod profiler;
 mod project_ui;
 mod theme;
 mod viewport;
@@ -18,6 +23,8 @@ pub(crate) struct Args {
     pub mounts: Vec<PathBuf>,
     pub render: Option<PathBuf>,
     pub ui_capture: Option<PathBuf>,
+    pub select: Option<usize>,
+    pub tabs: Option<String>,
     pub frames: u32,
     pub size: [u32; 2],
     pub play: bool,
@@ -38,6 +45,8 @@ fn main() -> Result<()> {
             "--play" => a.play = true,
             "--render" => a.render = Some(value()?.into()),
             "--ui-capture" => a.ui_capture = Some(value()?.into()),
+            "--select" => a.select = Some(value()?.parse()?),
+            "--tabs" => a.tabs = Some(value()?),
             "--bench" => a.frames = value()?.parse::<u32>()?.clamp(1, 100000),
             "--no-shadows" => a.options.shadows = false,
             "--no-ao" => a.options.ao = false,
