@@ -18,7 +18,6 @@ fn main() -> Result<()> {
     let skip = args.next().map(|s| s.parse::<usize>()).transpose()?;
     let mut scene = import::load(Path::new(&path), &[])?;
     let mut sim = Simulation::start(&scene);
-    sim.allow_cameras = true;
     for (idx, e) in scene.entities.iter().enumerate() {
         if let Ok(pattern) = env::var("XSOURCE_ENTITY_FILTER")
             && pattern.split(',').any(|s| {
@@ -80,8 +79,7 @@ fn main() -> Result<()> {
     let mut last = String::new();
     for frame in 0..seconds * 60 {
         if skip.is_some_and(|s| s * 60 == frame) {
-            sim.release_camera();
-            sim.allow_cameras = false;
+            sim.skip_cinematic(&mut scene);
         }
         let input = PlayerInput {
             yaw: sim.yaw,
@@ -92,6 +90,15 @@ fn main() -> Result<()> {
         if frame == 0 {
             let mut cast = std::collections::BTreeMap::<_, (usize, usize, Vec<String>)>::new();
             let stats = sim.inspect_cast(&scene, |id, e, actor, ok| {
+                if actor.is_some_and(|i| {
+                    scene.entities[i].property("classname") == Some("cycler_actor")
+                }) && e.kind != xsource::choreo::ChoreoEventKind::Speak
+                {
+                    println!(
+                        "DIRECTION #{id} {:?} {:.2}..{:.2} {:?} {:?}",
+                        e.kind, e.start, e.end, e.param, e.param2
+                    );
+                }
                 let actor_name = actor.map_or_else(
                     || format!("?{}", scene.entities[id].property("target1").unwrap_or("-")),
                     |i| {
@@ -166,6 +173,34 @@ fn main() -> Result<()> {
             camera_ticks += 1;
         }
         if mode != last || frame % 60 == 0 {
+            if let Some((id, e)) = scene
+                .entities
+                .iter()
+                .enumerate()
+                .find(|(_, e)| e.property("classname") == Some("cycler_actor"))
+            {
+                let points = e
+                    .mesh
+                    .and_then(|m| scene.meshes[m].skeleton.as_ref())
+                    .map(|rig| {
+                        rig.attachments
+                            .iter()
+                            .take(8)
+                            .map(|a| {
+                                (
+                                    &a.name,
+                                    sim.attachment(&scene, id, &a.name).map(|p| {
+                                        (p.transform_point3(xsource::Vec3::ZERO) - e.pos).round()
+                                    }),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                println!(
+                    "ACTOR {:.2} #{id} angle={:.0} points={points:?}",
+                    sim.time, e.angles
+                );
+            }
             if frame % 300 == 0 {
                 for (i, e) in scene
                     .entities

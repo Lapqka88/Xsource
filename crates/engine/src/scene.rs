@@ -680,6 +680,17 @@ impl Scene {
                 );
                 let bone_count = skel.bones.len();
                 ensure!(
+                    skel.attachments.len() <= 512
+                        && skel
+                            .attachments
+                            .iter()
+                            .all(|a| (a.bone as usize) < bone_count
+                                && !a.name.is_empty()
+                                && a.name.len() <= 256
+                                && a.bind_transform.is_finite()),
+                    "Повреждена точка привязки модели"
+                );
+                ensure!(
                     skel.bones
                         .iter()
                         .all(|b| b.parent < 0 || (b.parent as usize) < bone_count),
@@ -756,7 +767,18 @@ impl Scene {
                     (!rig.layers.is_empty()).then_some((i as u32, &rig.layers))
                 })
                 .collect();
-            out.write_all(if !layers.is_empty() {
+            let attachments: Vec<_> = self
+                .meshes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| {
+                    let rig = m.skeleton.as_ref()?;
+                    (!rig.attachments.is_empty()).then_some((i as u32, &rig.attachments))
+                })
+                .collect();
+            out.write_all(if !attachments.is_empty() {
+                b"XSC6"
+            } else if !layers.is_empty() {
                 b"XSC5"
             } else if has_space {
                 b"XSC4"
@@ -766,7 +788,19 @@ impl Scene {
                 b"XSC2"
             })?;
             let mut zip = ZlibEncoder::new(out, Compression::fast());
-            if !layers.is_empty() {
+            if !attachments.is_empty() {
+                bincode::options().serialize_into(
+                    &mut zip,
+                    &(
+                        self,
+                        &self.environment,
+                        details,
+                        &self.space,
+                        layers,
+                        attachments,
+                    ),
+                )?;
+            } else if !layers.is_empty() {
                 bincode::options().serialize_into(
                     &mut zip,
                     &(self, &self.environment, details, &self.space, layers),
@@ -815,19 +849,20 @@ impl Scene {
         let mut magic = [0; 4];
         input.read_exact(&mut magic)?;
         ensure!(
-            matches!(&magic, b"XSC5" | b"XSC4" | b"XSC3" | b"XSC2" | b"XSC1"),
+            magic[0..3] == *b"XSC" && (b'1'..=b'6').contains(&magic[3]),
             "Unknown Xscene version"
         );
         let mut stream = BufReader::new(ZlibDecoder::new(input));
         let opts = bincode::options().with_limit(1024 * 1024 * 1024);
-        let s = if matches!(&magic, b"XSC3" | b"XSC4" | b"XSC5") {
+        let version = magic[3] - b'0';
+        let s = if version >= 3 {
             let (mut scene, env, details): (Scene, Environment, Vec<(u32, MaterialDetail)>) =
                 opts.deserialize_from(&mut stream)?;
             scene.environment = env;
-            if matches!(&magic, b"XSC4" | b"XSC5") {
+            if version >= 4 {
                 scene.space = opts.deserialize_from(&mut stream)?;
             }
-            if &magic == b"XSC5" {
+            if version >= 5 {
                 let entries: Vec<(u32, crate::anim::SequenceLayers)> =
                     opts.deserialize_from(&mut stream)?;
                 let mut prev = None;
@@ -846,6 +881,27 @@ impl Scene {
                         .as_mut()
                         .context("Для слоя анимации нужен скелет")?;
                     Arc::make_mut(rig).layers = layers;
+                }
+            }
+            if version >= 6 {
+                let entries: Vec<(u32, Vec<crate::anim::Attachment>)> =
+                    opts.deserialize_from(&mut stream)?;
+                let mut prev = None;
+                for (i, attachments) in entries {
+                    ensure!(
+                        prev.is_none_or(|n| n < i),
+                        "Повторный или неупорядоченный индекс модели"
+                    );
+                    prev = Some(i);
+                    let mesh = scene
+                        .meshes
+                        .get_mut(i as usize)
+                        .context("Модель с точкой привязки не найдена")?;
+                    let rig = Arc::make_mut(mesh)
+                        .skeleton
+                        .as_mut()
+                        .context("Нет скелета для точки привязки")?;
+                    Arc::make_mut(rig).attachments = attachments;
                 }
             }
             let mut last = None;

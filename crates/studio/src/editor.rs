@@ -1313,8 +1313,9 @@ impl StudioApp {
         input.yaw = yaw;
         input.pitch = pitch;
         if ctx.input(|i| i.key_pressed(Key::Enter)) && sim.in_cutscene_camera() {
-            sim.release_camera();
-            sim.allow_cameras = false;
+            sim.skip_cinematic(&mut self.scene);
+            input.yaw = sim.yaw;
+            input.pitch = sim.pitch;
         }
         sim.step(&mut self.scene, input, dt);
         if let Some(out) = self.audio_out.as_mut() {

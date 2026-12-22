@@ -121,6 +121,7 @@ fn make_rigged_mesh() -> Mesh {
         },
         skeleton: Some(Arc::new(SkeletonData {
             bones,
+            attachments: vec![],
             layers: Default::default(),
             clips,
             sequences,
@@ -355,6 +356,55 @@ fn skeletal_animation_skinning_blending_and_pose_params() {
         (pos.y - 20.0).abs() < 0.5,
         "pose param blend mismatch: {pos:?}"
     );
+}
+
+#[test]
+fn camera_tracks_an_animated_attachment_after_roundtrip() {
+    use xsource::anim::Attachment;
+    let mut scene = Scene::empty_level();
+    let mut mesh = make_rigged_mesh();
+    let rig = Arc::make_mut(mesh.skeleton.as_mut().unwrap());
+    rig.attachments.push(Attachment {
+        name: "eye".into(),
+        bone: 1,
+        bind_transform: Mat4::from_translation(Vec3::Z * 64.),
+    });
+    let id = scene.meshes.len();
+    scene.meshes.push(Arc::new(mesh));
+    let mut actor = Entity::new("performer", Kind::Point, Vec3::ZERO);
+    actor.mesh = Some(id);
+    prop(&mut actor, "targetname", "actor");
+    prop(&mut actor, "classname", "prop_dynamic");
+    prop(&mut actor, "DefaultAnim", "wave");
+    scene.entities.push(actor);
+    let mut camera = Entity::new("test camera", Kind::Point, Vec3::new(-100., 0., 64.));
+    for (k, v) in [
+        ("classname", "point_viewcontrol"),
+        ("target", "actor"),
+        ("targetattachment", "Eye"),
+        ("targetname", "cam"),
+        ("spawnflags", "12"),
+    ] {
+        prop(&mut camera, k, v);
+    }
+    scene.entities.push(camera);
+    let mut auto = Entity::new("auto", Kind::Point, Vec3::ZERO);
+    prop(&mut auto, "classname", "logic_auto");
+    prop(&mut auto, "OnMapSpawn", "cam,Enable,,0,1");
+    scene.entities.push(auto);
+    let path =
+        std::env::temp_dir().join(format!("xsource-attachments-{}.xscene", std::process::id()));
+    scene.save(&path).unwrap();
+    assert_eq!(&fs::read(&path).unwrap()[..4], b"XSC6");
+    let mut s = Scene::load(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    let mut sim = Simulation::start(&s);
+    sim.step(&mut s, PlayerInput::default(), 0.);
+    assert!(sim.camera(70.).pitch.abs() < 0.01);
+    for _ in 0..6 {
+        sim.step(&mut s, PlayerInput::default(), 1. / 60.);
+    }
+    assert!((sim.camera(70.).pitch + 11.31).abs() < 0.03);
 }
 
 #[test]

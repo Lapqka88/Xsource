@@ -118,6 +118,77 @@ fn actor_only_trigger_rejects_the_player() {
     assert_eq!(sim.health, 85.);
 }
 #[test]
+fn timed_fov_and_fade_skip_preserves_deferred_map_events() {
+    let mut s = Scene::empty_level();
+    s.vcd_scenes
+        .insert("scenes/test.vcd".into(), "actor \"performer\" {}".into());
+    s.entities.extend([
+        point("script_intro", "intro", Vec3::ZERO, &[]),
+        point(
+            "point_viewcontrol",
+            "shot",
+            Vec3::Z * 88.,
+            &[("spawnflags", "12")],
+        ),
+        point(
+            "env_zoom",
+            "zoom",
+            Vec3::ZERO,
+            &[("Rate", "1"), ("FOV", "60")],
+        ),
+        point("point_camera", "alt", Vec3::new(300., 40., 150.), &[]),
+        point(
+            "point_teleport",
+            "exit",
+            Vec3::X * 100.,
+            &[("target", "!player")],
+        ),
+        point(
+            "logic_auto",
+            "start",
+            Vec3::ZERO,
+            &[
+                ("OnMapSpawn", "shot,Enable,,0,1"),
+                ("OnMapSpawn", "intro,Activate,,0,1"),
+                ("OnMapSpawn", "zoom,Zoom,,0,1"),
+                ("OnMapSpawn", "intro,SetCameraViewEntity,alt,0,1"),
+                ("OnMapSpawn", "intro,SetBlendMode,3,0,1"),
+                ("OnMapSpawn", "intro,SetNextBlendMode,6,0,1"),
+                ("OnMapSpawn", "intro,SetNextBlendTime,1,0,1"),
+                ("OnMapSpawn", "intro,SetFadeColor,255 128 0,0,1"),
+                ("OnMapSpawn", "intro,FadeTo,255 1,0,1"),
+                ("OnMapSpawn", "shot,Disable,,0.7,1"),
+                ("OnMapSpawn", "exit,Teleport,,0.8,1"),
+                ("OnMapSpawn", "intro,Deactivate,,1,1"),
+            ],
+        ),
+    ]);
+    let mut sim = Simulation::start(&s);
+    sim.seek_preview(&mut s, 0.5);
+    assert!(sim.in_cutscene_camera());
+    assert_eq!(sim.camera(70.).pos.z, 88.);
+    assert!((sim.camera(70.).fov - 58.4).abs() < 0.1);
+    assert!((sim.screen_fade[3] - 0.5).abs() < 0.01);
+    assert_eq!(sim.screen_fade[0], 1.);
+    let alt = sim.secondary_view(&s, 70.).unwrap();
+    assert_eq!((alt.from, alt.to), (3, 6));
+    assert!((alt.blend - 0.5).abs() < 0.01);
+    assert_eq!(alt.camera.pos.x, 300.);
+    sim.skip_cinematic(&mut s);
+    assert_eq!(sim.player_pos.x, 100.);
+    assert_eq!(sim.camera(70.).fov, 70.);
+    assert_eq!(sim.screen_fade[3], 0.);
+    assert!(sim.secondary_view(&s, 70.).is_none());
+    assert!(!sim.in_cutscene_camera());
+    input(&mut sim, "shot", "Enable");
+    sim.step(&mut s, PlayerInput::default(), 0.01);
+    assert!(
+        sim.in_cutscene_camera(),
+        "skipping does not disable future cameras"
+    );
+}
+
+#[test]
 fn master_spawn_and_camera_release() {
     let mut s = Scene::empty_level();
     let mut master = point(

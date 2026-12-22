@@ -38,6 +38,8 @@ struct Args {
     rtx_relight: bool,
     upscale: Option<UpscaleMode>,
     ui_capture: Option<PathBuf>,
+    capture_time: Option<f32>,
+    skip_intro: bool,
 }
 
 impl Default for Args {
@@ -53,6 +55,8 @@ impl Default for Args {
             rtx_relight: false,
             upscale: None,
             ui_capture: None,
+            capture_time: None,
+            skip_intro: false,
         }
     }
 }
@@ -82,6 +86,15 @@ fn parse_args() -> Result<Args> {
                 )?);
             }
             "--ui-capture" => a.ui_capture = Some(value()?.into()),
+            "--at" => {
+                let time = value()?.parse::<f32>()?;
+                ensure!(
+                    (0.0..=600.0).contains(&time),
+                    "Время кадра должно быть от 0 до 600 секунд"
+                );
+                a.capture_time = Some(time);
+            }
+            "--skip-intro" => a.skip_intro = true,
             "--size" => {
                 let text = value()?;
                 let (w, h) = text
@@ -95,7 +108,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [PROJECT_OR_SCENE_OR_GAME_DIR] [--paused] [--stats] [--mount GAME_DIR] [--level ID] [--rtx] [--rtx-relight] [--upscale MODE] [--size WxH] [--ui-capture FILE.png]",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [PROJECT_OR_SCENE_OR_GAME_DIR] [--paused] [--skip-intro] [--stats] [--mount GAME_DIR] [--level ID] [--rtx] [--rtx-relight] [--upscale MODE] [--size WxH] [--ui-capture FILE.png [--at SECONDS]]",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -129,6 +142,10 @@ fn parse_args() -> Result<Args> {
             }
         }
     }
+    ensure!(
+        a.capture_time.is_none() || a.ui_capture.is_some(),
+        "Для --at нужен --ui-capture"
+    );
     Ok(a)
 }
 
@@ -288,6 +305,7 @@ struct PlayerApp {
     last_frame: Instant,
 
     ui_capture: Option<PathBuf>,
+    fixed_capture: bool,
     frame_count: u32,
     capture_sent: bool,
     capture_done: Arc<AtomicBool>,
@@ -344,7 +362,13 @@ impl PlayerApp {
         };
 
         let original = scene.clone();
-        let sim = prepare(&mut scene, &settings, None);
+        let mut sim = prepare(&mut scene, &settings, None);
+        if args.skip_intro && sim.in_cutscene_camera() {
+            sim.skip_cinematic(&mut scene);
+        }
+        if let Some(t) = args.capture_time {
+            sim.seek_preview(&mut scene, t);
+        }
         renderer.resize_scaled([800, 600], options.upscale);
         renderer.upload(&scene)?;
         let tex_id = render_state.renderer.write().register_native_texture(
@@ -403,6 +427,7 @@ impl PlayerApp {
             last_frame: Instant::now(),
 
             ui_capture: args.ui_capture.clone(),
+            fixed_capture: args.capture_time.is_some(),
             frame_count: 0,
             capture_sent: false,
             capture_done: Arc::new(AtomicBool::new(false)),
@@ -573,7 +598,11 @@ impl eframe::App for PlayerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = Instant::now();
-        let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
+        let dt = if self.fixed_capture {
+            0.
+        } else {
+            now.duration_since(self.last_frame).as_secs_f32().min(0.1)
+        };
         self.last_frame = now;
         if dt > 0.0001 {
             let ms = dt * 1000.0;
@@ -648,8 +677,10 @@ impl eframe::App for PlayerApp {
             input.yaw = yaw;
             input.pitch = pitch;
             if ctx.input(|i| i.key_pressed(Key::Enter)) && self.sim.in_cutscene_camera() {
-                self.sim.release_camera();
-                self.sim.allow_cameras = false;
+                self.sim.skip_cinematic(&mut self.scene);
+                input.yaw = self.sim.yaw;
+                input.pitch = self.sim.pitch;
+                self.skip_motion = true;
             }
             self.sim.step(&mut self.scene, input, dt);
             if let Some(out) = self.audio_out.as_mut() {
@@ -681,7 +712,11 @@ impl eframe::App for PlayerApp {
                     );
             }
 
-            let cam = self.sim.camera(self.settings.fov);
+            let cam = if self.paused && self.sim.time == 0. && self.sim.in_cutscene_camera() {
+                self.scene.camera
+            } else {
+                self.sim.camera(self.settings.fov)
+            };
             self.options.time = self.sim.time;
             self.options.held = self.sim.held_view(&cam);
             self.stats = self.renderer.draw(&self.scene, &cam, self.options);

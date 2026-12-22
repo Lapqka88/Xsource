@@ -1,5 +1,7 @@
 //! Headless first-person play simulation, Source 1 Entity I/O runtime and prop physics.
+mod cinematic;
 pub(crate) mod collision;
+pub use cinematic::SecondaryView;
 mod direction;
 pub use direction::ChoreographyCoverage;
 use direction::{Focus, MotionCue, SceneTarget};
@@ -173,6 +175,7 @@ struct ActiveCameraState {
     until: Option<f32>,
     freeze_player: bool,
     target: Option<String>,
+    target_attachment: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -226,6 +229,7 @@ struct AnimEntityState {
     begun_fired: bool,
     intent: Option<NpcAnimIntent>,
     layers: Vec<MotionLayer>,
+    pose: Vec<glam::Mat4>,
 }
 
 #[derive(Clone, Debug)]
@@ -379,6 +383,7 @@ pub struct Simulation {
     ambients: Vec<AmbientState>,
     soundscapes: Vec<SoundscapeState>,
     active_camera: Option<ActiveCameraState>,
+    cinematic: cinematic::Cinematic,
     view_cam: Option<Camera>,
     fade: Option<FadeState>,
     shake: Option<ShakeState>,
@@ -680,7 +685,7 @@ impl Simulation {
             arrival: false,
             npcs: NpcWorld::with_collision(scene, collision),
             active_goal: None,
-            allow_cameras: !scene.has_staged_intro(),
+            allow_cameras: !scene.has_staged_intro() || !scene.vcd_scenes.is_empty(),
             io: IoQueue::from_scene(scene),
             audio: AudioMixer::default(),
             active_soundscape: None,
@@ -711,6 +716,7 @@ impl Simulation {
             ambients,
             soundscapes,
             active_camera: None,
+            cinematic: Default::default(),
             view_cam: None,
             fade: None,
             shake: None,
@@ -720,7 +726,7 @@ impl Simulation {
     }
 
     pub fn in_cutscene_camera(&self) -> bool {
-        self.active_camera.is_some()
+        self.active_camera.is_some() || self.intro_active()
     }
 
     pub fn take_transition(&mut self, scene: &Scene) -> Option<Transition> {
@@ -797,16 +803,21 @@ impl Simulation {
     }
 
     pub fn release_camera(&mut self) {
+        self.end_view_control();
+        self.end_intro();
+        self.fade = None;
+    }
+
+    fn end_view_control(&mut self) {
         if let Some(c) = self.active_camera.take() {
             self.io
                 .fire_output(c.entity, "OnEndFollow", None, self.time, None);
         }
         self.view_cam = None;
-        self.fade = None;
-        self.screen_fade = [0.; 4];
     }
 
     pub fn camera(&self, fov: f32) -> Camera {
+        let fov = self.view_fov(fov);
         let mut cam = if let Some(mut view) = self.view_cam {
             view.fov = fov;
             view
@@ -1040,6 +1051,7 @@ impl Simulation {
                 begun_fired: false,
                 intent: None,
                 layers: Vec::new(),
+                pose: Vec::new(),
             });
         }
 
@@ -1185,8 +1197,6 @@ impl Simulation {
 
         if let Some(caption) = scene.captions.get(&lookup) {
             self.push_subtitle(speaker.map(ToOwned::to_owned), caption.clone(), duration);
-        } else if let Some(sp) = speaker {
-            self.push_subtitle(Some(sp.to_owned()), trimmed.to_owned(), duration);
         }
     }
 
@@ -1718,6 +1728,7 @@ impl Simulation {
     }
 
     fn update_effects(&mut self, dt: f32) {
+        self.update_cinematic();
         if let Some(f) = &mut self.fade {
             f.elapsed += dt;
             let alpha = if f.fade_from {
@@ -1764,7 +1775,7 @@ impl Simulation {
             .and_then(|c| c.until)
             .is_some_and(|t| self.time >= t)
         {
-            self.release_camera();
+            self.end_view_control();
         }
         let Some(ac) = &self.active_camera else {
             self.view_cam = None;
@@ -1783,15 +1794,28 @@ impl Simulation {
         let mut cam = Camera {
             pos: e.pos,
             yaw: e.angles.y,
-            pitch: e.angles.x.clamp(-89.5, 89.5),
+            pitch: cinematic::normalized_pitch(e.angles.x),
             fov: 65.0,
         };
-        if let Some(target_name) = &ac.target
-            && let TargetResolution::Entities(found) =
-                resolve_targets(scene, target_name, Some(ac.entity), None)
-            && let Some(&tid) = found.first()
-        {
-            cam.look_at(scene.entities[tid].pos);
+        if prop_flags(e) & 2 != 0 {
+            cam.look_at(self.player_pos + Vec3::Z * self.eye_height);
+        } else if let Some(target_name) = &ac.target {
+            match resolve_targets(scene, target_name, Some(ac.entity), None) {
+                TargetResolution::Player => {
+                    cam.look_at(self.player_pos + Vec3::Z * self.eye_height)
+                }
+                TargetResolution::Entities(ids) => {
+                    if let Some(tid) = ids.into_iter().find(|id| !self.killed.contains(id)) {
+                        if let Some(name) = &ac.target_attachment {
+                            if let Some(transform) = self.attachment(scene, tid, name) {
+                                cam.look_at(transform.transform_point3(Vec3::ZERO));
+                            }
+                        } else {
+                            cam.look_at(scene.entities[tid].pos);
+                        }
+                    }
+                }
+            }
         }
         self.view_cam = Some(cam);
     }
@@ -2331,6 +2355,10 @@ impl Simulation {
                 return;
             }
             "setparent" => {
+                if param.trim().is_empty() {
+                    self.parents.retain(|l| l.child != id);
+                    return;
+                }
                 if !param.trim().is_empty()
                     && let TargetResolution::Entities(found) =
                         resolve_targets(scene, param, Some(id), activator)
@@ -2632,6 +2660,8 @@ impl Simulation {
 
         // Special point entities.
         match class.as_str() {
+            "script_intro" => self.cinematic_input(scene, id, &cmd, param),
+            "env_zoom" => self.zoom_input(&scene.entities[id], &cmd),
             "point_viewcontrol" => match cmd.as_str() {
                 "enable" if self.allow_cameras => {
                     let e = &scene.entities[id];
@@ -2643,11 +2673,23 @@ impl Simulation {
                         },
                         freeze_player: prop_flags(e) & 4 != 0,
                         target: clean_opt(e.property("target")),
+                        target_attachment: clean_opt(e.property("targetattachment")),
                     });
                     self.update_view_camera(scene);
                 }
                 "disable" if self.active_camera.as_ref().is_some_and(|c| c.entity == id) => {
-                    self.release_camera();
+                    self.end_view_control();
+                }
+                "settarget" | "settargetattachment"
+                    if self.active_camera.as_ref().is_some_and(|c| c.entity == id) =>
+                {
+                    if let Some(cam) = &mut self.active_camera {
+                        if cmd == "settarget" {
+                            cam.target = clean_opt(Some(param));
+                        } else {
+                            cam.target_attachment = clean_opt(Some(param));
+                        }
+                    }
                 }
                 _ => {}
             },
@@ -2737,7 +2779,14 @@ impl Simulation {
             }
             "game_text" | "env_message" if matches!(cmd.as_str(), "display" | "showmessage") => {
                 let e = &scene.entities[id];
-                let text = e.property("message").unwrap_or("").trim();
+                let message = e.property("message").unwrap_or("").trim();
+                let text = scene
+                    .captions
+                    .get(&format!(
+                        "title:{}",
+                        message.trim_start_matches('#').to_ascii_lowercase()
+                    ))
+                    .map_or(message, String::as_str);
                 if !text.is_empty() {
                     let color = parse_color_u8(e.property("color").unwrap_or("255 255 255"));
                     let x = prop_f32(e, "x", -1.0);
@@ -3085,10 +3134,12 @@ impl Simulation {
                 begun_events.push(a.entity);
             }
             let finished = a.player.advance(dt, &skel);
-            let mats = a.player.sample_layers(&skel, &a.layers);
-            let mesh = Arc::make_mut(mesh_arc);
-            mesh.bounds = skin_mesh(&skel, &mats, &mut mesh.vertices);
-            mesh.version = mesh.version.wrapping_add(1);
+            if !self.cinematic.seeking {
+                a.pose = a.player.sample_layers(&skel, &a.layers);
+                let mesh = Arc::make_mut(mesh_arc);
+                mesh.bounds = skin_mesh(&skel, &a.pose, &mut mesh.vertices);
+                mesh.version = mesh.version.wrapping_add(1);
+            }
             if finished {
                 done_events.push(a.entity);
                 if !a.hold_at_end
@@ -3249,6 +3300,9 @@ impl Simulation {
             // Advance active LookAt / Face targets.
             for focus in &self.choreos[idx].active_looks {
                 let target_pos = match focus.target {
+                    SceneTarget::Player if self.intro_active() && self.view_cam.is_some() => {
+                        self.view_cam.unwrap().pos
+                    }
                     SceneTarget::Player => self.player_pos + Vec3::Z * self.eye_height,
                     SceneTarget::Entity(id) if !self.killed.contains(&id) => scene.entities[id].pos,
                     _ => continue,
@@ -3257,7 +3311,7 @@ impl Simulation {
                     let d = target_pos - ent.pos;
                     if d.x.abs() > 1e-3 || d.y.abs() > 1e-3 {
                         let target_yaw = d.y.atan2(d.x).to_degrees();
-                        let diff = ((target_yaw - ent.angles.y + 540.0) % 360.0) - 180.0;
+                        let diff = (target_yaw - ent.angles.y + 180.0).rem_euclid(360.0) - 180.0;
                         let max_turn = 180.0 * dt;
                         ent.angles.y += diff.clamp(-max_turn, max_turn);
                     }

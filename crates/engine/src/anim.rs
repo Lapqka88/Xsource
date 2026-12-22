@@ -5,6 +5,9 @@ use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use vformats::mdl::{Mdl, Vtx, Vvd};
+#[path = "anim_attachment.rs"]
+mod attachment;
+pub use attachment::Attachment;
 #[path = "anim_layers.rs"]
 pub(crate) mod layers;
 #[path = "anim_tracks.rs"]
@@ -62,6 +65,8 @@ pub struct SkinVertex {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SkeletonData {
     pub bones: Vec<Bone>,
+    #[serde(skip)]
+    pub attachments: Vec<Attachment>,
     #[serde(skip)]
     pub layers: SequenceLayers,
     pub clips: Vec<AnimationClip>,
@@ -510,6 +515,7 @@ pub(crate) fn assemble_model(
 
     ensure!(!mesh.indices.is_empty(), "Empty skinned MDL");
     let skel = SkeletonData {
+        attachments: attachment::read(raw_mdl, &bones),
         bones,
         layers: layers::read(raw_mdl, &sequences, mdl.bones.len(), |_| true),
         clips,

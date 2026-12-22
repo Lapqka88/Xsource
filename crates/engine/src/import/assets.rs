@@ -246,6 +246,34 @@ fn load_material(fs: &Content, key: &str, limit: u32) -> Result<(Material, [u32;
     Ok((mat, size))
 }
 
+// Read symbolic title aliases only. Formatting directives and unrelated
+// text never become commands or map data.
+fn title_tokens(text: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let mut name = String::new();
+    let mut inside = false;
+    for line in text.lines().take(65536) {
+        let line = line.split("//").next().unwrap_or("").trim();
+        match line {
+            "{" => inside = true,
+            "}" => {
+                inside = false;
+                name.clear();
+            }
+            _ if line.is_empty() || line.len() > 256 || line.starts_with('$') => continue,
+            _ if !inside => name = line.to_ascii_lowercase(),
+            _ if !name.is_empty() && line.starts_with('#') => {
+                out.insert(
+                    std::mem::take(&mut name),
+                    line[1..].trim().to_ascii_lowercase(),
+                );
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 impl Builder {
     pub(super) fn load_sky(&mut self, sky: &str) {
         let sky = name(sky);
@@ -643,6 +671,7 @@ impl Builder {
             }
         }
 
+        self.load_titles();
         // 4. Load closecaptions (Russian preferred, English fallback) filtered to referenced keys.
         if !sound_refs.is_empty() {
             let cc_bytes = self
@@ -656,6 +685,55 @@ impl Builder {
                     if let Some(txt) = all_cc.get(&key) {
                         self.scene.captions.insert(key, txt.clone());
                     }
+                }
+            }
+        }
+    }
+    fn load_titles(&mut self) {
+        let keys: std::collections::BTreeSet<_> = self
+            .scene
+            .entities
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.property("classname"),
+                    Some("env_message" | "game_text" | "env_hudhint")
+                )
+            })
+            .filter_map(|e| e.property("message"))
+            .map(|k| k.trim().trim_start_matches('#').to_ascii_lowercase())
+            .filter(|k| !k.is_empty() && k.len() <= 256)
+            .take(2048)
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let aliases = self
+            .fs
+            .read("scripts/titles.txt")
+            .ok()
+            .map(|data| title_tokens(&String::from_utf8_lossy(&data)))
+            .unwrap_or_default();
+        for file in [
+            "resource/hl2_russian.txt",
+            "resource/valve_russian.txt",
+            "resource/hl2_english.txt",
+            "resource/valve_english.txt",
+        ] {
+            let Ok(raw) = self.fs.read(file) else {
+                continue;
+            };
+            if raw.len() > 16 << 20 {
+                continue;
+            }
+            let tokens = crate::audio::parse_closecaption(&raw);
+            for key in &keys {
+                let token = aliases.get(key).unwrap_or(key);
+                if let Some(txt) = tokens.get(token) {
+                    self.scene
+                        .captions
+                        .entry(format!("title:{key}"))
+                        .or_insert_with(|| txt.clone());
                 }
             }
         }
