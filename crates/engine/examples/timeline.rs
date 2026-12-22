@@ -20,9 +20,31 @@ fn main() -> Result<()> {
     let mut sim = Simulation::start(&scene);
     sim.allow_cameras = true;
     for (idx, e) in scene.entities.iter().enumerate() {
+        if let Ok(pattern) = env::var("XSOURCE_ENTITY_FILTER")
+            && pattern.split(',').any(|s| {
+                !s.is_empty()
+                    && e.properties
+                        .iter()
+                        .any(|(_, v)| v.to_ascii_lowercase().contains(&s.to_ascii_lowercase()))
+            })
+        {
+            println!(
+                "ENTITY #{idx} {:?} {:?} {:?}",
+                e.pos,
+                scene.bounds(e),
+                e.properties
+            );
+        }
         if matches!(
             e.property("classname"),
-            Some("script_intro" | "point_viewcontrol" | "point_teleport" | "env_zoom")
+            Some(
+                "script_intro"
+                    | "point_viewcontrol"
+                    | "point_teleport"
+                    | "env_zoom"
+                    | "func_tracktrain"
+                    | "cycler_actor"
+            )
         ) {
             let params = e
                 .properties
@@ -31,6 +53,14 @@ fn main() -> Result<()> {
                     matches!(
                         k.to_lowercase().as_str(),
                         "target"
+                            | "targetattachment"
+                            | "rate"
+                            | "orientationtype"
+                            | "height"
+                            | "startspeed"
+                            | "speed"
+                            | "origin"
+                            | "angles"
                             | "targetname"
                             | "classname"
                             | "fov"
@@ -43,7 +73,7 @@ fn main() -> Result<()> {
                     )
                 })
                 .collect::<Vec<_>>();
-            println!("#{idx} {params:?}");
+            println!("#{idx} {:?} {:?} {params:?}", e.pos, scene.bounds(e));
         }
     }
     let mut camera_ticks = 0;
@@ -136,6 +166,19 @@ fn main() -> Result<()> {
             camera_ticks += 1;
         }
         if mode != last || frame % 60 == 0 {
+            if frame % 300 == 0 {
+                for (i, e) in scene
+                    .entities
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.property("classname") == Some("func_tracktrain"))
+                {
+                    println!(
+                        "TRAIN {:.1} #{} pos={:.0} angle={:.0} solid={} visible={} ",
+                        sim.time, i, e.pos, e.angles, e.solid, !e.hidden
+                    );
+                }
+            }
             println!(
                 "FRAME {:.2} {mode} pos={:.0} view={:.0} yaw={:.1} pitch={:.1} fov={:.0} alpha={:.2} voices={} health={:.0}",
                 sim.time,

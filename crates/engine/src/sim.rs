@@ -507,8 +507,9 @@ impl Simulation {
                     });
                 }
                 "func_tracktrain" => {
-                    let start_speed = prop_f32(e, "startspeed", 0.0).clamp(0.0, 8192.);
-                    let max_speed = prop_f32(e, "speed", 100.0).max(start_speed).max(1.);
+                    // Hammer's startspeed is the cap, speed is the initial motion.
+                    let max_speed = prop_f32(e, "startspeed", 100.0).clamp(1., 8192.);
+                    let start_speed = prop_f32(e, "speed", 0.0).clamp(0., max_speed);
                     trains.push(TrainState {
                         entity,
                         current_track: None,
@@ -517,7 +518,8 @@ impl Simulation {
                         max_speed,
                         dir: 1.0,
                         height: prop_f32(e, "height", 0.0),
-                        fixed_orientation: flags & 16 != 0,
+                        fixed_orientation: flags & 16 != 0
+                            || prop_i32(e, "orientationtype", 1) == 0,
                         no_pitch: flags & 1 != 0,
                         initial_target: clean_opt(e.property("target")),
                     });
@@ -921,6 +923,21 @@ impl Simulation {
             }
         }
 
+        // Compute offsets in the authored coordinate system before moving
+        // platforms to path_track. Otherwise children stay at editor positions.
+        for child_id in 0..scene.entities.len() {
+            if let Some(pname) = clean_opt(scene.entities[child_id].property("parentname"))
+                && let TargetResolution::Entities(found) = resolve_targets(
+                    scene,
+                    pname.split(',').next().unwrap_or(""),
+                    Some(child_id),
+                    None,
+                )
+                && let Some(&parent_id) = found.iter().find(|&&id| id != child_id)
+            {
+                self.attach_parent(scene, child_id, parent_id);
+            }
+        }
         // Snap func_tracktrain entities to their initial path_track.
         let mut train_snaps = Vec::new();
         for (idx, tr) in self.trains.iter_mut().enumerate() {
@@ -941,19 +958,30 @@ impl Simulation {
             }
             if let Some(cur) = self.trains[idx].current_track {
                 self.trains[idx].next_track = self.resolve_next_track(cur, self.trains[idx].dir);
+                if !self.trains[idx].fixed_orientation
+                    && let Some(next) = self.trains[idx].next_track
+                    && let Some(dir) =
+                        (self.path_tracks[next].pos - self.path_tracks[cur].pos).try_normalize()
+                    && let Some(e) = scene.entities.get_mut(entity_id)
+                {
+                    e.angles.y = dir.y.atan2(dir.x).to_degrees();
+                    if !self.trains[idx].no_pitch {
+                        e.angles.x = (-dir.z.clamp(-1., 1.)).asin().to_degrees();
+                    }
+                }
+                // Spawning at a path node counts as the first passage. In
+                // particular, consume single-use outputs before the next car.
+                self.io.fire_output(
+                    self.path_tracks[cur].entity,
+                    "OnPass",
+                    Some(entity_id),
+                    self.time,
+                    None,
+                );
             }
         }
 
-        // Initialize parentname links after snapping trains.
-        for child_id in 0..scene.entities.len() {
-            if let Some(pname) = clean_opt(scene.entities[child_id].property("parentname"))
-                && let TargetResolution::Entities(found) =
-                    resolve_targets(scene, &pname, Some(child_id), None)
-                && let Some(&parent_id) = found.iter().find(|&&id| id != child_id)
-            {
-                self.attach_parent(scene, child_id, parent_id);
-            }
-        }
+        self.update_parents(scene);
 
         self.npcs.init_runtime(scene, &self.killed);
         // Initialize skeletal animations with per-entity mesh slots when shared.
@@ -1541,6 +1569,15 @@ impl Simulation {
             };
             let old_pos = old_entity.pos;
             let old_bounds = scene.bounds(&old_entity);
+            // A carriage can have walls and a roof above the passenger.
+            // Probe the deck under the feet rather than assuming the top
+            // of the entire bounding box is the only rideable surface.
+            let standing = !self.noclip
+                && old_entity.solid
+                && old_entity.mesh.is_some()
+                && scene
+                    .trace_one(entity_id, self.player_pos + Vec3::Z * 4., Vec3::NEG_Z, 7.)
+                    .is_some();
 
             let mut remaining = self.trains[idx].speed.abs() * dt;
             let mut pos = old_pos;
@@ -1607,24 +1644,18 @@ impl Simulation {
 
             let delta = pos - old_pos;
             if delta.length_squared() > 1e-8 && old_bounds.min.x < old_bounds.max.x {
-                // Carry player standing on top of the train.
-                if !self.noclip {
-                    let over_xy = self.player_pos.x + PLAYER_HALF + 2.0 > old_bounds.min.x
-                        && self.player_pos.x - PLAYER_HALF - 2.0 < old_bounds.max.x
-                        && self.player_pos.y + PLAYER_HALF + 2.0 > old_bounds.min.y
-                        && self.player_pos.y - PLAYER_HALF - 2.0 < old_bounds.max.y;
-                    let on_top = self.player_pos.z >= old_bounds.max.z - 8.0
-                        && self.player_pos.z <= old_bounds.max.z + 8.0;
-                    if over_xy && on_top {
-                        let candidate = self.player_pos + delta;
-                        if !self.collision.player(
-                            scene,
-                            player_bounds(candidate, self.height()),
-                            Some(entity_id),
-                            self.held_prop,
-                        ) {
-                            self.player_pos = candidate;
-                        }
+                if standing {
+                    let turn = rotation(new_angles) * rotation(old_entity.angles).inverse();
+                    let candidate = pos + turn * (self.player_pos - old_pos);
+                    if !self.collision.player(
+                        scene,
+                        player_bounds(candidate, self.height()),
+                        Some(entity_id),
+                        self.held_prop,
+                    ) {
+                        self.player_pos = candidate;
+                        self.yaw +=
+                            (new_angles.y - old_entity.angles.y + 180.).rem_euclid(360.) - 180.;
                     }
                 }
                 // Carry resting physics props standing on top of the train.

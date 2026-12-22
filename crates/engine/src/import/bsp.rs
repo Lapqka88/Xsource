@@ -353,6 +353,17 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
                 parent.solid = true;
             }
             apply_brush_entity_flags(&mut parent);
+            // A mover may consist entirely of invisible faces. Its target,
+            // transform, I/O and children are still part of the map.
+            if sub.indices.is_empty() {
+                if !tn_lower.is_empty() || preserve_brush_pivot(&class_lower) {
+                    parent.hidden = true;
+                    parent.solid = false;
+                    parent.mesh = None;
+                    b.scene.entities.push(parent);
+                }
+                continue;
+            }
             // Compute exact Source func_door travel from brush size along movedir minus lip.
             if class_lower == "func_door"
                 && parent.property("movedistance").is_none()
@@ -372,10 +383,8 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
             }
             let preserve_pivot = preserve_brush_pivot(&class_lower);
             if preserve_pivot {
-                if !sub.indices.is_empty() {
-                    parent.mesh = Some(b.push_mesh(sub));
-                    b.scene.entities.push(parent);
-                }
+                parent.mesh = Some(b.push_mesh(sub));
+                b.scene.entities.push(parent);
             } else {
                 let center = sub.bounds.center();
                 if center.is_finite() {

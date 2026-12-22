@@ -156,6 +156,59 @@ fn entity_io_logic_vm_chain() {
 }
 
 #[test]
+fn tracktrain_speed_cap_does_not_start_motion_and_first_stop_is_consumed() {
+    let mut s = base_room();
+    let mut a = point_entity("a", "path_track", Vec3::new(0., 0., 8.));
+    prop(&mut a, "target", "b");
+    prop(&mut a, "OnPass", "vehicle,Stop,,0,1");
+    s.entities.push(a);
+    s.entities
+        .push(point_entity("b", "path_track", Vec3::new(0., 200., 8.)));
+    let mut t = Entity::block(
+        "vehicle",
+        Vec3::new(250., 0., 8.),
+        Vec3::new(96., 96., 16.),
+        0,
+    );
+    for (key, value) in [
+        ("classname", "func_tracktrain"),
+        ("targetname", "vehicle"),
+        ("target", "a"),
+        ("startspeed", "200"),
+        ("speed", "0"),
+    ] {
+        prop(&mut t, key, value);
+    }
+    let train = s.entities.len();
+    s.entities.push(t);
+    let mut lamp = point_entity("lamp", "info_target", Vec3::new(270., 0., 40.));
+    prop(&mut lamp, "parentname", "vehicle");
+    let lamp_id = s.entities.len();
+    s.entities.push(lamp);
+    let mut start = point_entity("auto", "logic_auto", Vec3::ZERO);
+    prop(&mut start, "OnMapSpawn", "vehicle,SetSpeed,0.5,0.5,1");
+    s.entities.push(start);
+    let mut sim = Simulation::start(&s);
+    for _ in 0..20 {
+        sim.step(&mut s, PlayerInput::default(), 1. / 60.);
+    }
+    assert_eq!(s.entities[train].pos, Vec3::new(0., 0., 8.));
+    assert!(s.entities[lamp_id].pos.distance(Vec3::new(0., 20., 40.)) < 0.01);
+    assert_eq!(
+        sim.io
+            .event_log
+            .iter()
+            .filter(|s| s.contains(":: Stop("))
+            .count(),
+        1
+    );
+    for _ in 0..40 {
+        sim.step(&mut s, PlayerInput::default(), 1. / 60.);
+    }
+    assert!((s.entities[train].pos.y - 50.).abs() < 2.);
+}
+
+#[test]
 fn tracktrain_moves_fires_onpass_and_carries_player() {
     let mut s = base_room();
 
@@ -184,8 +237,8 @@ fn tracktrain_moves_fires_onpass_and_carries_player() {
     prop(&mut train, "classname", "func_tracktrain");
     prop(&mut train, "targetname", "train");
     prop(&mut train, "target", "t1");
-    prop(&mut train, "speed", "240");
-    prop(&mut train, "startspeed", "120");
+    prop(&mut train, "speed", "120");
+    prop(&mut train, "startspeed", "240");
     let train_id = s.entities.len();
     s.entities.push(train);
 
