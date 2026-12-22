@@ -41,8 +41,154 @@ fn skip_material(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
     lower.starts_with("tools/")
         || lower.starts_with("tools\\")
+        || lower.contains("dev/dev_windowportal")
         || lower == "origin"
         || lower == "null"
+}
+
+pub(super) fn is_hidden_nonsolid_brush(class: &str) -> bool {
+    matches!(
+        class.to_ascii_lowercase().as_str(),
+        "func_areaportal"
+            | "func_areaportalwindow"
+            | "func_occluder"
+            | "func_dustmotes"
+            | "func_dustcloud"
+            | "func_smokevolume"
+            | "func_precipitation"
+            | "func_clip_vphysics"
+            | "func_playerinfected_clip"
+            | "func_playerclip"
+            | "func_clip"
+            | "func_nav_blocker"
+            | "func_viscluster"
+            | "func_buyzone"
+            | "func_bomb_target"
+            | "func_hostage_rescue"
+    )
+}
+
+pub(super) fn is_ladder_brush(class: &str) -> bool {
+    matches!(
+        class.to_ascii_lowercase().as_str(),
+        "func_useableladder" | "func_ladder"
+    )
+}
+
+pub(super) fn is_visible_nonsolid_brush(class: &str) -> bool {
+    matches!(
+        class.to_ascii_lowercase().as_str(),
+        "func_illusionary" | "func_water_analog" | "func_lod"
+    )
+}
+
+pub(super) fn preserve_brush_pivot(class: &str) -> bool {
+    matches!(
+        class.to_ascii_lowercase().as_str(),
+        "func_door_rotating"
+            | "func_tracktrain"
+            | "func_train"
+            | "func_rotating"
+            | "func_rot_button"
+            | "momentary_rot_button"
+    )
+}
+
+fn default_entity_model(class: &str) -> Option<&'static str> {
+    match class.to_ascii_lowercase().as_str() {
+        "npc_barney" => Some("models/barney.mdl"),
+        "npc_metropolice" => Some("models/police.mdl"),
+        "npc_alyx" => Some("models/alyx.mdl"),
+        "npc_kleiner" => Some("models/kleiner.mdl"),
+        "npc_eli" => Some("models/eli.mdl"),
+        "npc_mossman" => Some("models/mossman.mdl"),
+        "npc_breen" => Some("models/breen.mdl"),
+        "npc_gman" => Some("models/gman.mdl"),
+        "npc_monk" => Some("models/monk.mdl"),
+        "npc_vortigaunt" => Some("models/vortigaunt.mdl"),
+        "npc_citizen" => Some("models/humans/group01/male_01.mdl"),
+        "npc_cscanner" => Some("models/combine_scanner.mdl"),
+        "npc_combine_camera" => Some("models/combine_camera/combine_camera.mdl"),
+        "npc_turret_floor" => Some("models/combine_turrets/floor_turret.mdl"),
+        "npc_pigeon" => Some("models/pigeon.mdl"),
+        "npc_crow" => Some("models/crow.mdl"),
+        "npc_seagull" => Some("models/seagull.mdl"),
+        "npc_strider" => Some("models/combine_strider.mdl"),
+        "npc_combinegunship" => Some("models/gunship.mdl"),
+        "npc_ichthyosaur" => Some("models/ichthyosaur.mdl"),
+        "item_suit" => Some("models/items/hevsuit.mdl"),
+        "item_battery" => Some("models/items/battery.mdl"),
+        "item_healthkit" => Some("models/items/healthkit.mdl"),
+        "item_healthvial" => Some("models/items/healthvial.mdl"),
+        "item_suitcharger" => Some("models/props_combine/suit_charger001.mdl"),
+        "weapon_crowbar" => Some("models/weapons/w_crowbar.mdl"),
+        _ => None,
+    }
+}
+
+pub(super) fn apply_brush_entity_flags(e: &mut Entity) {
+    let class = e.property("classname").unwrap_or("").to_ascii_lowercase();
+    let rendermode = e
+        .property("rendermode")
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .unwrap_or(0);
+    let start_disabled = e
+        .property("StartDisabled")
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .unwrap_or(0)
+        != 0;
+    let spawnflags = e
+        .property("spawnflags")
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+
+    if e.kind == Kind::Trigger || is_ladder_brush(&class) {
+        e.hidden = true;
+        e.solid = false;
+        return;
+    }
+    if is_hidden_nonsolid_brush(&class) {
+        e.hidden = true;
+        e.solid = false;
+        return;
+    }
+    if is_visible_nonsolid_brush(&class) {
+        let lod_solid = class == "func_lod"
+            && e.property("Solid")
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .unwrap_or(0)
+                == 1;
+        e.solid = lod_solid;
+    }
+    if matches!(class.as_str(), "func_brush" | "func_wall_toggle" | "func_monitor") {
+        let solidity = e
+            .property("Solidity")
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .unwrap_or(0);
+        if start_disabled {
+            e.hidden = true;
+            e.solid = solidity == 2;
+        } else {
+            e.solid = solidity != 1;
+        }
+    }
+    if class == "func_tracktrain" && spawnflags & 8 != 0 {
+        e.solid = false;
+    }
+    if class == "func_rotating" && spawnflags & 64 != 0 {
+        e.solid = false;
+    }
+    if rendermode == 10 {
+        e.hidden = true;
+        if !(matches!(class.as_str(), "func_brush" | "func_wall_toggle")
+            && e.property("Solidity")
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .unwrap_or(0)
+                == 2)
+        {
+            e.solid = false;
+        }
+    }
 }
 
 impl Builder {
@@ -53,7 +199,16 @@ impl Builder {
     }
     fn entity_from_kv(&mut self, kv: &Kv) -> Entity {
         let class = kv.get_str("classname").unwrap_or("unknown");
-        let kind = match class {
+        let class_lower = class.to_ascii_lowercase();
+        let explicit_mdl = kv
+            .get_str("model")
+            .filter(|v| v.to_ascii_lowercase().ends_with(".mdl"));
+        let fallback_mdl = if explicit_mdl.is_none() {
+            default_entity_model(&class_lower).filter(|p| self.fs.exists(p))
+        } else {
+            None
+        };
+        let kind = match class_lower.as_str() {
             "info_player_start"
             | "info_player_deathmatch"
             | "info_player_terrorist"
@@ -61,16 +216,17 @@ impl Builder {
             | "info_player_teamspawn"
             | "info_coop_spawn" => Kind::Spawn,
             "light" | "light_spot" | "light_dynamic" => Kind::Light,
-            "func_door" | "func_movelinear" | "func_door_rotating" => Kind::Door,
-            _ if class.starts_with("trigger_") => Kind::Trigger,
-            _ if class.starts_with("prop_")
-                || kv
-                    .get_str("model")
-                    .is_some_and(|v| v.to_lowercase().ends_with(".mdl")) =>
+            "func_door" | "func_movelinear" | "func_door_rotating" | "prop_door_rotating" => {
+                Kind::Door
+            }
+            _ if class_lower.starts_with("trigger_") => Kind::Trigger,
+            _ if class_lower.starts_with("prop_")
+                || explicit_mdl.is_some()
+                || fallback_mdl.is_some() =>
             {
                 Kind::Prop
             }
-            _ if class.starts_with("func_") => Kind::Brush,
+            _ if class_lower.starts_with("func_") => Kind::Brush,
             _ => Kind::Point,
         };
         let mut e = Entity::new(
@@ -89,6 +245,14 @@ impl Builder {
                 }
             }
         }
+        let is_npc_or_pickup = (class_lower.starts_with("npc_")
+            && class_lower != "npc_furniture")
+            || matches!(
+                class_lower.as_str(),
+                "generic_actor" | "cycler_actor" | "monster_generic"
+            )
+            || class_lower.starts_with("item_")
+            || class_lower.starts_with("weapon_");
         match kind {
             Kind::Light => {
                 let light = kv.get_str("_light").unwrap_or("255 240 215 240");
@@ -96,9 +260,7 @@ impl Builder {
                 e.power = numbers(light).nth(3).unwrap_or(250.).clamp(1., 2400.);
             }
             Kind::Prop => {
-                if let Some(path) = kv.get_str("model")
-                    && path.to_lowercase().ends_with(".mdl")
-                {
+                if let Some(path) = explicit_mdl.or(fallback_mdl) {
                     let skin = scalar(kv, "skin", 0.) as usize;
                     let body = scalar(kv, "body", 0.) as usize;
                     e.mesh = self.model(path, skin, body).ok();
@@ -112,14 +274,39 @@ impl Builder {
                     e.scale = Vec3::splat(
                         scalar(kv, "modelscale", scalar(kv, "uniformscale", 1.)).clamp(0.001, 100.),
                     );
-                    e.solid = scalar(kv, "solid", 6.) > 0.;
+                    e.solid = if is_npc_or_pickup {
+                        false
+                    } else {
+                        scalar(kv, "solid", 6.) > 0.
+                    };
                     if kv.get_str("rendercolor").is_some() {
                         e.tint = vec(kv, "rendercolor") / 255.;
+                    }
+                    if scalar(kv, "rendermode", 0.) as i32 == 10
+                        || scalar(kv, "StartDisabled", 0.) as i32 != 0
+                    {
+                        e.hidden = true;
                     }
                 }
             }
             Kind::Door => {
-                if class.eq_ignore_ascii_case("func_door_rotating") {
+                if class_lower == "prop_door_rotating" {
+                    if let Some(path) = explicit_mdl {
+                        let skin = scalar(kv, "skin", 0.) as usize;
+                        let body = scalar(kv, "body", 0.) as usize;
+                        e.mesh = self.model(path, skin, body).ok();
+                        e.scale = Vec3::splat(
+                            scalar(kv, "modelscale", scalar(kv, "uniformscale", 1.))
+                                .clamp(0.001, 100.),
+                        );
+                        if kv.get_str("rendercolor").is_some() {
+                            e.tint = vec(kv, "rendercolor") / 255.;
+                        }
+                    }
+                    e.solid = true;
+                    e.travel = Vec3::ZERO;
+                    e.power = scalar(kv, "speed", 100.).clamp(1., 2048.);
+                } else if class_lower == "func_door_rotating" {
                     e.travel = Vec3::ZERO;
                     e.power = scalar(kv, "speed", 100.).clamp(1., 2048.);
                 } else {
@@ -130,7 +317,7 @@ impl Builder {
             }
             _ => {}
         }
-        if class == "light_environment" {
+        if class_lower == "light_environment" {
             let mut a = e.angles;
             a.x = scalar(kv, "pitch", a.x);
             self.scene.sun = -(rotation(a) * Vec3::X);
@@ -140,7 +327,19 @@ impl Builder {
     }
     fn start(&mut self) {
         let s = &mut self.scene;
-        if let Some(e) = s.entities.iter().find(|e| e.kind == Kind::Spawn) {
+        let master_spawn = s
+            .entities
+            .iter()
+            .find(|e| {
+                e.kind == Kind::Spawn
+                    && e.property("spawnflags")
+                        .and_then(|v| v.trim().parse::<u32>().ok())
+                        .unwrap_or(0)
+                        & 1
+                        != 0
+            })
+            .or_else(|| s.entities.iter().find(|e| e.kind == Kind::Spawn));
+        if let Some(e) = master_spawn {
             s.camera.pos = e.pos + Vec3::Z * 64.;
             s.camera.yaw = e.angles.y;
             s.camera.pitch = e.angles.x.clamp(-89., 89.);
@@ -153,7 +352,7 @@ impl Builder {
             s.camera.pos = e.pos;
             s.camera.yaw = e.angles.y;
             s.camera.pitch = e.angles.x.clamp(-89., 89.);
-        } else if let Some(e) = s.entities.iter().find(|e| e.mesh.is_some()) {
+        } else if let Some(e) = s.entities.iter().find(|e| !e.hidden && e.mesh.is_some()) {
             let mut c = s.camera;
             s.focus(&mut c, e);
             s.camera = c;
@@ -211,7 +410,7 @@ pub fn load(file: &Path, mounts: &[PathBuf]) -> Result<Scene> {
         fs.add(&key, content::read_limited(&file, 256 << 20)?);
     }
     if key.ends_with(".mdl") && !key.starts_with("models/") {
-        for ext in ["mdl", "vvd", "dx90.vtx", "dx80.vtx", "vtx", "sw.vtx"] {
+        for ext in ["mdl", "vvd", "dx90.vtx", "dx80.vtx", "vtx", "sw.vtx", "ani"] {
             let p = file.with_extension(ext);
             if p.is_file() {
                 fs.add(

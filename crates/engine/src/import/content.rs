@@ -70,6 +70,7 @@ fn accepted(path: &str) -> bool {
                 | "mdl"
                 | "vvd"
                 | "vtx"
+                | "ani"
                 | "phy"
                 | "bsp"
                 | "vmf"
@@ -456,7 +457,7 @@ impl Content {
         let mut out = self
             .entries
             .keys()
-            .filter(|k| !k.ends_with(".vvd") && !k.ends_with(".vtx"))
+            .filter(|k| !k.ends_with(".vvd") && !k.ends_with(".vtx") && !k.ends_with(".ani"))
             .cloned()
             .collect::<Vec<_>>();
         out.sort_unstable();

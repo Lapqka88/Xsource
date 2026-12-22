@@ -52,6 +52,10 @@ impl IoQueue {
         }
     }
 
+    pub fn push_entity_outputs(&mut self, entity: &Entity) {
+        self.outputs.push(collect_entity_outputs(entity));
+    }
+
     pub fn push_log(&mut self, msg: String) {
         if self.event_log.len() >= MAX_EVENT_LOG {
             self.event_log.remove(0);
@@ -276,6 +280,123 @@ pub fn parse_bool_str(s: &str) -> bool {
     }
 }
 
+fn filter_negated(e: &Entity) -> bool {
+    let Some(raw) = e.property("Negated") else {
+        return false;
+    };
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.starts_with("disallow") {
+        return true;
+    }
+    if lower.starts_with("allow") {
+        return false;
+    }
+    parse_bool_str(&lower)
+}
+
+fn wildcard_eq_ignore_ascii(pattern: &str, candidate: &str) -> bool {
+    let pat = pattern.trim();
+    if pat.is_empty() {
+        return false;
+    }
+    if let Some(prefix) = pat.strip_suffix('*') {
+        candidate
+            .to_ascii_lowercase()
+            .starts_with(&prefix.to_ascii_lowercase())
+    } else {
+        candidate.eq_ignore_ascii_case(pat)
+    }
+}
+
+pub fn eval_filter_entity(
+    scene: &Scene,
+    filter_id: usize,
+    activator: Option<usize>,
+    depth: u32,
+) -> bool {
+    if depth > 8 {
+        return true;
+    }
+    let Some(fe) = scene.entities.get(filter_id) else {
+        return true;
+    };
+    let class = fe.property("classname").unwrap_or("").to_ascii_lowercase();
+    let negated = filter_negated(fe);
+    let matched = match class.as_str() {
+        "filter_activator_name" => {
+            let needle = fe.property("filtername").unwrap_or("").trim();
+            if needle.is_empty() {
+                true
+            } else if let Some(aid) = activator.and_then(|id| scene.entities.get(id)) {
+                let tn = aid.property("targetname").unwrap_or("");
+                wildcard_eq_ignore_ascii(needle, tn) || wildcard_eq_ignore_ascii(needle, &aid.name)
+            } else {
+                needle.eq_ignore_ascii_case("!player") || needle.eq_ignore_ascii_case("player")
+            }
+        }
+        "filter_activator_class" => {
+            let needle = fe.property("filterclass").unwrap_or("").trim();
+            if needle.is_empty() {
+                true
+            } else if let Some(aid) = activator.and_then(|id| scene.entities.get(id)) {
+                let ac = aid.property("classname").unwrap_or("");
+                wildcard_eq_ignore_ascii(needle, ac)
+            } else {
+                needle.eq_ignore_ascii_case("player")
+            }
+        }
+        "filter_multi" => {
+            let or_mode = prop_i32(fe, "filtertype", 0) == 1;
+            let mut results = Vec::new();
+            for i in 1..=5 {
+                let key = format!("Filter{:02}", i);
+                if let Some(sub_name) = fe.property(&key).map(str::trim).filter(|s| !s.is_empty())
+                    && let TargetResolution::Entities(found) =
+                        resolve_targets(scene, sub_name, Some(filter_id), activator)
+                    && let Some(&sub_id) = found.first()
+                {
+                    results.push(eval_filter_entity(scene, sub_id, activator, depth + 1));
+                }
+            }
+            if results.is_empty() {
+                true
+            } else if or_mode {
+                results.into_iter().any(|b| b)
+            } else {
+                results.into_iter().all(|b| b)
+            }
+        }
+        _ => true,
+    };
+    if negated { !matched } else { matched }
+}
+
+pub fn passes_filter(scene: &Scene, filter_name: &str, activator: Option<usize>) -> bool {
+    let trimmed = filter_name.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let TargetResolution::Entities(found) = resolve_targets(scene, trimmed, None, activator) else {
+        return true;
+    };
+    let Some(&fid) = found.first() else {
+        return true;
+    };
+    eval_filter_entity(scene, fid, activator, 0)
+}
+
+pub fn handle_filter_test(
+    scene: &Scene,
+    filter_id: usize,
+    activator: Option<usize>,
+    now: f32,
+    io: &mut IoQueue,
+) {
+    let ok = eval_filter_entity(scene, filter_id, activator, 0);
+    let ev = if ok { "OnPass" } else { "OnFail" };
+    io.fire_output(filter_id, ev, activator, now, None);
+}
+
 fn next_rand_unit(state: &mut u64) -> f32 {
     let mut x = *state;
     if x == 0 {
@@ -330,6 +451,19 @@ pub enum LogicEntity {
         max: f32,
         hit_min: bool,
         hit_max: bool,
+    },
+    Compare {
+        value: f32,
+        compare_value: f32,
+    },
+    Remap {
+        disabled: bool,
+        in1: f32,
+        in2: f32,
+        out1: f32,
+        out2: f32,
+        ignore_oob: bool,
+        clamp: bool,
     },
 }
 
@@ -402,6 +536,22 @@ impl LogicEntity {
                     max,
                     hit_min: min < max && value <= min + 1e-5,
                     hit_max: min < max && value >= max - 1e-5,
+                })
+            }
+            "logic_compare" => Some(Self::Compare {
+                value: prop_f32(e, "InitialValue", 0.0),
+                compare_value: prop_f32(e, "CompareValue", 0.0),
+            }),
+            "math_remap" => {
+                let flags = prop_flags(e);
+                Some(Self::Remap {
+                    disabled: prop_bool(e, "StartDisabled", false),
+                    in1: prop_f32(e, "in1", 0.0),
+                    in2: prop_f32(e, "in2", 1.0),
+                    out1: prop_f32(e, "out1", 0.0),
+                    out2: prop_f32(e, "out2", 1.0),
+                    ignore_oob: flags & 1 != 0,
+                    clamp: flags & 2 != 0,
                 })
             }
             _ => None,
@@ -705,6 +855,98 @@ impl LogicEntity {
                     _ => {}
                 }
             }
+            Self::Compare {
+                value,
+                compare_value,
+            } => {
+                let run_compare = |v: f32, cmp: f32, io: &mut IoQueue| {
+                    let formatted = format_number(v);
+                    if (v - cmp).abs() <= 1e-4 {
+                        io.fire_output(entity_idx, "OnEqualTo", activator, now, Some(&formatted));
+                    } else {
+                        io.fire_output(entity_idx, "OnNotEqualTo", activator, now, Some(&formatted));
+                        if v < cmp {
+                            io.fire_output(
+                                entity_idx,
+                                "OnLessThan",
+                                activator,
+                                now,
+                                Some(&formatted),
+                            );
+                        } else {
+                            io.fire_output(
+                                entity_idx,
+                                "OnGreaterThan",
+                                activator,
+                                now,
+                                Some(&formatted),
+                            );
+                        }
+                    }
+                };
+                match cmd.as_str() {
+                    "setvalue" => {
+                        if let Ok(v) = param.trim().parse::<f32>()
+                            && v.is_finite()
+                        {
+                            *value = v;
+                        }
+                    }
+                    "setvaluecompare" => {
+                        if let Ok(v) = param.trim().parse::<f32>()
+                            && v.is_finite()
+                        {
+                            *value = v;
+                            run_compare(*value, *compare_value, io);
+                        }
+                    }
+                    "setcomparevalue" => {
+                        if let Ok(v) = param.trim().parse::<f32>()
+                            && v.is_finite()
+                        {
+                            *compare_value = v;
+                        }
+                    }
+                    "compare" => run_compare(*value, *compare_value, io),
+                    _ => {}
+                }
+            }
+            Self::Remap {
+                disabled,
+                in1,
+                in2,
+                out1,
+                out2,
+                ignore_oob,
+                clamp,
+            } => match cmd.as_str() {
+                "enable" => *disabled = false,
+                "disable" => *disabled = true,
+                "invalue" if !*disabled => {
+                    if let Ok(v) = param.trim().parse::<f32>()
+                        && v.is_finite()
+                    {
+                        let lo = in1.min(*in2);
+                        let hi = in1.max(*in2);
+                        if *ignore_oob && (v < lo || v > hi) {
+                            return;
+                        }
+                        let span = *in2 - *in1;
+                        let mut t = if span.abs() > 1e-6 {
+                            (v - *in1) / span
+                        } else {
+                            0.0
+                        };
+                        if *clamp {
+                            t = t.clamp(0.0, 1.0);
+                        }
+                        let mapped = *out1 + (*out2 - *out1) * t;
+                        let formatted = format_number(mapped);
+                        io.fire_output(entity_idx, "OutValue", activator, now, Some(&formatted));
+                    }
+                }
+                _ => {}
+            },
         }
     }
 

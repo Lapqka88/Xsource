@@ -1,8 +1,14 @@
-use super::{Builder, skip_material, vmf::terrain};
+use super::{
+    Builder, apply_brush_entity_flags, is_hidden_nonsolid_brush, is_ladder_brush,
+    preserve_brush_pivot, skip_material, vmf::terrain,
+};
 use crate::{Entity, Kind, Mesh, Texture, Vertex};
 use anyhow::{Context, Result, bail, ensure};
 use glam::{Vec2, Vec3, Vec4};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 use vformats::{
     Limits,
     bsp::{self, ColorRgbExp, Face, texture_flags as flags},
@@ -141,12 +147,29 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
         b.scene.notes.push(format!("BSP PAK: {e}"));
     }
     let mut objects = BTreeMap::new();
+    let mut areaportal_window_targets = HashSet::<String>::new();
+    let mut sky_cameras = Vec::<Vec3>::new();
+    let mut play_anchors = Vec::<Vec3>::new();
     match map.entities(&l) {
         Ok(entities) => {
             for doc in entities {
                 let e = b.entity_from_kv(&doc);
-                if e.property("classname") == Some("worldspawn") {
+                let cn = e.property("classname").unwrap_or("").to_ascii_lowercase();
+                if cn == "worldspawn" {
                     continue;
+                }
+                if cn == "func_areaportalwindow"
+                    && let Some(tgt) = e.property("target").map(str::trim).filter(|s| !s.is_empty())
+                {
+                    areaportal_window_targets.insert(tgt.to_ascii_lowercase());
+                }
+                if cn == "sky_camera" {
+                    sky_cameras.push(e.pos);
+                } else if matches!(
+                    cn.as_str(),
+                    "info_player_start" | "info_node" | "info_node_hint" | "info_landmark"
+                ) {
+                    play_anchors.push(e.pos);
                 }
                 if let Some(n) = e
                     .property("model")
@@ -161,6 +184,23 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
         }
         Err(e) => b.scene.notes.push(format!("Entities: {e}")),
     }
+    let isolated_sky_cameras: Vec<Vec3> = sky_cameras
+        .into_iter()
+        .filter(|&sc| {
+            !play_anchors.is_empty()
+                && play_anchors
+                    .iter()
+                    .all(|&pa| pa.distance_squared(sc) > 2500.0 * 2500.0)
+        })
+        .collect();
+    let in_isolated_skybox = |pos: Vec3| -> bool {
+        isolated_sky_cameras.iter().any(|&sc| {
+            pos.distance_squared(sc) < 2200.0 * 2200.0
+                && play_anchors
+                    .iter()
+                    .all(|&pa| pa.distance_squared(pos) > 2500.0 * 2500.0)
+        })
+    };
     let mut count = 0;
     let mut terrain_count = 0;
     let mut chunks = BTreeMap::<[i32; 3], Mesh>::new();
@@ -170,6 +210,26 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
         let mut parent = objects
             .remove(&i)
             .unwrap_or_else(|| Entity::new(format!("*{i}"), Kind::Brush, Vec3::ZERO));
+        let class_lower = parent
+            .property("classname")
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let tn_lower = parent
+            .property("targetname")
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let is_apw_fader = !tn_lower.is_empty() && areaportal_window_targets.contains(&tn_lower);
+        let skip_submodel_geo =
+            i != 0 && (is_hidden_nonsolid_brush(&class_lower) || is_apw_fader);
+        if skip_submodel_geo {
+            parent.hidden = true;
+            parent.solid = false;
+            parent.mesh = None;
+            b.scene.entities.push(parent);
+            continue;
+        }
+        let keep_tool_faces = parent.kind == Kind::Trigger || is_ladder_brush(&class_lower);
         let first = usize::try_from(model.first_face).context("Bad first face")?;
         let len = usize::try_from(model.face_count).context("Bad face count")?;
         let Some(list) = faces.get(first..first + len) else {
@@ -179,7 +239,7 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
             let Some(info) = infos.get(f.texinfo as usize) else {
                 continue;
             };
-            if info.flags & (flags::SKY | flags::SKY2D | flags::NODRAW) != 0 {
+            if info.flags & (flags::SKY | flags::SKY2D | flags::NODRAW) != 0 && !keep_tool_faces {
                 continue;
             }
             let Some(t) = tex.get(info.texdata as usize) else {
@@ -188,7 +248,7 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
             let Some(name) = names.get(t.name_index as usize) else {
                 continue;
             };
-            if skip_material(name) && parent.kind != Kind::Trigger {
+            if skip_material(name) && !keep_tool_faces {
                 continue;
             }
             let Some(positions) = face_points(f, &edges, &surf, &points) else {
@@ -198,7 +258,11 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
                 continue;
             };
             let normal = Vec3::from_array(p.normal) * if f.side != 0 { -1. } else { 1. };
-            let material = b.material(name);
+            let material = if keep_tool_faces && skip_material(name) {
+                0
+            } else {
+                b.material(name)
+            };
             let size = Vec2::new(t.width.max(1) as f32, t.height.max(1) as f32);
             let mins = Vec2::new(f.lightmap_mins[0] as f32, f.lightmap_mins[1] as f32);
             let light = atlas.insert(f, &lighting);
@@ -256,14 +320,25 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
                 parent.kind = Kind::Brush;
                 parent.solid = true;
             }
-            if parent.kind == Kind::Trigger {
-                parent.hidden = true;
+            apply_brush_entity_flags(&mut parent);
+            // Compute exact Source func_door travel from brush size along movedir minus lip.
+            if class_lower == "func_door"
+                && parent.property("movedistance").is_none()
+                && !sub.indices.is_empty()
+            {
+                let dir = parent.travel.normalize_or_zero();
+                if dir.length_squared() > 0.5 {
+                    let size = sub.bounds.size();
+                    let lip = parent
+                        .property("lip")
+                        .and_then(|s| s.trim().parse::<f32>().ok())
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.0);
+                    let dist = (size.dot(dir.abs()) - lip).max(8.0);
+                    parent.travel = dir * dist;
+                }
             }
-            let preserve_pivot = parent.property("classname").is_some_and(|c| {
-                c.eq_ignore_ascii_case("func_door_rotating")
-                    || c.eq_ignore_ascii_case("func_tracktrain")
-                    || c.eq_ignore_ascii_case("func_rotating")
-            });
+            let preserve_pivot = preserve_brush_pivot(&class_lower);
             if preserve_pivot {
                 if !sub.indices.is_empty() {
                     parent.mesh = Some(b.push_mesh(sub));
@@ -279,11 +354,13 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
         }
     }
     for ([x, y, z], chunk) in chunks {
-        mesh_entity(
-            b,
-            chunk,
-            Entity::new(format!("Сектор {x} {y} {z}"), Kind::World, Vec3::ZERO),
-        );
+        let mut ent = Entity::new(format!("Сектор {x} {y} {z}"), Kind::World, Vec3::ZERO);
+        if !chunk.indices.is_empty() && in_isolated_skybox(chunk.bounds.center()) {
+            ent.hidden = true;
+            ent.solid = false;
+            ent.properties.push(("xsource_skybox".into(), "1".into()));
+        }
+        mesh_entity(b, chunk, ent);
     }
     match map.static_props(&l) {
         Ok(Some(props)) => {
@@ -291,13 +368,17 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
                 let Some(path) = props.models.get(p.model_index as usize) else {
                     continue;
                 };
+                let origin: Vec3 = p.origin.into();
+                if in_isolated_skybox(origin) {
+                    continue;
+                }
                 let Ok(id) = b.model(path, p.skin.max(0) as usize, 0) else {
                     continue;
                 };
                 let mut e = Entity::new(
                     path.rsplit(['/', '\\']).next().unwrap_or(path),
                     Kind::Prop,
-                    p.origin.into(),
+                    origin,
                 );
                 e.properties = vec![
                     ("model".into(), path.clone()),

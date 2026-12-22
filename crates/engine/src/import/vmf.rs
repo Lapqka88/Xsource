@@ -1,4 +1,7 @@
-use super::{Builder, Kv, numbers, skip_material, vector};
+use super::{
+    Builder, Kv, apply_brush_entity_flags, is_hidden_nonsolid_brush, is_ladder_brush, numbers,
+    preserve_brush_pivot, skip_material, vector,
+};
 use crate::{Entity, Kind, Mesh, Vertex};
 use anyhow::{Context, Result, ensure};
 use glam::{DVec3, Vec2, Vec3};
@@ -202,7 +205,11 @@ fn solid(b: &mut Builder, doc: &Kv, parent: Option<&Entity>) -> bool {
         {
             continue;
         }
-        if !hidden || parent.is_some_and(|e| e.kind == Kind::Trigger) {
+        if !hidden
+            || parent.is_some_and(|e| {
+                e.kind == Kind::Trigger || is_ladder_brush(e.property("classname").unwrap_or(""))
+            })
+        {
             mesh.polygon(&vertices);
         }
     }
@@ -211,11 +218,8 @@ fn solid(b: &mut Builder, doc: &Kv, parent: Option<&Entity>) -> bool {
     }
     let preserve_pivot = parent.is_some_and(|p| {
         p.property("origin").is_some()
-            && p.property("classname").is_some_and(|c| {
-                c.eq_ignore_ascii_case("func_door_rotating")
-                    || c.eq_ignore_ascii_case("func_tracktrain")
-                    || c.eq_ignore_ascii_case("func_rotating")
-            })
+            && p.property("classname")
+                .is_some_and(preserve_brush_pivot)
     });
     let mut e = parent.cloned().unwrap_or_else(|| {
         Entity::new(
@@ -237,9 +241,7 @@ fn solid(b: &mut Builder, doc: &Kv, parent: Option<&Entity>) -> bool {
         e.angles = Vec3::ZERO;
     }
     e.mesh = Some(b.push_mesh(mesh));
-    if e.kind == Kind::Trigger {
-        e.hidden = true;
-    }
+    apply_brush_entity_flags(&mut e);
     b.scene.entities.push(e);
     true
 }
@@ -260,11 +262,18 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
         }
     }
     for kv in doc.blocks("entity") {
-        let entity = b.entity_from_kv(kv);
+        let mut entity = b.entity_from_kv(kv);
+        let class = entity.property("classname").unwrap_or("").to_owned();
         if kv.blocks("solid").next().is_some() {
-            for item in kv.blocks("solid") {
-                if !solid(b, item, Some(&entity)) {
-                    skipped += 1;
+            if is_hidden_nonsolid_brush(&class) {
+                entity.hidden = true;
+                entity.solid = false;
+                b.scene.entities.push(entity);
+            } else {
+                for item in kv.blocks("solid") {
+                    if !solid(b, item, Some(&entity)) {
+                        skipped += 1;
+                    }
                 }
             }
         } else {
