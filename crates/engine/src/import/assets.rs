@@ -164,6 +164,39 @@ pub(super) fn decode_texture(raw: &[u8], limit: u32) -> Result<(Texture, [u32; 2
         [src.width(), src.height()],
     ))
 }
+fn iris_composite(white: Option<&Texture>, iris: &Texture) -> Texture {
+    let side = (iris.width.max(iris.height) * 2).clamp(64, 512);
+    let sample = |tex: &Texture, u: f32, v: f32| -> [u8; 4] {
+        let x = (tex.width as f32 * u.clamp(0., 1.)) as u32;
+        let y = (tex.height as f32 * v.clamp(0., 1.)) as u32;
+        let i = ((y.min(tex.height - 1) * tex.width + x.min(tex.width - 1)) * 4) as usize;
+        tex.pixels[i..i + 4].try_into().unwrap()
+    };
+    let mut pixels = Vec::with_capacity((side * side * 4) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let u = (x as f32 + 0.5) / side as f32;
+            let v = (y as f32 + 0.5) / side as f32;
+            let mut base = white.map_or([205, 200, 192, 255], |t| sample(t, u, v));
+            let (s, t) = (2. * u - 0.5, 2. * v - 0.5);
+            if (0.0..1.0).contains(&s) && (0.0..1.0).contains(&t) {
+                let top = sample(iris, s, t);
+                let a = top[3] as f32 / 255.;
+                for k in 0..3 {
+                    base[k] = (base[k] as f32 * (1. - a) + top[k] as f32 * a).round() as u8;
+                }
+            }
+            base[3] = 255;
+            pixels.extend(base);
+        }
+    }
+    Texture {
+        width: side,
+        height: side,
+        pixels,
+    }
+}
+
 fn load_material(fs: &Content, key: &str, limit: u32) -> Result<(Material, [u32; 2])> {
     let mut mat = Material::new(key, 0xffffff);
     let params = parameters(fs, key, 0);
@@ -179,6 +212,23 @@ fn load_material(fs: &Content, key: &str, limit: u32) -> Result<(Material, [u32;
     } else {
         name(get("$basetexture"))
     };
+    if matches!(get("shader"), "eyes" | "eyerefract")
+        && !get("$iris").is_empty()
+        && let Ok(raw) = fs.read(&format!("materials/{}.vtf", name(get("$iris"))))
+        && let Ok((iris, size)) = decode_texture(&raw, limit.min(256))
+    {
+        let white = fs
+            .read(&format!("materials/{base}.vtf"))
+            .ok()
+            .and_then(|data| decode_texture(&data, limit.min(256)).ok());
+        mat.texture = Some(Arc::new(iris_composite(
+            white.as_ref().map(|(t, _)| t),
+            &iris,
+        )));
+        mat.style = Material::EYE;
+        mat.roughness = 0.22;
+        return Ok((mat, size));
+    }
     let enabled = |s: &str| matches!(get(s).trim(), "1" | "1.0" | "true");
     let unit = |s: &str| {
         get(s)
@@ -234,7 +284,7 @@ fn load_material(fs: &Content, key: &str, limit: u32) -> Result<(Material, [u32;
         .find(|v| !v.is_empty() && !v.to_ascii_lowercase().contains("flat_normal"));
     if let Some(key) = bump
         && let Ok(data) = fs.read(&format!("materials/{}.vtf", name(key)))
-        && let Ok((image, _)) = decode_texture(&data, limit.min(512))
+        && let Ok((image, _)) = decode_texture(&data, limit.min(1024))
     {
         mat.detail.normal = Some(Arc::new(image));
     }
@@ -323,6 +373,20 @@ impl Builder {
         // Rank visible surfaces by distance to the initial view. Spend
         // the budget deterministically, refunding unused space per batch.
         let mut scores = vec![f32::INFINITY; n + 1];
+        let focus: std::collections::HashSet<_> = self
+            .scene
+            .entities
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.property("classname"),
+                    Some("point_viewcontrol" | "point_camera")
+                )
+            })
+            .filter_map(|e| e.property("target"))
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect();
         for e in &self.scene.entities {
             let first_person = e.property("xsource_first_person").is_some();
             if e.hidden && !first_person {
@@ -332,9 +396,14 @@ impl Builder {
                 continue;
             };
             let tr = e.transform();
+            let closeup = mesh.skeleton.is_some()
+                && e.property("targetname")
+                    .is_some_and(|name| focus.contains(&name.to_ascii_lowercase()));
             for v in mesh.vertices.iter().step_by(3) {
                 let p = tr.transform_point3(v.pos);
-                let score = if first_person {
+                let score = if closeup {
+                    -1.
+                } else if first_person {
                     0.
                 } else {
                     self.scene.camera.pos.distance_squared(p)
@@ -352,7 +421,7 @@ impl Builder {
         let mut misses = Vec::new();
         let mut used = 0usize;
         let mut normals = 0;
-        let budget: usize = 78 * 1024 * 1024;
+        let budget: usize = 112 * 1024 * 1024;
         let mut largest = 0;
         for (j, batch) in order.chunks(16).enumerate() {
             let remaining = n - j * 16;
@@ -372,7 +441,24 @@ impl Builder {
             };
             let results: Vec<_> = batch
                 .par_iter()
-                .map(|&i| load_material(fs, &self.scene.materials[i].name, edge))
+                .map(|&i| {
+                    let key = &self.scene.materials[i].name;
+                    let resolution = if scores[i] < 0. && j < 2 {
+                        if key.contains("face") || key.contains("head") {
+                            2048
+                        } else {
+                            1024
+                        }
+                    } else if j < 24
+                        && key.starts_with("models/")
+                        && (key.contains("face") || key.contains("head"))
+                    {
+                        edge.max(512)
+                    } else {
+                        edge
+                    };
+                    load_material(fs, key, resolution)
+                })
                 .collect();
             for (&i, result) in batch.iter().zip(results) {
                 match result {

@@ -7,6 +7,8 @@ use std::{collections::BTreeMap, sync::Arc};
 use vformats::mdl::{Mdl, Vtx, Vvd};
 #[path = "anim_attachment.rs"]
 mod attachment;
+#[path = "anim_eye.rs"]
+mod eye;
 pub use attachment::Attachment;
 #[path = "anim_layers.rs"]
 pub(crate) mod layers;
@@ -399,7 +401,8 @@ pub(crate) fn assemble_model(
                     model
                         .meshes
                         .iter()
-                        .map(move |m| (group, choice, model.vertex_offset, m))
+                        .enumerate()
+                        .map(move |(index, m)| (group, choice, index, model.vertex_offset, m))
                 })
         })
         .collect();
@@ -414,7 +417,7 @@ pub(crate) fn assemble_model(
     let mut mesh = Mesh::default();
     let mut skin_verts = Vec::new();
 
-    for ((group, choice, model_offset, mdl_mesh), vtx_mesh) in
+    for ((group, choice, mesh_index, model_offset, mdl_mesh), vtx_mesh) in
         mdl_meshes.into_iter().zip(vtx_meshes)
     {
         if choice != choices.get(group).copied().unwrap_or(0) {
@@ -438,6 +441,7 @@ pub(crate) fn assemble_model(
             continue;
         };
         let mat = resolve_mat(label);
+        let projection = eye::Eye::read(raw_mdl, &bones, group, choice, mesh_index);
 
         let Ok(base_offset) =
             usize::try_from(i64::from(model_offset) + i64::from(mdl_mesh.vertex_offset))
@@ -491,8 +495,11 @@ pub(crate) fn assemble_model(
                             b_wt = [1.0, 0.0, 0.0];
                         }
                         let new_idx = mesh.vertices.len() as u32;
+                        let uv = projection
+                            .as_ref()
+                            .map_or_else(|| vv.uv.into(), |eye| eye.uv(bind_pos));
                         mesh.vertices
-                            .push(Vertex::new(bind_pos, bind_normal, vv.uv.into(), mat));
+                            .push(Vertex::new(bind_pos, bind_normal, uv, mat));
                         skin_verts.push(SkinVertex {
                             bind_pos,
                             bind_normal,

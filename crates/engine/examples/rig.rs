@@ -14,6 +14,47 @@ fn dependencies(fs: &Content, key: &str, seen: &mut HashSet<String>) -> Result<(
             .unwrap_or(0)
     };
     let n = word(336).min(256);
+    for part in 0..word(232).min(128) {
+        let p = word(236) + part * 16;
+        for k in 0..word(p + 4).min(128) {
+            let m = p + word(p + 12) + 148 * k;
+            let count = word(m + 100);
+            if count > 0 {
+                for mi in 0..word(m + 72).min(64) {
+                    let ma = m + word(m + 76) + mi * 116;
+                    println!(
+                        "  mesh {mi} material={} vertices={} type={} param={}",
+                        word(ma),
+                        word(ma + 8),
+                        word(ma + 24),
+                        word(ma + 28)
+                    );
+                }
+            }
+            for eye in 0..count.min(8) {
+                let base = m + word(m + 104) + eye * 172;
+                let float = |j| {
+                    data.get(base + j..base + j + 4)
+                        .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+                        .unwrap_or_default()
+                };
+                println!(
+                    "  eye {eye}/{count} model={k} part={part} bone={} tex={} offset={} r={} iris={}",
+                    word(base + 4),
+                    word(base + 52),
+                    float(20),
+                    float(24),
+                    float(60)
+                );
+                println!(
+                    "    org/up/forward {:?} {:?} {:?}",
+                    [float(8), float(12), float(16)],
+                    [float(28), float(32), float(36)],
+                    [float(40), float(44), float(48)]
+                );
+            }
+        }
+    }
     let mut includes = vec![];
     for i in 0..n {
         let base = word(340) + i * 8;

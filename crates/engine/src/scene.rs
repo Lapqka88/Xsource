@@ -69,6 +69,7 @@ pub struct Material {
 }
 impl Material {
     pub const ADDITIVE: u32 = 11;
+    pub const EYE: u32 = 12;
 
     pub fn new(name: &str, rgb: u32) -> Self {
         Self {
