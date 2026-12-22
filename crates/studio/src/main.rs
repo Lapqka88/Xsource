@@ -1,21 +1,26 @@
 mod capture;
+mod commands;
+mod editor;
+mod panels;
+mod theme;
+mod viewport;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::{path::PathBuf, time::Instant};
 use xsource::import;
 use xsource_renderer::Options;
 
-#[derive(Default)]
-struct Args {
-    file: Option<PathBuf>,
-    mounts: Vec<PathBuf>,
-    render: Option<PathBuf>,
-    ui_capture: Option<PathBuf>,
-    frames: u32,
-    size: [u32; 2],
-    play: bool,
-    options: Options,
-    camera: Option<[f32; 5]>,
+#[derive(Clone, Default)]
+pub(crate) struct Args {
+    pub file: Option<PathBuf>,
+    pub mounts: Vec<PathBuf>,
+    pub render: Option<PathBuf>,
+    pub ui_capture: Option<PathBuf>,
+    pub frames: u32,
+    pub size: [u32; 2],
+    pub play: bool,
+    pub options: Options,
+    pub camera: Option<[f32; 5]>,
 }
 
 fn main() -> Result<()> {
@@ -95,5 +100,5 @@ fn main() -> Result<()> {
     if a.render.is_some() || a.frames > 0 {
         return capture::run(&a, &scene);
     }
-    Ok(())
+    editor::run(&a, scene)
 }

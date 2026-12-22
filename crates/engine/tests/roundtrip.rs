@@ -57,3 +57,116 @@ fn picking_uses_triangles() {
     assert_eq!(s.entities[id].kind, Kind::Door);
     assert!((t - 456.).abs() < 0.1);
 }
+#[test]
+fn simulation_lands_and_blocks_on_wall() {
+    let mut s = chamber();
+    let mut sim = xsource::sim::Simulation::start(&s);
+    let mut input = xsource::sim::PlayerInput {
+        yaw: sim.yaw,
+        pitch: sim.pitch,
+        ..Default::default()
+    };
+    for _ in 0..60 {
+        sim.step(&mut s, input, 1.0 / 60.0);
+    }
+    assert!(sim.grounded);
+    assert!(
+        sim.player_pos.z.abs() < 0.25,
+        "unexpected z: {}",
+        sim.player_pos.z
+    );
+    input.forward = 1.0;
+    input.sprint = true;
+    for _ in 0..180 {
+        sim.step(&mut s, input, 1.0 / 60.0);
+    }
+    assert!(
+        sim.player_pos.x < 88.0,
+        "player passed through closed door: {}",
+        sim.player_pos.x
+    );
+    assert!(
+        sim.player_pos.x > 65.0,
+        "player stopped too far from door: {}",
+        sim.player_pos.x
+    );
+}
+#[test]
+fn simulation_opens_door_and_passes_through() {
+    for mut s in [chamber(), xsource::demo()] {
+        let door_idx = s
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Door)
+            .unwrap();
+        let door_x = s.entities[door_idx].pos.x;
+        let mut sim = xsource::sim::Simulation::start(&s);
+        let mut input = xsource::sim::PlayerInput {
+            yaw: 0.0,
+            pitch: 0.0,
+            ..Default::default()
+        };
+        sim.player_pos = Vec3::new(door_x - 100.0, 0.0, 0.1);
+        input.interact = true;
+        sim.step(&mut s, input, 1.0 / 60.0);
+        input.interact = false;
+        for _ in 0..90 {
+            sim.step(&mut s, input, 1.0 / 60.0);
+        }
+        assert!(
+            sim.doors[0].progress > 0.9,
+            "door did not open in {}: {}",
+            s.name,
+            sim.doors[0].progress
+        );
+        input.forward = 1.0;
+        for _ in 0..90 {
+            sim.step(&mut s, input, 1.0 / 60.0);
+        }
+        assert!(
+            sim.player_pos.x > door_x + 20.0,
+            "player could not pass through open door in {}: {} <= {}",
+            s.name,
+            sim.player_pos.x,
+            door_x + 20.0
+        );
+    }
+}
+#[test]
+fn simulation_climbs_stairs_in_demo() {
+    let mut s = xsource::demo();
+    s.validate().unwrap();
+    let mut sim = xsource::sim::Simulation::start(&s);
+    let input = xsource::sim::PlayerInput {
+        yaw: sim.yaw,
+        pitch: sim.pitch,
+        ..Default::default()
+    };
+    for _ in 0..60 {
+        sim.step(&mut s, input, 1.0 / 60.0);
+    }
+    assert!(sim.grounded);
+    assert!(
+        sim.player_pos.z.abs() < 0.25,
+        "unexpected ground z: {}",
+        sim.player_pos.z
+    );
+    // Climb demo stairs along +X at y=320 (clear of railing at y=270 and pipe at y=354).
+    sim.player_pos = Vec3::new(-340.0, 320.0, 0.0);
+    sim.player_vel = Vec3::ZERO;
+    sim.grounded = true;
+    let climb = xsource::sim::PlayerInput {
+        forward: 1.0,
+        yaw: 0.0,
+        pitch: 0.0,
+        ..Default::default()
+    };
+    for _ in 0..120 {
+        sim.step(&mut s, climb, 1.0 / 60.0);
+    }
+    assert!(
+        sim.player_pos.z > 80.0,
+        "player did not climb stairs: {:?}",
+        sim.player_pos
+    );
+}
