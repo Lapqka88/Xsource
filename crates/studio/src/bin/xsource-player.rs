@@ -486,6 +486,9 @@ impl PlayerApp {
         self.replace_level(ctx, Ok(self.original.clone()), None, self.entry.clone());
     }
     fn quick_save(&mut self) {
+        if self.sim.health <= 0. {
+            return;
+        }
         self.checkpoint = Some((self.scene.clone(), self.sim.clone()));
         self.notice = Some((
             "Точка возврата создана до выхода с карты".into(),
@@ -573,6 +576,9 @@ impl eframe::App for PlayerApp {
             self.set_paused(&ctx, true);
         }
         if !self.paused {
+            if self.sim.health <= 0. && ctx.input(|i| i.key_pressed(Key::Enter)) {
+                self.restart_level(&ctx);
+            }
             if ctx.input(|i| i.key_pressed(Key::F)) {
                 self.options.flashlight = !self.options.flashlight;
             }
@@ -607,7 +613,7 @@ impl eframe::App for PlayerApp {
                 input.sprint = i.modifiers.shift;
                 input.crouch = i.modifiers.ctrl;
                 input.interact = i.key_pressed(Key::E);
-                input.primary_action = i.pointer.primary_pressed();
+                play_hud::read_actions(i, &mut input);
                 input.toggle_noclip = i.key_pressed(Key::V);
             });
             input.yaw = yaw;

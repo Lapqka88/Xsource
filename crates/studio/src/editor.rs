@@ -1269,6 +1269,13 @@ impl StudioApp {
     }
 
     fn update_play(&mut self, ctx: &egui::Context, dt: f32) {
+        if self.sim.as_ref().is_some_and(|s| s.health <= 0.)
+            && ctx.input(|i| i.key_pressed(Key::Enter))
+        {
+            self.stop_play(ctx);
+            self.start_play(ctx, None);
+            return;
+        }
         let Some(sim) = self.sim.as_mut() else {
             return;
         };
@@ -1297,7 +1304,7 @@ impl StudioApp {
             input.sprint = i.modifiers.shift;
             input.crouch = i.modifiers.ctrl;
             input.interact = i.key_pressed(Key::E);
-            input.primary_action = i.pointer.primary_pressed();
+            crate::play_hud::read_actions(i, &mut input);
             input.toggle_noclip = i.key_pressed(Key::V);
             if i.key_pressed(Key::F) {
                 self.options.flashlight = !self.options.flashlight;

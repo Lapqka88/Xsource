@@ -12,6 +12,37 @@ const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xe8, 0xee, 0xf4);
 const TEXT_MUTED: Color32 = Color32::from_rgb(0x9a, 0xa5, 0xb2);
 const ACCENT: Color32 = Color32::from_rgb(0xe4, 0x7a, 0x2e);
 
+pub fn read_actions(i: &egui::InputState, input: &mut xsource::sim::PlayerInput) {
+    use egui::Key;
+    input.primary_action = i.pointer.primary_pressed() || i.pointer.primary_down();
+    input.reload = i.key_pressed(Key::R);
+    for (slot, key) in [
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+        Key::Num9,
+    ]
+    .iter()
+    .enumerate()
+    {
+        if i.key_pressed(*key) {
+            input.slot = slot as u8 + 1;
+        }
+    }
+    for event in &i.events {
+        if let egui::Event::MouseWheel { delta, .. } = event
+            && delta.y != 0.
+        {
+            input.cycle = -(delta.y.signum() as i8);
+        }
+    }
+}
+
 /// Renders the full in-game HUD overlay (fade, crosshair, HEV health bar, captions, prompts, controls).
 pub fn draw_play_hud(
     painter: &Painter,
@@ -44,6 +75,80 @@ pub fn draw_play_hud(
     let Some(sim) = sim else {
         return;
     };
+    if sim.health <= 0. && !paused {
+        painter.rect_filled(rect, 0., Color32::from_black_alpha(174));
+        painter.text(
+            c - egui::vec2(0., 20.),
+            Align2::CENTER_CENTER,
+            "Вы погибли",
+            FontId::proportional(30.),
+            HEV_LOW,
+        );
+        painter.text(
+            c + egui::vec2(0., 20.),
+            Align2::CENTER_CENTER,
+            "Enter — вернуться к точке старта",
+            FontId::proportional(17.),
+            TEXT_PRIMARY,
+        );
+        return;
+    }
+    let inv = &sim.inventory;
+    if !paused && !in_cutscene {
+        if inv.hurt_feedback > 0. {
+            painter.rect_filled(
+                rect,
+                0.,
+                Color32::from_rgba_unmultiplied(146, 5, 2, (inv.hurt_feedback * 245.) as u8),
+            );
+        }
+        if inv.flash > 0. {
+            painter.circle_filled(
+                c + egui::vec2(4., 16.),
+                11.,
+                Color32::from_rgba_unmultiplied(255, 195, 84, (inv.flash * 1500.) as u8),
+            );
+        }
+        if inv.hit_feedback > 0. {
+            for x in [-1., 1.] {
+                for y in [-1., 1.] {
+                    painter.line_segment(
+                        [c + egui::vec2(x, y) * 6., c + egui::vec2(x, y) * 10.],
+                        Stroke::new(2., TEXT_PRIMARY),
+                    );
+                }
+            }
+        }
+        if let Some(weapon) = inv.active() {
+            let bottom = rect.bottom() - 48.;
+            let panel = Rect::from_min_max(
+                Pos2::new(rect.right() - 206., bottom - 52.),
+                Pos2::new(rect.right() - 14., bottom),
+            );
+            painter.rect_filled(panel, 5., BG_HUD);
+            painter.text(
+                panel.left_top() + egui::vec2(12., 9.),
+                Align2::LEFT_TOP,
+                format!("[{}]  {}", weapon.slot, weapon.label()),
+                FontId::proportional(12.),
+                TEXT_PRIMARY,
+            );
+            let text = if inv.reloading() {
+                "ПЕРЕЗАРЯДКА".into()
+            } else if weapon.capacity > 0 {
+                format!("{}   /   {}", weapon.clip, inv.reserve())
+            } else {
+                "БЛИЖНИЙ БОЙ".into()
+            };
+            painter.text(
+                panel.right_bottom() - egui::vec2(12., 6.),
+                Align2::RIGHT_BOTTOM,
+                text,
+                FontId::proportional(16.),
+                HEV_AMBER,
+            );
+        }
+    }
 
     // Centered/positioned game_text HUD message
     if let Some(msg) = &sim.hud_message {
@@ -234,6 +339,14 @@ fn draw_vital_panel(painter: &Painter, rect: Rect, scene: &Scene, sim: &Simulati
 
     // Status pills above vitality panel (noclip, crouch, held prop, soundscape)
     let mut pill_y = box_rect.top() - 8.0;
+    if sim.inventory.suit || sim.inventory.armor > 0. {
+        pill_y = draw_left_pill(
+            painter,
+            Pos2::new(box_rect.left(), pill_y),
+            &format!("БРОНЯ   {:.0}", sim.inventory.armor),
+            Color32::from_rgb(0x5e, 0xc1, 0xdb),
+        );
+    }
     if let Some(prop_idx) = sim.held_prop {
         let prop_name = scene
             .entities

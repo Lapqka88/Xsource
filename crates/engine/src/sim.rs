@@ -1,4 +1,6 @@
 //! Headless first-person play simulation, Source 1 Entity I/O runtime and prop physics.
+mod gear;
+mod templates;
 use crate::{
     Bounds, Camera, Entity, Kind, Scene, Vec3,
     anim::{AnimPlayer, skin_mesh},
@@ -12,6 +14,7 @@ use crate::{
     project::GameSettings,
     rotation,
 };
+pub use gear::{Inventory, Weapon};
 use std::{collections::HashSet, sync::Arc};
 
 pub const PLAYER_HALF: f32 = 16.0;
@@ -45,6 +48,9 @@ pub struct PlayerInput {
     pub crouch: bool,
     pub interact: bool,
     pub primary_action: bool,
+    pub reload: bool,
+    pub slot: u8,
+    pub cycle: i8,
     pub toggle_noclip: bool,
     pub yaw: f32,
     pub pitch: f32,
@@ -278,6 +284,7 @@ pub struct Transition {
     pub destination: String,
     pub landmark: Option<(String, Vec3)>,
     health: f32,
+    inventory: Inventory,
     yaw: f32,
     pitch: f32,
     velocity: Vec3,
@@ -308,6 +315,11 @@ pub struct Simulation {
     pub noclip: bool,
     pub eye_height: f32,
     pub health: f32,
+    pub inventory: Inventory,
+    pickups: Vec<usize>,
+    templates: Vec<templates::Template>,
+    spawned_count: usize,
+    durability: std::collections::HashMap<usize, f32>,
     pub doors: Vec<DoorState>,
     pub active_triggers: Vec<usize>,
     pub prompt: Option<String>,
@@ -622,6 +634,17 @@ impl Simulation {
             noclip: false,
             eye_height: STAND_EYE,
             health: 100.0,
+            inventory: Inventory::default(),
+            templates: Vec::new(),
+            spawned_count: 0,
+            pickups: scene
+                .entities
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| gear::can_collect(e))
+                .map(|(i, _)| i)
+                .collect(),
+            durability: Default::default(),
             doors,
             active_triggers: Vec::new(),
             prompt: None,
@@ -682,6 +705,7 @@ impl Simulation {
             destination,
             landmark,
             health: self.health,
+            inventory: self.inventory.clone(),
             yaw: self.yaw,
             pitch: self.pitch,
             velocity: self.player_vel,
@@ -696,6 +720,7 @@ impl Simulation {
     pub fn arrive(&mut self, scene: &Scene, transfer: &Transition) -> bool {
         self.arrival = true;
         self.health = transfer.health;
+        self.inventory = transfer.inventory.clone();
         self.audio.master_volume = transfer.volume;
         let mut placed = false;
         if let Some((name, offset)) = &transfer.landmark
@@ -792,6 +817,10 @@ impl Simulation {
     pub fn step(&mut self, scene: &mut Scene, input: PlayerInput, dt: f32) {
         if !self.started {
             self.init_runtime(scene);
+            self.collect_items(scene);
+        }
+        if self.health <= 0. {
+            return;
         }
 
         let frozen = self.active_camera.as_ref().is_some_and(|c| c.freeze_player);
@@ -807,16 +836,24 @@ impl Simulation {
         if input.interact {
             self.handle_interact(scene);
         }
-        if input.primary_action {
+        let mut fire = input;
+        if frozen || self.held_prop.is_some() {
+            fire.primary_action = false;
+        }
+        if input.primary_action && self.held_prop.is_some() {
             self.throw_held_prop(scene);
         }
 
         let total = dt.clamp(0.0, MAX_DT);
+        self.update_weapon(scene, fire, total);
         if total > 0.0 {
             let steps = (total / FIXED_STEP).ceil() as usize;
             let h = total / steps as f32;
             for _ in 0..steps {
                 self.substep(scene, input, h);
+                if self.health <= 0. {
+                    break;
+                }
             }
         } else {
             self.dispatch_ready_events(scene);
@@ -837,6 +874,7 @@ impl Simulation {
 
     fn init_runtime(&mut self, scene: &mut Scene) {
         self.started = true;
+        self.prepare_templates(scene);
 
         // Apply initial visibility/solidity for func_brush / func_wall_toggle.
         for b in &self.brushes {
@@ -1232,6 +1270,7 @@ impl Simulation {
 
         self.update_held_prop(scene);
         self.update_props(scene, dt);
+        self.collect_items(scene);
         self.update_triggers(scene, height, dt);
         self.update_view_camera(scene);
         self.dispatch_ready_events(scene);
@@ -1924,7 +1963,7 @@ impl Simulation {
                 "trigger_hurt" => {
                     if inside && trig.cooldown <= 0.0 {
                         let dmg = prop_f32(e, "damage", 10.0).max(0.0);
-                        self.health = (self.health - dmg * 0.5).max(1.0);
+                        self.inventory.damage(&mut self.health, dmg * 0.5);
                         trig.cooldown = 0.5;
                         events.push((trig.entity, "OnHurtPlayer", None));
                     }
@@ -2118,7 +2157,7 @@ impl Simulation {
                     && let Ok(hp) = ev.param.trim().parse::<f32>()
                     && hp.is_finite()
                 {
-                    self.health = hp.max(1.0);
+                    self.health = hp.clamp(0., 999.);
                 }
             }
             TargetResolution::Entities(ids) => {
@@ -2147,6 +2186,37 @@ impl Simulation {
         let class = e.property("classname").unwrap_or("").to_ascii_lowercase();
 
         // Universal inputs.
+        if matches!(
+            cmd.as_str(),
+            "forcespawn" | "spawn" | "forcespawnatentityorigin"
+        ) {
+            if class == "point_template" {
+                self.emit_template(scene, id, None, activator);
+                return;
+            }
+            if class == "env_entity_maker" {
+                let name = e.property("EntityTemplate").unwrap_or("");
+                let at = if cmd == "forcespawnatentityorigin" {
+                    scene
+                        .entities
+                        .iter()
+                        .find(|ent| entity_targetname(ent).eq_ignore_ascii_case(param))
+                        .map_or(e.pos, |ent| ent.pos)
+                } else {
+                    e.pos
+                };
+                let Some(template) = scene.entities.iter().position(|ent| {
+                    !name.is_empty() && entity_targetname(ent).eq_ignore_ascii_case(name)
+                }) else {
+                    return;
+                };
+                if self.emit_template(scene, template, Some(at), activator) {
+                    self.io
+                        .fire_output(id, "OnEntitySpawned", activator, self.time, None);
+                }
+                return;
+            }
+        }
         match cmd.as_str() {
             "kill" | "killhierarchy" => {
                 self.killed.insert(id);
@@ -2906,7 +2976,8 @@ impl Simulation {
         self.active_goal = effects.active_goal;
         if !self.noclip {
             self.player_vel += effects.player_push;
-            self.health = (self.health - effects.player_damage).max(1.);
+            self.inventory
+                .damage(&mut self.health, effects.player_damage);
         }
         for (speaker, text, duration) in effects.subtitles {
             self.push_subtitle(speaker, text, duration);

@@ -123,6 +123,17 @@ fn inspect(path: &Path, ticks: usize, verbose: bool, walk: bool) -> Result<()> {
     }
     let mean = begin.elapsed().as_secs_f32() * 1000. / ticks.max(1) as f32;
     if verbose {
+        println!(
+            "Health {:.0}, suit {}, armor {:.0}, weapons {:?}",
+            sim.health,
+            sim.inventory.suit,
+            sim.inventory.armor,
+            sim.inventory
+                .weapons
+                .iter()
+                .map(|w| (&w.class, w.capacity, w.slot))
+                .collect::<Vec<_>>()
+        );
         let cam = sim.camera(65.);
         for (x, y) in [(0., 0.), (0., 0.8), (-0.45, 0.85), (0.5, 0.), (0., -0.9)] {
             let dir = cam.ray(xsource::Vec2::new(x, y), 16. / 9.);

@@ -206,11 +206,13 @@ impl Builder {
         let explicit_mdl = kv
             .get_str("model")
             .filter(|v| v.to_ascii_lowercase().ends_with(".mdl"));
-        let fallback_mdl = if explicit_mdl.is_none() {
-            default_entity_model(&class_lower).filter(|p| self.fs.exists(p))
-        } else {
-            None
-        };
+        let gear = assets::weapon_fields(&self.fs, &class_lower);
+        let fallback_mdl = gear
+            .iter()
+            .find(|(k, _)| k == "xsource_worldmodel")
+            .map(|(_, v)| v.as_str())
+            .or_else(|| default_entity_model(&class_lower))
+            .filter(|p| explicit_mdl.is_none() && self.fs.exists(p));
         let kind = match class_lower.as_str() {
             "info_player_start"
             | "info_player_deathmatch"
@@ -247,6 +249,10 @@ impl Builder {
                     e.properties.push((p.key.to_string(), v.to_string()));
                 }
             }
+        }
+        e.properties.extend(gear.iter().cloned());
+        if let Some(path) = fallback_mdl {
+            e.properties.push(("model".into(), path.into()));
         }
         let is_npc_or_pickup = (class_lower.starts_with("npc_") && class_lower != "npc_furniture")
             || matches!(

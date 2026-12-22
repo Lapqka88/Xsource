@@ -6,6 +6,59 @@ use rayon::prelude::*;
 use std::{collections::HashMap, sync::Arc};
 use vformats::{Limits, mdl, phy, vmt, vtf};
 
+/// Read only declarative fields from a local weapon KeyValues file. Do not
+/// evaluate commands, includes, conditions or code supplied by a mod.
+pub(super) fn weapon_fields(fs: &Content, class: &str) -> Vec<(String, String)> {
+    if !class.starts_with("weapon_")
+        || class.len() > 96
+        || !class
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return vec![];
+    }
+    let Ok(bytes) = fs.read(&format!("scripts/{class}.txt")) else {
+        return vec![];
+    };
+    if bytes.len() > 128 * 1024 {
+        return vec![];
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let Ok(doc) = vformats::keyvalues::parse(text.trim_end_matches('\0'), &Limits::default())
+    else {
+        return vec![];
+    };
+    let Some(data) = doc.blocks("weapondata").next() else {
+        return vec![];
+    };
+    let mut fields = Vec::new();
+    for key in [
+        "worldmodel",
+        "clip_size",
+        "default_clip",
+        "primary_ammo",
+        "bucket",
+        "damage",
+        "fire_rate",
+    ] {
+        if let Some(v) = data
+            .get_str(key)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() < 256)
+        {
+            fields.push((format!("xsource_{key}"), v.to_owned()));
+        }
+    }
+    if let Some(s) = data
+        .blocks("sounddata")
+        .next()
+        .and_then(|d| d.get_str("single_shot"))
+    {
+        fields.push(("xsource_fire_sound".into(), s.to_owned()));
+    }
+    fields
+}
+
 /// Extract total mass (kg) and first surfaceprop from a Source `.phy` file's trailing KeyValues.
 pub fn parse_phy_properties(bytes: &[u8]) -> Option<(f32, Option<String>)> {
     let limits = Limits::default();
@@ -422,6 +475,9 @@ impl Builder {
         let mut soundscape_refs = BTreeSet::<String>::new();
         for e in &self.scene.entities {
             let class = e.property("classname").unwrap_or("");
+            if let Some(s) = e.property("xsource_fire_sound") {
+                sound_refs.insert(s.to_owned());
+            }
             if class.eq_ignore_ascii_case("logic_choreographed_scene")
                 && let Some(sf) = e
                     .property("SceneFile")
