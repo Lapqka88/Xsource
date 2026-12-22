@@ -208,6 +208,32 @@ fn normal_texel(m: Surface, uv: vec2f, ux: vec2f, uy: vec2f) -> vec3f {
     return normal_vector(textureSampleGrad(normal_atlas,linear_sampler,p,layer,ux*scale,uy*scale).rgb);
 }
 
+// The scalar patch and its three radiosity directions are adjacent. Flat
+// normals should preserve the scalar exposure, even after HDR compression.
+fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
+    let size = vec2f(textureDimensions(lightmap));
+    let uv = lm / size;
+    let base = textureSampleLevel(lightmap,linear_sampler,uv,0.);
+    let scalar = 4.*base.rgb*base.rgb;
+    let stride = round(base.a*255.);
+    if stride < 1. || stride >= 255. || dot(ts.xy,ts.xy) < 0.00001 {
+        return scalar;
+    }
+    let step_uv = vec2f(stride/size.x,0.);
+    let a = textureSampleLevel(lightmap,linear_sampler,uv+step_uv,0.).rgb;
+    let b = textureSampleLevel(lightmap,linear_sampler,uv+2.*step_uv,0.).rgb;
+    let c = textureSampleLevel(lightmap,linear_sampler,uv+3.*step_uv,0.).rgb;
+    let proj = max(vec3f(
+        dot(ts, vec3f(0.81649658,0.,0.57735027)),
+        dot(ts, vec3f(-0.40824829,0.70710678,0.57735027)),
+        dot(ts, vec3f(-0.40824829,-0.70710678,0.57735027))
+    ), vec3f(0.));
+    let weights = proj*proj / max(dot(proj,proj),0.0001);
+    let weighted = a*a*weights.x + b*b*weights.y + c*c*weights.z;
+    let mean = (a*a+b*b+c*c)/3.;
+    return scalar * (weighted+0.0001) / (mean+0.0001);
+}
+
 @fragment fn fs(i: Varyings) -> WorldOut {
     let m = surfaces[i.mat];
     let geometric = normalize(i.normal);
@@ -326,9 +352,7 @@ fn normal_texel(m: Surface, uv: vec2f, ux: vec2f, uy: vec2f) -> vec3f {
     let reflectance = fresnel * (1. - rough) * (1. - rough) * reflect_mask;
     var glossy = min(spec * direct, vec3f(4.)) + env_ref * reflectance;
     if baked {
-        let b = textureSampleLevel(lightmap, linear_sampler, i.lm / vec2f(textureDimensions(lightmap)), 0.).rgb;
-        let directional = clamp(1. + 0.62 * dot(n-geometric, l), 0.5, 1.5);
-        irradiance = (b * b * 4. + 0.056) * directional;
+        irradiance = baked_light(i.lm,ts_normal) + 0.056;
         glossy = min(spec * direct, vec3f(0.7)) * 0.15 + env_ref * reflectance * select(0.23, 0.78, frame.rt_flags.y != 0u);
     } else {
         if frame.misc.x > 0.5 && !use_relight {
@@ -410,17 +434,16 @@ fn normal_texel(m: Surface, uv: vec2f, ux: vec2f, uy: vec2f) -> vec3f {
         let fade = smoothstep(3., 40., dist) * (1.-smoothstep(1800.,6500.,dist));
         return WorldOut(vec4f(albedo * alpha * 0.24 * fade,0.),vec2f(0.));
     }
-    var illumination = vec3f(0.57);
-    if i.lm.x>=0. {
-        let b = textureSampleLevel(lightmap,linear_sampler,i.lm / vec2f(textureDimensions(lightmap)),0.).rgb;
-        illumination = b*b*4.+0.056;
-    }
-    if m.detail.z != 0u { illumination = vec3f(1.); }
     let v = normalize(frame.eye.xyz - i.pos);
     var n = normalize(i.normal);
+    var ts_normal = vec3f(0.,0.,1.);
     if m.detail.x > 0u && frame.shading.x != 0u {
-        n = perturb(n,px,py,ux,uy,normal_texel(m,i.uv,ux,uy));
+        ts_normal = normal_texel(m,i.uv,ux,uy);
+        n = perturb(n,px,py,ux,uy,ts_normal);
     }
+    var illumination = vec3f(0.57);
+    if i.lm.x>=0. { illumination = baked_light(i.lm,ts_normal) + 0.056; }
+    if m.detail.z != 0u { illumination = vec3f(1.); }
     let fresnel = pow(1. - clamp(abs(dot(v, n)),0.,1.), 4.);
     let color = albedo * (illumination + m.color_emission.w) + vec3f(0.45,0.58,0.67) * fresnel * (1.-m.physical.x);
     return WorldOut(vec4f(distance_fog(color,dist)*alpha,alpha),vec2f(0.));

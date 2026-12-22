@@ -3,6 +3,7 @@ mod assets;
 mod bsp;
 mod compiled;
 mod content;
+mod lightmap;
 mod linked;
 mod normal;
 mod sky;

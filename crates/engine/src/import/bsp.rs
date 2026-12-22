@@ -1,8 +1,9 @@
+use super::lightmap::{Atlas, SURF_BUMPLIGHT};
 use super::{
     Builder, apply_brush_entity_flags, is_hidden_nonsolid_brush, is_ladder_brush,
     preserve_brush_pivot, skip_material, vmf::terrain,
 };
-use crate::{Entity, Kind, Mesh, Texture, Vertex};
+use crate::{Entity, Kind, Mesh, Vertex};
 use anyhow::{Context, Result, bail, ensure};
 use glam::{Vec2, Vec3, Vec4};
 use std::{
@@ -11,73 +12,9 @@ use std::{
 };
 use vformats::{
     Limits,
-    bsp::{self, ColorRgbExp, Face, texture_flags as flags},
+    bsp::{self, Face, texture_flags as flags},
 };
 
-// Pack each face's first light style into an atlas. RGB is square-root
-// encoded to keep shadow detail while reserving headroom for HDR texels.
-struct Atlas {
-    w: usize,
-    x: usize,
-    y: usize,
-    h: usize,
-    data: Vec<u8>,
-}
-impl Atlas {
-    fn new() -> Self {
-        Self {
-            w: 4096,
-            x: 0,
-            y: 0,
-            h: 0,
-            data: vec![],
-        }
-    }
-    fn insert(&mut self, face: &Face, light: &[ColorRgbExp]) -> Option<(Vec2, Vec2)> {
-        if face.light_offset < 0 || face.lightmap_size.iter().any(|&s| !(0..2048).contains(&s)) {
-            return None;
-        }
-        let start = face.light_offset as usize / 4;
-        let [w, h] = face.lightmap_size.map(|s| s as usize + 1);
-        let block = light.get(start..start + w * h)?;
-        if self.x + w > self.w {
-            self.x = 0;
-            self.y += self.h;
-            self.h = 0;
-        }
-        if self.y + h > 4096 {
-            return None;
-        }
-        let origin = Vec2::new(self.x as f32, self.y as f32) + 0.5;
-        self.h = self.h.max(h);
-        self.data.resize(self.w * (self.y + self.h) * 4, 0);
-        for (j, row) in block.chunks_exact(w).enumerate() {
-            let start = ((self.y + j) * self.w + self.x) * 4;
-            for (s, d) in row.iter().zip(self.data[start..].as_chunks_mut::<4>().0) {
-                // RGBExp32 uses 8-bit colour units. Reserve headroom for
-                // outdoor lights, with a soft shoulder above indoor white.
-                let scale = 2f32.powi(i32::from(s.exponent).clamp(-32, 32)) / 64.;
-                let peak = f32::from(s.r.max(s.g).max(s.b)) * scale;
-                let gain = 0.25 * scale / (1. + peak * 0.25);
-                for (i, c) in [s.r, s.g, s.b].into_iter().enumerate() {
-                    d[i] = ((c as f32 * gain).sqrt() * 255.).round() as u8;
-                }
-                d[3] = 255;
-            }
-        }
-        self.x += w;
-        Some((origin, Vec2::new(w as f32 - 1., h as f32 - 1.)))
-    }
-    fn finish(self) -> Option<Arc<Texture>> {
-        (!self.data.is_empty()).then(|| {
-            Arc::new(Texture {
-                width: self.w as u32,
-                height: (self.y + self.h) as u32,
-                pixels: self.data,
-            })
-        })
-    }
-}
 fn project(pos: Vec3, a: [[f32; 4]; 2]) -> Vec2 {
     let p = pos.extend(1.);
     Vec2::new(p.dot(Vec4::from_array(a[0])), p.dot(Vec4::from_array(a[1])))
@@ -144,7 +81,7 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
     }
     .unwrap_or_default();
     let models = map.models(&l)?;
-    let mut atlas = Atlas::new();
+    let mut atlas = Atlas::default();
     if let Some(pak) = map.lump(40)
         && let Err(e) = b.fs.embed(pak)
     {
@@ -295,7 +232,12 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
             };
             let size = Vec2::new(t.width.max(1) as f32, t.height.max(1) as f32);
             let mins = Vec2::new(f.lightmap_mins[0] as f32, f.lightmap_mins[1] as f32);
-            let light = atlas.insert(f, &lighting);
+            let light = atlas.insert(
+                f.light_offset,
+                f.lightmap_size,
+                info.flags & SURF_BUMPLIGHT != 0,
+                &lighting,
+            );
             let vs = positions
                 .iter()
                 .map(|&pos| {
@@ -451,6 +393,12 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
         b.scene
             .notes
             .push(format!("3D-небо: {background} объектов"));
+    }
+    if atlas.directional + atlas.fallback > 0 {
+        b.scene.notes.push(format!(
+            "Направленное освещение BSP: {} граней  •  без направлений: {}",
+            atlas.directional, atlas.fallback
+        ));
     }
     b.scene.lightmap = atlas.finish();
     b.scene.notes.insert(

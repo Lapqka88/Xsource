@@ -105,8 +105,7 @@ fn rt_shade_hit(origin: vec3f, dir: vec3f, tmax: f32) -> vec4f {
     var irr = nl * vec3f(1., 0.86, 0.67) * frame.sun.w * sun_vis
         + mix(vec3f(0.14, 0.14, 0.16), vec3f(0.38, 0.52, 0.72), n.z * 0.5 + 0.5);
     if frame.rt_flags.w == 0u && lm.x >= 0. {
-        let b = textureSampleLevel(lightmap, linear_sampler, lm / vec2f(textureDimensions(lightmap)), 0.).rgb;
-        irr = (b * b * 4. + 0.032)*clamp(1.+0.62*dot(n-geometric,frame.sun.xyz),0.5,1.5);
+        irr = baked_light(lm,ts_normal) + 0.032;
     }
     let color = albedo * irr + albedo * m.color_emission.a;
     return vec4f(distance_fog(color, hit.t), 1.);
