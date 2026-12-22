@@ -7,9 +7,21 @@ use std::{
     path::{Path, PathBuf},
 };
 use vformats::{
-    Limits,
+    Limits, gma, keyvalues,
     vpk::{self, VpkLocation},
 };
+
+#[derive(Clone, Debug, Default)]
+pub struct GameInfoSummary {
+    pub title: String,
+    pub root: PathBuf,
+    pub search_paths: Vec<PathBuf>,
+    pub maps: Vec<String>,
+    pub models: usize,
+    pub materials: usize,
+    pub archives: usize,
+    pub warnings: Vec<String>,
+}
 
 #[derive(Debug)]
 enum Entry {
@@ -27,6 +39,8 @@ enum Entry {
 pub struct Content {
     entries: HashMap<String, Entry>,
     roots: Vec<PathBuf>,
+    archives: usize,
+    game_title: Option<String>,
     pub warnings: Vec<String>,
 }
 
@@ -71,9 +85,59 @@ pub fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>> {
 
 impl Content {
     pub fn mount(&mut self, root: &Path) -> Result<()> {
+        self.mount_inner(root, 0)
+    }
+    pub fn mount_game(&mut self, root: &Path) -> Result<GameInfoSummary> {
+        let canonical = root
+            .canonicalize()
+            .with_context(|| root.display().to_string())?;
+        self.mount_inner(&canonical, 0)?;
+        Ok(self.summary(&canonical))
+    }
+    pub fn summary(&self, root: &Path) -> GameInfoSummary {
+        let mut maps = Vec::new();
+        let mut models = 0usize;
+        let mut materials = 0usize;
+        for key in self.entries.keys() {
+            if key.ends_with(".bsp") || key.ends_with(".vmf") {
+                maps.push(key.clone());
+            } else if key.ends_with(".mdl") {
+                models += 1;
+            } else if key.ends_with(".vmt") || key.ends_with(".vtf") {
+                materials += 1;
+            }
+        }
+        maps.sort_unstable();
+        let fallback_title = root
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Source Mod".into());
+        GameInfoSummary {
+            title: self.game_title.clone().unwrap_or(fallback_title),
+            root: root.to_owned(),
+            search_paths: self.roots.clone(),
+            maps,
+            models,
+            materials,
+            archives: self.archives,
+            warnings: self.warnings.clone(),
+        }
+    }
+    fn mount_inner(&mut self, root: &Path, depth: u32) -> Result<()> {
+        if depth > 4 {
+            return Ok(());
+        }
         let root = root.canonicalize()?;
         if root.is_file() {
-            return self.vpk(&root);
+            return if root
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("gma"))
+            {
+                self.gma(&root)
+            } else {
+                self.vpk(&root)
+            };
         }
         if self.roots.contains(&root) {
             return Ok(());
@@ -85,22 +149,162 @@ impl Content {
                 self.index(&root, &sub, 0);
             }
         }
-        let mut vpks = fs::read_dir(root)?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                let f = p
+        let mut vpks = Vec::new();
+        let mut gmas = Vec::new();
+        for entry in fs::read_dir(&root)?.flatten() {
+            let p = entry.path();
+            if p.is_symlink() || !p.is_file() {
+                continue;
+            }
+            let f = p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase();
+            if f.ends_with("_dir.vpk") && !f.contains("_sound") {
+                vpks.push(p);
+            } else if f.ends_with(".gma") {
+                gmas.push(p);
+            }
+        }
+        vpks.sort();
+        gmas.sort();
+        for path in vpks {
+            if let Err(e) = self.vpk(&path) {
+                self.warnings.push(format!("{}: {e}", path.display()));
+            }
+        }
+        for path in gmas {
+            if let Err(e) = self.gma(&path) {
+                self.warnings.push(format!("{}: {e}", path.display()));
+            }
+        }
+        for extra in ["custom", "addons"] {
+            let sub = root.join(extra);
+            if sub.is_dir() && !sub.is_symlink() {
+                self.mount_wildcard_dir(&sub, depth + 1);
+            }
+        }
+        let gameinfo = root.join("gameinfo.txt");
+        if gameinfo.is_file()
+            && !gameinfo.is_symlink()
+            && let Err(e) = self.parse_gameinfo(&root, &gameinfo, depth)
+        {
+            self.warnings.push(format!("gameinfo.txt: {e}"));
+        }
+        Ok(())
+    }
+    fn mount_wildcard_dir(&mut self, dir: &Path, depth: u32) {
+        if depth > 4 {
+            return;
+        }
+        let Ok(read) = fs::read_dir(dir) else {
+            return;
+        };
+        let mut children = read.flatten().map(|e| e.path()).collect::<Vec<_>>();
+        children.sort();
+        for path in children {
+            if path.is_symlink() {
+                continue;
+            }
+            if path.is_dir() {
+                if let Err(e) = self.mount_inner(&path, depth) {
+                    self.warnings.push(format!("{}: {e}", path.display()));
+                }
+            } else if path.is_file() {
+                let name = path
                     .file_name()
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_lowercase();
-                f.ends_with("_dir.vpk") && !f.contains("_sound") && !p.is_symlink()
-            })
-            .collect::<Vec<_>>();
-        vpks.sort();
-        for path in vpks {
-            if let Err(e) = self.vpk(&path) {
-                self.warnings.push(format!("{}: {e}", path.display()));
+                if name.ends_with("_dir.vpk") && !name.contains("_sound") {
+                    if let Err(e) = self.vpk(&path) {
+                        self.warnings.push(format!("{}: {e}", path.display()));
+                    }
+                } else if name.ends_with(".gma")
+                    && let Err(e) = self.gma(&path)
+                {
+                    self.warnings.push(format!("{}: {e}", path.display()));
+                }
+            }
+        }
+    }
+    fn parse_gameinfo(&mut self, root: &Path, path: &Path, depth: u32) -> Result<()> {
+        let raw = read_limited(path, 1 << 20)?;
+        let text = String::from_utf8_lossy(&raw);
+        let doc = keyvalues::parse(
+            text.trim_start_matches('\u{feff}').trim_end_matches('\0'),
+            &Limits::default(),
+        )?;
+        let Some(info) = doc.blocks("gameinfo").next() else {
+            return Ok(());
+        };
+        if self.game_title.is_none()
+            && let Some(title) = info
+                .get_str("game")
+                .or_else(|| info.get_str("title"))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            self.game_title = Some(title.to_owned());
+        }
+        let Some(fs_block) = info.blocks("filesystem").next() else {
+            return Ok(());
+        };
+        let Some(sp_block) = fs_block.blocks("searchpaths").next() else {
+            return Ok(());
+        };
+        for pair in &sp_block.pairs {
+            let key = pair.key.to_ascii_lowercase();
+            if !(key.contains("game") || key.contains("mod") || key.contains("platform")) {
+                continue;
+            }
+            let Some(raw_val) = pair.value.as_str() else {
+                continue;
+            };
+            let val = raw_val.trim().replace('\\', "/");
+            if val.is_empty() || val.contains('\0') {
+                continue;
+            }
+            let (base, rel, wildcard) = if let Some(rest) = val.strip_prefix("|gameinfo_path|") {
+                let (r, w) = strip_wildcard(rest);
+                (Some(root.to_owned()), r, w)
+            } else if let Some(rest) = val.strip_prefix("|all_source_engine_paths|") {
+                let (r, w) = strip_wildcard(rest);
+                (root.parent().map(Path::to_owned), r, w)
+            } else {
+                let (r, w) = strip_wildcard(&val);
+                let candidate = root.join(r);
+                if candidate.exists() {
+                    (Some(root.to_owned()), r, w)
+                } else {
+                    (root.parent().map(Path::to_owned), r, w)
+                }
+            };
+            let Some(base_dir) = base else {
+                continue;
+            };
+            if rel.contains(':') || rel.starts_with('/') || rel.split('/').any(|p| p == "..") {
+                continue;
+            }
+            let target = if rel.is_empty() || rel == "." {
+                base_dir
+            } else {
+                base_dir.join(rel)
+            };
+            if !target.exists() {
+                self.warnings.push(format!("SearchPath отсутствует: {val}"));
+                continue;
+            }
+            if target.is_symlink() {
+                continue;
+            }
+            if wildcard {
+                if target.is_dir() {
+                    self.mount_wildcard_dir(&target, depth + 1);
+                }
+            } else if let Err(e) = self.mount_inner(&target, depth + 1) {
+                self.warnings.push(format!("{}: {e}", target.display()));
             }
         }
         Ok(())
@@ -158,6 +362,33 @@ impl Content {
                 prefix: e.preload.to_vec(),
             });
         }
+        self.archives += 1;
+        Ok(())
+    }
+    fn gma(&mut self, path: &Path) -> Result<()> {
+        let limits = Limits::default();
+        let bytes = read_limited(path, 256 << 20)?;
+        let archive = gma::parse(&bytes, &limits)?;
+        let mut remaining = 256u64 << 20;
+        for (i, entry) in archive.entries().iter().enumerate() {
+            if entry.path_is_unsafe() {
+                continue;
+            }
+            let Some(key) = clean(&entry.path) else {
+                continue;
+            };
+            if !accepted(&key) || entry.size > remaining || entry.size > 128 << 20 {
+                continue;
+            }
+            let Ok(data) = archive.entry_bytes(i) else {
+                continue;
+            };
+            remaining -= data.len() as u64;
+            self.entries
+                .entry(key)
+                .or_insert_with(|| Entry::Embedded(data.to_vec()));
+        }
+        self.archives += 1;
         Ok(())
     }
     pub(super) fn embed(&mut self, bytes: &[u8]) -> Result<()> {
@@ -258,6 +489,17 @@ impl Content {
         if let Some(k) = clean(key) {
             self.entries.insert(k, Entry::Embedded(data));
         }
+    }
+}
+
+fn strip_wildcard(raw: &str) -> (&str, bool) {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if let Some(dir) = trimmed.strip_suffix("/*") {
+        (dir, true)
+    } else if trimmed == "*" {
+        (".", true)
+    } else {
+        (trimmed, false)
     }
 }
 

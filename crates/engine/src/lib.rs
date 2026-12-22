@@ -3,6 +3,7 @@
 mod demo;
 pub use demo::demo;
 pub mod import;
+pub mod project;
 mod scene;
 pub mod sim;
 pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};

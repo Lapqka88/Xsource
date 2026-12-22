@@ -2,7 +2,9 @@
 use crate::{
     Args, capture,
     commands::{History, SceneSnapshot},
-    panels, theme,
+    panels,
+    project_ui::{self, ProjectUiState},
+    theme,
     viewport::{self, GizmoState},
 };
 use anyhow::{Context, Result};
@@ -18,6 +20,7 @@ use std::{
 };
 use xsource::{
     Camera, Entity, Kind, Scene, Vec3, import,
+    project::{PROJECT_FILE, Project},
     sim::{PlayerInput, Simulation},
 };
 use xsource_renderer::{Options, Renderer, Stats};
@@ -31,6 +34,7 @@ pub enum RightTab {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BottomTab {
+    Project,
     Content,
     Console,
 }
@@ -86,7 +90,12 @@ pub struct StudioApp {
     pub playing: bool,
     pub sim: Option<Simulation>,
     edit_backup: Option<(Scene, Option<usize>)>,
+    play_level_changed: bool,
     cursor_locked: bool,
+
+    pub project: Option<(Project, PathBuf)>,
+    pub active_level: Option<usize>,
+    pub project_ui: ProjectUiState,
 
     uploaded_counts: (usize, usize),
     pub needs_upload: bool,
@@ -183,7 +192,11 @@ impl StudioApp {
             playing: false,
             sim: None,
             edit_backup: None,
+            play_level_changed: false,
             cursor_locked: false,
+            project: None,
+            active_level: None,
+            project_ui: ProjectUiState::default(),
             uploaded_counts,
             needs_upload: true,
             mounts,
@@ -221,10 +234,195 @@ impl StudioApp {
             app.scene.entities.len(),
             app.scene.triangles()
         ));
+        if let Some(f) = &args.file
+            && (f.is_dir()
+                || f.file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(PROJECT_FILE))
+                || f.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json")))
+        {
+            app.open_project_path(f);
+        }
         if args.play {
             app.toggle_play(&cc.egui_ctx);
         }
         Ok(app)
+    }
+
+    pub fn find_player_binary() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        let candidate = exe
+            .parent()?
+            .join(format!("xsource-player{}", std::env::consts::EXE_SUFFIX));
+        candidate.is_file().then_some(candidate)
+    }
+
+    pub fn open_project_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Проект Xsource", &["json"])
+            .pick_file()
+        {
+            self.open_project_path(&path);
+        }
+    }
+
+    pub fn open_project_path(&mut self, path: &Path) {
+        match Project::load(path) {
+            Ok((project, dir)) => {
+                let start_idx = project
+                    .levels
+                    .iter()
+                    .position(|l| l.id.eq_ignore_ascii_case(&project.start_level))
+                    .unwrap_or(0);
+                let title = project.name.clone();
+                self.project = Some((project, dir));
+                self.active_level = None;
+                self.bottom_tab = BottomTab::Project;
+                self.show_bottom = true;
+                self.log(format!("Открыт проект «{title}»"));
+                self.open_project_level(start_idx);
+            }
+            Err(e) => self.log(format!("Ошибка открытия проекта {}: {e}", path.display())),
+        }
+    }
+
+    pub fn open_project_level(&mut self, idx: usize) {
+        let Some((project, dir)) = &self.project else {
+            return;
+        };
+        let Some(entry) = project.levels.get(idx) else {
+            return;
+        };
+        let path = match project.level_path(dir, &entry.scene_file) {
+            Ok(p) => p,
+            Err(e) => {
+                self.log(format!("Ошибка пути уровня: {e}"));
+                return;
+            }
+        };
+        match Scene::load(&path) {
+            Ok(scene) => {
+                self.active_level = Some(idx);
+                self.set_scene(scene, Some(path));
+            }
+            Err(e) => self.log(format!("Ошибка загрузки уровня {}: {e}", path.display())),
+        }
+    }
+
+    pub fn save_active_level_to_project(&mut self) {
+        let Some((mut project, dir)) = self.project.clone() else {
+            return;
+        };
+        let Some(idx) = self.active_level else {
+            return;
+        };
+        let Some(scene_file) = project.levels.get(idx).map(|e| e.scene_file.clone()) else {
+            return;
+        };
+        let path = match project.level_path(&dir, &scene_file) {
+            Ok(p) => p,
+            Err(e) => {
+                self.log(format!("Ошибка пути уровня: {e}"));
+                return;
+            }
+        };
+        let source = if let Some((backup, _)) = &self.edit_backup {
+            backup
+        } else {
+            &self.scene
+        };
+        if let Err(e) = source.save(&path) {
+            self.log(format!("Ошибка сохранения уровня: {e}"));
+            return;
+        }
+        let Some(entry) = project.levels.get_mut(idx) else {
+            return;
+        };
+        entry.entities = source.entities.len();
+        entry.triangles = source.triangles();
+        entry.next_levels = xsource::project::extract_changelevels(source);
+        if let Err(e) = project.save(&dir) {
+            self.log(format!("Ошибка сохранения xproject.json: {e}"));
+            return;
+        }
+        self.project = Some((project, dir));
+        self.scene_path = Some(path.clone());
+        self.history.mark_saved();
+        self.log(format!("Уровень сохранён в проект: {}", path.display()));
+    }
+
+    pub fn add_level_to_project(&mut self, title: &str) {
+        let Some((mut project, dir)) = self.project.clone() else {
+            return;
+        };
+        let mut scene = Scene::empty_level();
+        scene.name = title.to_owned();
+        match project.add_level(&dir, title, &scene) {
+            Ok(_) => {
+                let idx = project.levels.len() - 1;
+                self.project = Some((project, dir));
+                self.open_project_level(idx);
+                self.log(format!("Добавлен уровень «{title}»"));
+            }
+            Err(e) => self.log(format!("Ошибка добавления уровня: {e}")),
+        }
+    }
+
+    pub fn set_start_level(&mut self, idx: usize) {
+        let Some((mut project, dir)) = self.project.clone() else {
+            return;
+        };
+        if let Some(entry) = project.levels.get(idx) {
+            project.start_level = entry.id.clone();
+            if let Err(e) = project.save(&dir) {
+                self.log(format!("Ошибка сохранения стартового уровня: {e}"));
+                return;
+            }
+            self.log(format!("Стартовый уровень: «{}»", entry.title));
+            self.project = Some((project, dir));
+        }
+    }
+
+    fn handle_play_changelevel(&mut self) {
+        let Some(next_name) = self.sim.as_mut().and_then(|s| s.next_level.take()) else {
+            return;
+        };
+        let Some((project, dir)) = self.project.as_ref() else {
+            self.log(format!(
+                "Переход trigger_changelevel -> {next_name} (проект не открыт)"
+            ));
+            return;
+        };
+        let Some(idx) = project.levels.iter().position(|l| {
+            l.id.eq_ignore_ascii_case(&next_name)
+                || l.title.eq_ignore_ascii_case(&next_name)
+                || l.source_map.as_deref().is_some_and(|m| {
+                    Path::new(m)
+                        .file_stem()
+                        .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(&next_name))
+                })
+        }) else {
+            self.log(format!("Уровень «{next_name}» не найден в проекте"));
+            return;
+        };
+        let path = match project.level_path(dir, &project.levels[idx].scene_file) {
+            Ok(p) => p,
+            Err(e) => {
+                self.log(format!("Ошибка пути уровня: {e}"));
+                return;
+            }
+        };
+        let settings = project.settings;
+        match Scene::load(&path) {
+            Ok(scene) => {
+                self.scene = scene;
+                self.sim = Some(Simulation::start_with_settings(&self.scene, &settings));
+                self.needs_upload = true;
+                self.play_level_changed = true;
+                self.log(format!("Переход в игре на уровень «{}»", self.scene.name));
+            }
+            Err(e) => self.log(format!("Ошибка загрузки уровня «{next_name}»: {e}")),
+        }
     }
 
     pub fn active_camera(&self) -> Camera {
@@ -572,6 +770,10 @@ impl StudioApp {
                 self.scene = backup;
                 self.selected = sel;
                 self.options.selected = sel;
+                if self.play_level_changed {
+                    self.needs_upload = true;
+                    self.play_level_changed = false;
+                }
             }
             if self.cursor_locked {
                 ctx.send_viewport_cmd(ViewportCommand::CursorGrab(egui::CursorGrab::None));
@@ -581,7 +783,13 @@ impl StudioApp {
             self.log("Возврат в режим редактирования");
         } else {
             self.edit_backup = Some((self.scene.clone(), self.selected));
-            self.sim = Some(Simulation::start(&self.scene));
+            self.play_level_changed = false;
+            let settings = self
+                .project
+                .as_ref()
+                .map(|(p, _)| p.settings)
+                .unwrap_or_default();
+            self.sim = Some(Simulation::start_with_settings(&self.scene, &settings));
             self.playing = true;
             self.options.selected = None;
             self.options.grid = false;
@@ -628,6 +836,7 @@ impl StudioApp {
         input.yaw = yaw;
         input.pitch = pitch;
         sim.step(&mut self.scene, input, dt);
+        self.handle_play_changelevel();
         ctx.request_repaint();
     }
 
@@ -755,6 +964,7 @@ impl eframe::App for StudioApp {
 
         egui::CentralPanel::no_frame().show(ui, |ui| viewport::show(self, ui, dt));
         panels::tech_window(self, &ctx);
+        project_ui::modals(self, &ctx);
 
         self.frame_count = self.frame_count.saturating_add(1);
         if let Some(path) = self.ui_capture.clone() {

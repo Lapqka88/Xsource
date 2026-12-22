@@ -5,7 +5,7 @@ mod content;
 mod vmf;
 use crate::{Entity, Kind, Mesh, Scene, Vec3, rotation};
 use anyhow::{Context, Result, bail, ensure};
-pub use content::{Content, clean};
+pub use content::{Content, GameInfoSummary, clean};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},

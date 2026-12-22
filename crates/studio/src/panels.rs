@@ -2,7 +2,7 @@
 use crate::{
     commands::SceneSnapshot,
     editor::{BottomTab, ContentFilter, RightTab, SpawnItem, StudioApp},
-    theme,
+    project_ui, theme,
     viewport::Tool,
 };
 use eframe::egui::{self, Color32, RichText, ScrollArea, Ui};
@@ -153,12 +153,46 @@ pub fn top_bar(app: &mut StudioApp, ui: &mut Ui) {
             ui.checkbox(&mut app.options.aa, "FXAA");
         });
 
+        egui::containers::menu::MenuButton::new("Проект").ui(ui, |ui| {
+            if ui.button("Новый проект…").clicked() {
+                app.project_ui.show_new_modal = true;
+                ui.close();
+            }
+            if ui.button("Открыть проект…").clicked() {
+                app.open_project_dialog();
+                ui.close();
+            }
+            if ui.button("Импорт игры / мода Source 1…").clicked() {
+                app.project_ui.show_import_modal = true;
+                ui.close();
+            }
+            ui.separator();
+            let has_level = app.project.is_some() && app.active_level.is_some() && !app.playing;
+            if ui
+                .add_enabled(has_level, egui::Button::new("Сохранить уровень в проект"))
+                .clicked()
+            {
+                app.save_active_level_to_project();
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    app.project.is_some(),
+                    egui::Button::new("Собрать автономную игру…"),
+                )
+                .clicked()
+            {
+                app.project_ui.show_export_modal = true;
+                ui.close();
+            }
+        });
+
         egui::containers::menu::MenuButton::new("Технологии").ui(ui, |ui| {
             ui.label(RichText::new("Активно сейчас:").strong());
             ui.label("• wgpu PBR + HDR lightmaps + SSAO + FXAA");
+            ui.label("• Проекты xproject.json, импорт Source 1 (VPK/GMA), xsource-player");
             ui.separator();
-            ui.label(RichText::new("В разработке (следующие этапы):").strong());
-            ui.label("• Проекты Source 1 и экспорт standalone-билда");
+            ui.label(RichText::new("В разработке (следующий этап):").strong());
             ui.label("• RTX Ray Tracing (BLAS/TLAS, Ray Query)");
             ui.label("• Апскейлинг (TAAU / DLSS)");
             ui.separator();
@@ -757,6 +791,7 @@ fn inspector_scene(app: &mut StudioApp, ui: &mut Ui) {
 
 pub fn bottom_panel(app: &mut StudioApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
+        ui.selectable_value(&mut app.bottom_tab, BottomTab::Project, "Проект");
         ui.selectable_value(
             &mut app.bottom_tab,
             BottomTab::Content,
@@ -767,6 +802,7 @@ pub fn bottom_panel(app: &mut StudioApp, ui: &mut Ui) {
     ui.separator();
 
     match app.bottom_tab {
+        BottomTab::Project => project_ui::project_tab(app, ui),
         BottomTab::Content => content_tab(app, ui),
         BottomTab::Console => console_tab(app, ui),
     }
@@ -908,19 +944,17 @@ pub fn tech_window(app: &mut StudioApp, ctx: &egui::Context) {
         .default_width(420.0)
         .show(ctx, |ui| {
             let info = app.render_state.adapter.get_info();
-            ui.strong("Текущий рендер");
+            ui.strong("Текущие возможности");
             ui.label(format!("Адаптер: {} ({:?})", info.name, info.backend));
             ui.label("• Forward HDR (Rgba16Float), ACES Filmic, sRGB");
             ui.label("• Текстурный атлас с мип-уровнями и HDR lightmap BSP");
             ui.label("• Карты теней солнца 2048², SSAO, FXAA");
+            ui.label(
+                "• Проекты xproject.json, импорт gameinfo.txt / VPK / GMA, экспорт xsource-player",
+            );
             ui.separator();
-            ui.strong("Дорожная карта");
-            ui.label(
-                "• Этап 2: проекты xproject.toml, импорт модов Source 1, экспорт standalone-билда",
-            );
-            ui.label(
-                "• Этап 3: RTX Ray Tracing (BLAS/TLAS, Ray Query) и темпоральный апскейлинг / DLSS",
-            );
+            ui.strong("Следующий этап");
+            ui.label("• RTX Ray Tracing (BLAS/TLAS, Ray Query) и темпоральный апскейлинг / DLSS");
         });
     app.show_tech_window = open;
 }

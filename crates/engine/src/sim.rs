@@ -1,5 +1,5 @@
 //! Headless first-person play simulation and collision in Hammer units.
-use crate::{Bounds, Camera, Kind, Scene, Vec3, rotation};
+use crate::{Bounds, Camera, Kind, Scene, Vec3, project::GameSettings, rotation};
 
 pub const PLAYER_HALF: f32 = 16.0;
 pub const STAND_HEIGHT: f32 = 72.0;
@@ -53,11 +53,20 @@ pub struct Simulation {
     pub doors: Vec<DoorState>,
     pub active_triggers: Vec<usize>,
     pub prompt: Option<String>,
+    pub next_level: Option<String>,
     pub time: f32,
+    gravity: f32,
+    walk_speed: f32,
+    sprint_speed: f32,
+    jump_speed: f32,
 }
 
 impl Simulation {
     pub fn start(scene: &Scene) -> Self {
+        Self::start_with_settings(scene, &GameSettings::default())
+    }
+
+    pub fn start_with_settings(scene: &Scene, settings: &GameSettings) -> Self {
         let (player_pos, yaw, pitch) =
             if let Some(e) = scene.entities.iter().find(|e| e.kind == Kind::Spawn) {
                 (e.pos, e.angles.y, e.angles.x.clamp(-89.0, 89.0))
@@ -92,7 +101,12 @@ impl Simulation {
             doors,
             active_triggers: Vec::new(),
             prompt: None,
+            next_level: None,
             time: 0.0,
+            gravity: settings.gravity,
+            walk_speed: settings.walk_speed,
+            sprint_speed: settings.sprint_speed,
+            jump_speed: settings.jump_speed,
         };
         sim.update_prompt(scene);
         sim
@@ -197,9 +211,9 @@ impl Simulation {
         let max_speed = if self.crouching {
             CROUCH_SPEED
         } else if input.sprint {
-            SPRINT_SPEED
+            self.sprint_speed
         } else {
-            WALK_SPEED
+            self.walk_speed
         };
         let target_xy = wish.truncate() * max_speed;
         let accel = if self.grounded { 16.0 } else { 4.5 };
@@ -208,10 +222,10 @@ impl Simulation {
         self.player_vel.y += (target_xy.y - self.player_vel.y) * blend;
 
         if self.grounded && input.jump {
-            self.player_vel.z = JUMP_SPEED;
+            self.player_vel.z = self.jump_speed;
             self.grounded = false;
         }
-        self.player_vel.z -= GRAVITY * dt;
+        self.player_vel.z -= self.gravity * dt;
 
         self.move_horizontal(scene, Vec3::X * (self.player_vel.x * dt), height);
         self.move_horizontal(scene, Vec3::Y * (self.player_vel.y * dt), height);
@@ -341,6 +355,16 @@ impl Simulation {
     }
 
     fn fire_trigger(&mut self, scene: &Scene, trigger: &crate::Entity) {
+        if trigger
+            .property("classname")
+            .is_some_and(|c| c.eq_ignore_ascii_case("trigger_changelevel"))
+            && let Some(map) = trigger
+                .property("map")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            self.next_level = Some(map.to_owned());
+        }
         for (k, v) in &trigger.properties {
             if !k.eq_ignore_ascii_case("OnStartTouch") && !k.eq_ignore_ascii_case("OnTrigger") {
                 continue;

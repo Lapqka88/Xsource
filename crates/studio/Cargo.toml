@@ -9,6 +9,10 @@ repository.workspace = true
 name = "xsource"
 path = "src/main.rs"
 
+[[bin]]
+name = "xsource-player"
+path = "src/bin/xsource-player.rs"
+
 [dependencies]
 anyhow.workspace = true
 glam.workspace = true

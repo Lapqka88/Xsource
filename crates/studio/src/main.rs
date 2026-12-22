@@ -2,6 +2,7 @@ mod capture;
 mod commands;
 mod editor;
 mod panels;
+mod project_ui;
 mod theme;
 mod viewport;
 
@@ -70,7 +71,21 @@ fn main() -> Result<()> {
     }
     let t = Instant::now();
     let mut scene = if let Some(f) = &a.file {
-        if f.is_file() {
+        if f.is_dir()
+            || f.file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case(xsource::project::PROJECT_FILE))
+            || f.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        {
+            let (project, dir) = xsource::project::Project::load(f)?;
+            let idx = project
+                .levels
+                .iter()
+                .position(|l| l.id.eq_ignore_ascii_case(&project.start_level))
+                .unwrap_or(0);
+            let scene_path = project.level_path(&dir, &project.levels[idx].scene_file)?;
+            xsource::Scene::load(&scene_path)?
+        } else if f.is_file() {
             import::load(f, &a.mounts)?
         } else {
             let mut fs = import::Content::default();
