@@ -675,6 +675,9 @@ impl Scene {
             );
             if let Some(skel) = &m.skeleton {
                 skel.validate_layers()?;
+                if let Some(face) = &skel.face {
+                    face.validate(m.vertices.len())?;
+                }
                 ensure!(
                     skel.vertices.len() == m.vertices.len(),
                     "Skeleton vertex count mismatch"
@@ -777,7 +780,15 @@ impl Scene {
                     (!rig.attachments.is_empty()).then_some((i as u32, &rig.attachments))
                 })
                 .collect();
-            out.write_all(if !attachments.is_empty() {
+            let faces: Vec<_> = self
+                .meshes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| Some((i as u32, m.skeleton.as_ref()?.face.as_ref()?)))
+                .collect();
+            out.write_all(if !faces.is_empty() {
+                b"XSC7"
+            } else if !attachments.is_empty() {
                 b"XSC6"
             } else if !layers.is_empty() {
                 b"XSC5"
@@ -789,7 +800,7 @@ impl Scene {
                 b"XSC2"
             })?;
             let mut zip = ZlibEncoder::new(out, Compression::fast());
-            if !attachments.is_empty() {
+            if !attachments.is_empty() || !faces.is_empty() {
                 bincode::options().serialize_into(
                     &mut zip,
                     &(
@@ -801,6 +812,9 @@ impl Scene {
                         attachments,
                     ),
                 )?;
+                if !faces.is_empty() {
+                    bincode::options().serialize_into(&mut zip, &faces)?;
+                }
             } else if !layers.is_empty() {
                 bincode::options().serialize_into(
                     &mut zip,
@@ -850,7 +864,7 @@ impl Scene {
         let mut magic = [0; 4];
         input.read_exact(&mut magic)?;
         ensure!(
-            magic[0..3] == *b"XSC" && (b'1'..=b'6').contains(&magic[3]),
+            magic[0..3] == *b"XSC" && (b'1'..=b'7').contains(&magic[3]),
             "Unknown Xscene version"
         );
         let mut stream = BufReader::new(ZlibDecoder::new(input));
@@ -903,6 +917,27 @@ impl Scene {
                         .as_mut()
                         .context("Нет скелета для точки привязки")?;
                     Arc::make_mut(rig).attachments = attachments;
+                }
+            }
+            if version >= 7 {
+                let entries: Vec<(u32, crate::anim::flex::FaceRig)> =
+                    opts.deserialize_from(&mut stream)?;
+                let mut prev = None;
+                for (i, face) in entries {
+                    ensure!(
+                        prev.is_none_or(|n| n < i),
+                        "Повторный или неупорядоченный индекс мимики"
+                    );
+                    prev = Some(i);
+                    let mesh = scene
+                        .meshes
+                        .get_mut(i as usize)
+                        .context("Для мимики не найдена модель")?;
+                    let rig = Arc::make_mut(mesh)
+                        .skeleton
+                        .as_mut()
+                        .context("Нет скелета для мимики")?;
+                    Arc::make_mut(rig).face = Some(face);
                 }
             }
             let mut last = None;

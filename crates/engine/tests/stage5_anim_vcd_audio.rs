@@ -122,6 +122,7 @@ fn make_rigged_mesh() -> Mesh {
         skeleton: Some(Arc::new(SkeletonData {
             bones,
             attachments: vec![],
+            face: None,
             layers: Default::default(),
             clips,
             sequences,
@@ -356,6 +357,69 @@ fn skeletal_animation_skinning_blending_and_pose_params() {
         (pos.y - 20.0).abs() < 0.5,
         "pose param blend mismatch: {pos:?}"
     );
+}
+
+#[test]
+fn sparse_facial_deltas_survive_roundtrip_and_never_accumulate() {
+    use xsource::anim::{
+        flex::{Controller, Delta, Expression, FaceRig, Patch, Term},
+        skin_face,
+    };
+    let mut scene = Scene::empty_level();
+    let mut mesh = make_rigged_mesh();
+    let rig = Arc::make_mut(mesh.skeleton.as_mut().unwrap());
+    rig.face = Some(FaceRig {
+        controllers: vec![Controller {
+            name: "jaw_drop".into(),
+            min: 0.,
+            max: 1.,
+        }],
+        shapes: vec!["open".into(), "side".into()],
+        expressions: vec![
+            Expression {
+                shape: 0,
+                terms: vec![Term::Input(0), Term::Scalar(0.5), Term::Product],
+            },
+            Expression {
+                shape: 1,
+                terms: vec![Term::Weight(0), Term::Scalar(0.25), Term::Plus],
+            },
+        ],
+        patches: vec![Patch {
+            shape: 0,
+            pair: Some(1),
+            ramp: [0., 1., 1., 2.],
+            deltas: vec![Delta {
+                vertex: 0,
+                side: 255,
+                position: Vec3::Z * 2.,
+                normal: Vec3::Y * 0.2,
+            }],
+        }],
+    });
+    let id = scene.meshes.len();
+    scene.meshes.push(Arc::new(mesh));
+    let path = std::env::temp_dir().join(format!("xsource-face-{}.xscene", std::process::id()));
+    scene.save(&path).unwrap();
+    assert_eq!(&fs::read(&path).unwrap()[..4], b"XSC7");
+    let mut scene = Scene::load(&path).unwrap();
+    fs::remove_file(path).unwrap();
+    let mesh = Arc::make_mut(&mut scene.meshes[id]);
+    let rig = mesh.skeleton.as_ref().unwrap();
+    let face = rig.face.as_ref().unwrap();
+    let weights = face.weights(&[1.]);
+    assert_eq!(weights, [0.5, 0.75]);
+    for _ in 0..3 {
+        skin_face(rig, &[Mat4::IDENTITY; 2], &mut mesh.vertices, &weights);
+        assert!((mesh.vertices[0].pos - rig.vertices[0].bind_pos - Vec3::Z * 1.5).length() < 1e-5);
+        assert!((mesh.vertices[0].normal.length() - 1.).abs() < 1e-5);
+    }
+    let mut bad = face.clone();
+    bad.patches[0].deltas[0].vertex = u32::MAX;
+    assert!(bad.validate(3).is_err());
+    let mut bad = face.clone();
+    bad.expressions[0].terms = vec![Term::Minus];
+    assert!(bad.validate(3).is_err());
 }
 
 #[test]

@@ -9,6 +9,8 @@ use vformats::mdl::{Mdl, Vtx, Vvd};
 mod attachment;
 #[path = "anim_eye.rs"]
 mod eye;
+#[path = "anim_flex.rs"]
+pub mod flex;
 pub use attachment::Attachment;
 #[path = "anim_layers.rs"]
 pub(crate) mod layers;
@@ -67,6 +69,8 @@ pub struct SkinVertex {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SkeletonData {
     pub bones: Vec<Bone>,
+    #[serde(skip)]
+    pub face: Option<flex::FaceRig>,
     #[serde(skip)]
     pub attachments: Vec<Attachment>,
     #[serde(skip)]
@@ -415,6 +419,7 @@ pub(crate) fn assemble_model(
         .collect();
 
     let mut mesh = Mesh::default();
+    let mut face = flex::Reader::new(raw_mdl);
     let mut skin_verts = Vec::new();
 
     for ((group, choice, mesh_index, model_offset, mdl_mesh), vtx_mesh) in
@@ -513,6 +518,9 @@ pub(crate) fn assemble_model(
                 }
             }
         }
+        if let Some(reader) = &mut face {
+            reader.mesh([group, choice, mesh_index], base_offset, &local_map);
+        }
         // Flip winding to match vformats::mdl::assemble (Cw-front convention).
         for tri in part_indices.as_chunks_mut::<3>().0 {
             tri.swap(1, 2);
@@ -522,6 +530,7 @@ pub(crate) fn assemble_model(
 
     ensure!(!mesh.indices.is_empty(), "Empty skinned MDL");
     let skel = SkeletonData {
+        face: face.and_then(|reader| reader.finish(skin_verts.len())),
         attachments: attachment::read(raw_mdl, &bones),
         bones,
         layers: layers::read(raw_mdl, &sequences, mdl.bones.len(), |_| true),
@@ -854,9 +863,33 @@ impl AnimPlayer {
 
 /// CPU linear-blend skinning updating vertex positions/normals and returning tight `Bounds`.
 pub fn skin_mesh(skel: &SkeletonData, skin_matrices: &[Mat4], vertices: &mut [Vertex]) -> Bounds {
+    skin_face(skel, skin_matrices, vertices, &[])
+}
+
+/// Flex deltas live in model space. Start from the unmodified bind pose
+/// every time, then transform both positions and normals by the bones.
+pub fn skin_face(
+    skel: &SkeletonData,
+    skin_matrices: &[Mat4],
+    vertices: &mut [Vertex],
+    weights: &[f32],
+) -> Bounds {
     let mut bounds = Bounds::default();
     let count = vertices.len().min(skel.vertices.len());
+    let face = skel.face.as_ref().filter(|_| !weights.is_empty());
+    if let Some(rig) = face {
+        for (sv, vertex) in skel.vertices.iter().zip(vertices.iter_mut()) {
+            vertex.pos = sv.bind_pos;
+            vertex.normal = sv.bind_normal;
+        }
+        rig.apply(weights, vertices);
+    }
     for (sv, vert) in skel.vertices.iter().zip(vertices.iter_mut()).take(count) {
+        let (base_pos, base_norm) = if face.is_some() {
+            (vert.pos, vert.normal)
+        } else {
+            (sv.bind_pos, sv.bind_normal)
+        };
         let mut pos = Vec3::ZERO;
         let mut norm = Vec3::ZERO;
         let mut weight_sum = 0.0f32;
@@ -869,16 +902,16 @@ pub fn skin_mesh(skel: &SkeletonData, skin_matrices: &[Mat4], vertices: &mut [Ve
             let Some(&m) = skin_matrices.get(bi) else {
                 continue;
             };
-            pos += m.transform_point3(sv.bind_pos) * w;
-            norm += m.transform_vector3(sv.bind_normal) * w;
+            pos += m.transform_point3(base_pos) * w;
+            norm += m.transform_vector3(base_norm) * w;
             weight_sum += w;
         }
         if weight_sum > 1e-6 {
             vert.pos = pos;
             vert.normal = norm.normalize_or_zero();
         } else {
-            vert.pos = sv.bind_pos;
-            vert.normal = sv.bind_normal;
+            vert.pos = base_pos;
+            vert.normal = base_norm.normalize_or_zero();
         }
         bounds.include(vert.pos);
     }

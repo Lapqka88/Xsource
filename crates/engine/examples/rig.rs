@@ -14,6 +14,41 @@ fn dependencies(fs: &Content, key: &str, seen: &mut HashSet<String>) -> Result<(
             .unwrap_or(0)
     };
     let n = word(336).min(256);
+    if word(260) > 0 && env::var_os("XSOURCE_RIG_FLEX").is_some() {
+        println!(
+            "{key} flexes={} controllers={} rules={} flags={:#x} scale={:?}",
+            word(260),
+            word(268),
+            word(276),
+            word(152),
+            f32::from_bits(word(392) as u32)
+        );
+        for (table, stride, off, label) in [(260, 4, 0, "shapes"), (268, 20, 4, "channels")] {
+            let mut names = Vec::new();
+            for index in 0..word(table).min(512) {
+                let at = word(table + 4) + index * stride;
+                let bytes = data.get(at + word(at + off)..).unwrap_or_default();
+                let len = bytes.iter().take(96).position(|&b| b == 0).unwrap_or(0);
+                names.push(String::from_utf8_lossy(&bytes[..len]));
+            }
+            println!("  {label} {}", names.join(", "));
+        }
+        let mut operations = std::collections::BTreeMap::new();
+        for i in 0..word(276).min(512) {
+            let base = word(280) + i * 12;
+            let ops = (0..word(base + 4).min(128))
+                .map(|j| {
+                    let p = base + word(base + 8) + j * 8;
+                    *operations.entry(word(p)).or_insert(0) += 1;
+                    (word(p), word(p + 4))
+                })
+                .collect::<Vec<_>>();
+            if i < 8 {
+                println!("  rule {} {ops:?}", word(base));
+            }
+        }
+        println!("  ops {operations:?}");
+    }
     for part in 0..word(232).min(128) {
         let p = word(236) + part * 16;
         for k in 0..word(p + 4).min(128) {
@@ -23,9 +58,10 @@ fn dependencies(fs: &Content, key: &str, seen: &mut HashSet<String>) -> Result<(
                 for mi in 0..word(m + 72).min(64) {
                     let ma = m + word(m + 76) + mi * 116;
                     println!(
-                        "  mesh {mi} material={} vertices={} type={} param={}",
+                        "  mesh {mi} material={} vertices={} flexes={} type={} param={}",
                         word(ma),
                         word(ma + 8),
+                        word(ma + 16),
                         word(ma + 24),
                         word(ma + 28)
                     );

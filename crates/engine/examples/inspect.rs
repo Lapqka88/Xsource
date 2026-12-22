@@ -34,6 +34,23 @@ fn main() -> Result<()> {
         s.entities.iter().filter(|e| e.kind == Kind::Door).count(),
         s.lightmap.map(|l| (l.width, l.height))
     );
+    let faces: Vec<_> = s
+        .meshes
+        .iter()
+        .filter_map(|m| m.skeleton.as_ref()?.face.as_ref())
+        .collect();
+    if !faces.is_empty() {
+        println!(
+            "Мимика: {} моделей  •  {} форм  •  {} деформаций",
+            faces.len(),
+            faces.iter().map(|f| f.shapes.len()).sum::<usize>(),
+            faces
+                .iter()
+                .flat_map(|f| &f.patches)
+                .map(|p| p.deltas.len())
+                .sum::<usize>()
+        );
+    }
     for note in s.notes {
         println!("{note}");
     }
