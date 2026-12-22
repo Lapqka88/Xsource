@@ -319,6 +319,22 @@ impl Builder {
             }
             _ => {}
         }
+        if class_lower == "env_fog_controller"
+            && scalar(kv, "fogenable", 1.) != 0.
+            && (self.scene.environment.fog.is_none()
+                || scalar(kv, "spawnflags", 0.) as i32 & 1 != 0)
+        {
+            let start = scalar(kv, "fogstart", 0.);
+            let end = scalar(kv, "fogend", 0.);
+            if end > start && end > 0. {
+                self.scene.environment.fog = Some(crate::Fog {
+                    color: (vec(kv, "fogcolor") / 255.).clamp(Vec3::ZERO, Vec3::ONE),
+                    start,
+                    end,
+                    density: scalar(kv, "fogmaxdensity", 1.).clamp(0., 1.),
+                });
+            }
+        }
         if class_lower == "light_environment" {
             let mut a = e.angles;
             a.x = scalar(kv, "pitch", a.x);

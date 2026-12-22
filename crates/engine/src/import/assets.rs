@@ -125,15 +125,39 @@ fn load_material(fs: &Content, key: &str, limit: u32) -> Result<(Material, [u32;
     } else {
         name(get("$basetexture"))
     };
-    if get("$selfillum") == "1" || get("shader") == "unlitgeneric" {
-        mat.emission = 0.67;
+    let enabled = |s: &str| matches!(get(s).trim(), "1" | "1.0" | "true");
+    let unit = |s: &str| {
+        get(s)
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0., 1.))
+    };
+    mat.detail.unlit = get("shader") == "unlitgeneric";
+    if enabled("$selfillum") {
+        mat.emission = 1.;
     }
+    let surface = get("$surfaceprop").to_ascii_lowercase();
     if !get("$envmap").is_empty() {
-        mat.metal = 0.35;
-        mat.roughness = 0.32;
+        mat.detail.env_mask_alpha = enabled("$basealphaenvmapmask");
+        // A cubemap alone is not evidence of a metal. Tile and glass
+        // retain their diffuse albedo and a dielectric Fresnel response.
+        (mat.metal, mat.roughness) = if surface.contains("metal") {
+            (0.53, 0.34)
+        } else if surface.contains("glass") || key.contains("glass") {
+            (0.02, 0.16)
+        } else {
+            (0., 0.51)
+        };
     }
-    if get("$phong") == "1" {
-        mat.roughness = 0.45;
+    if enabled("$phong") {
+        mat.roughness = get("$phongexponent")
+            .parse::<f32>()
+            .ok()
+            .filter(|x| x.is_finite() && *x > 0.)
+            .map(|x| (2. / (2. + x)).sqrt().sqrt().clamp(0.18, 0.8))
+            .unwrap_or(0.45);
     }
     for k in ["$color", "$color2"] {
         let s = get(k);
@@ -141,7 +165,20 @@ fn load_material(fs: &Content, key: &str, limit: u32) -> Result<(Material, [u32;
             mat.color *= if s.contains('{') { c / 255. } else { c };
         }
     }
-    mat.alpha_test = get("$alphatest") == "1" || get("$translucent") == "1";
+    mat.alpha_test = enabled("$alphatest");
+    mat.detail.alpha_reference = unit("$alphatestreference");
+    mat.detail.opacity = unit("$alpha");
+    mat.detail.translucent = enabled("$translucent") || mat.detail.opacity.is_some_and(|v| v < 1.);
+    let bump = ["$bumpmap", "$normalmap"]
+        .into_iter()
+        .map(get)
+        .find(|v| !v.is_empty() && !v.to_ascii_lowercase().contains("flat_normal"));
+    if let Some(key) = bump
+        && let Ok(data) = fs.read(&format!("materials/{}.vtf", name(key)))
+        && let Ok((image, _)) = decode_texture(&data, limit.min(512))
+    {
+        mat.detail.normal = Some(Arc::new(image));
+    }
     let raw = fs
         .read(&format!("materials/{base}.vtf"))
         .or_else(|_| fs.read(&format!("{base}.vtf")))?;
@@ -151,6 +188,37 @@ fn load_material(fs: &Content, key: &str, limit: u32) -> Result<(Material, [u32;
 }
 
 impl Builder {
+    pub(super) fn load_sky(&mut self, sky: &str) {
+        let sky = name(sky);
+        if sky.is_empty() {
+            return;
+        }
+        let face = |side: &str| -> Option<Arc<Texture>> {
+            for prefix in [&sky[..], sky.trim_end_matches("_hdr")] {
+                let key = format!("skybox/{prefix}{side}");
+                let params = parameters(&self.fs, &key, 0);
+                let ldr = params.get("$basetexture").map(|s| name(s)).unwrap_or(key);
+                if let Ok(raw) = self.fs.read(&format!("materials/{ldr}.vtf"))
+                    && let Ok((tex, _)) = decode_texture(&raw, 1024)
+                {
+                    return Some(Arc::new(tex));
+                }
+            }
+            None
+        };
+        let faces: Option<Vec<_>> = ["ft", "rt", "bk", "lf", "up", "dn"]
+            .into_par_iter()
+            .map(face)
+            .collect();
+        if let Some(faces) = faces {
+            self.scene.environment.skybox = faces.try_into().ok();
+            self.scene.notes.push(format!("Небо: {sky} • 6 граней"));
+        } else {
+            self.scene
+                .notes
+                .push(format!("Небо {sky} неполное, используется процедурное"));
+        }
+    }
     pub(super) fn material(&mut self, s: &str) -> u32 {
         let key = name(s);
         if let Some(&i) = self.materials.get(&key) {
@@ -165,38 +233,76 @@ impl Builder {
     }
     pub(super) fn resolve(&mut self, pixel_uvs: bool) {
         let n = self.materials.len();
-        let edge = match n {
-            0..=8 => 2048,
-            9..=96 => 1024,
-            97..=440 => 512,
-            441..=1600 => 256,
-            1601..=5000 => 128,
-            _ => 64,
-        };
-        let mut dims = vec![[256, 256]; self.scene.materials.len()];
-        let fs = &self.fs;
-        let results = self.scene.materials[1..]
-            .par_iter_mut()
-            .zip(dims[1..].par_iter_mut())
-            .map(|(mat, dim)| match load_material(fs, &mat.name, edge) {
-                Ok((m, d)) => {
-                    *mat = m;
-                    *dim = d;
-                    None
+        // Rank visible surfaces by distance to the initial view. Spend
+        // the budget deterministically, refunding unused space per batch.
+        let mut scores = vec![f32::INFINITY; n + 1];
+        for e in &self.scene.entities {
+            if e.hidden {
+                continue;
+            }
+            let Some(mesh) = e.mesh.and_then(|i| self.scene.meshes.get(i)) else {
+                continue;
+            };
+            let tr = e.transform();
+            for v in mesh.vertices.iter().step_by(3) {
+                let p = tr.transform_point3(v.pos);
+                let score = self.scene.camera.pos.distance_squared(p);
+                let i = e.material.unwrap_or(v.material) as usize;
+                if let Some(d) = scores.get_mut(i) {
+                    *d = d.min(score);
                 }
-                Err(e) => Some(format!("{} — {e}", mat.name)),
-            })
-            .collect::<Vec<_>>();
-        let misses = results.iter().flatten().count();
-        self.scene.notes.push(format!(
-            "Текстуры: {} / {n}  •  предел {edge} px",
-            n - misses
-        ));
-        if misses > 0 {
-            self.scene
-                .notes
-                .extend(results.into_iter().flatten().take(10));
+            }
         }
+        let mut order = (1..=n).collect::<Vec<_>>();
+        order.sort_by(|&a, &b| scores[a].total_cmp(&scores[b]));
+        let mut dims = vec![[256, 256]; n + 1];
+        let fs = &self.fs;
+        let mut misses = Vec::new();
+        let mut used = 0usize;
+        let mut normals = 0;
+        let budget: usize = 78 * 1024 * 1024;
+        let mut largest = 0;
+        for (j, batch) in order.chunks(16).enumerate() {
+            let remaining = n - j * 16;
+            let available = budget.saturating_sub(used) / remaining;
+            let edge = if n <= 8 {
+                2048
+            } else if n <= 80 && available >= 512 * 512 || j == 0 && n <= 900 {
+                1024
+            } else if available >= 300 * 300 || (j < 4 && n < 2000) {
+                512
+            } else if available >= 150 * 150 {
+                256
+            } else if available >= 74 * 74 {
+                128
+            } else {
+                64
+            };
+            let results: Vec<_> = batch
+                .par_iter()
+                .map(|&i| load_material(fs, &self.scene.materials[i].name, edge))
+                .collect();
+            for (&i, result) in batch.iter().zip(results) {
+                match result {
+                    Ok((m, d)) => {
+                        for t in m.texture.iter().chain(&m.detail.normal) {
+                            largest = largest.max(t.width.max(t.height));
+                            used += t.pixels.len() / 4;
+                        }
+                        normals += usize::from(m.detail.normal.is_some());
+                        self.scene.materials[i] = m;
+                        dims[i] = d;
+                    }
+                    Err(e) => misses.push(format!("{} — {e}", self.scene.materials[i].name)),
+                }
+            }
+        }
+        self.scene.notes.push(format!(
+            "Текстуры: {} / {n}  •  до {largest} px  •  {normals} карт нормалей  •  {} МиБ",
+            n - misses.len(),
+            used / 262144
+        ));
+        self.scene.notes.extend(misses.into_iter().take(10));
         if pixel_uvs {
             for e in &self.scene.entities {
                 if matches!(

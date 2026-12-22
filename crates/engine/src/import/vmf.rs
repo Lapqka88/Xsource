@@ -253,6 +253,7 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
         },
     )?;
     let world = doc.blocks("world").next().context("VMF без блока world")?;
+    b.load_sky(world.get_str("skyname").unwrap_or(""));
     let mut skipped = 0;
     for item in world.blocks("solid") {
         if !solid(b, item, None) {

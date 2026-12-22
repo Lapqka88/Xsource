@@ -19,6 +19,41 @@ pub struct Texture {
     pub pixels: Vec<u8>,
 }
 
+/// Optional VMT parameters. The serialized XSC1/2 material stays byte-compatible.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct MaterialDetail {
+    pub normal: Option<Arc<Texture>>,
+    pub translucent: bool,
+    pub alpha_reference: Option<f32>,
+    pub opacity: Option<f32>,
+    pub unlit: bool,
+    pub env_mask_alpha: bool,
+}
+impl MaterialDetail {
+    fn is_empty(&self) -> bool {
+        self.normal.is_none()
+            && !self.translucent
+            && self.alpha_reference.is_none()
+            && self.opacity.is_none()
+            && !self.unlit
+            && !self.env_mask_alpha
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Fog {
+    pub color: Vec3,
+    pub start: f32,
+    pub end: f32,
+    pub density: f32,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Environment {
+    /// Face order: front, right, back, left, up, down.
+    pub skybox: Option<[Arc<Texture>; 6]>,
+    pub fog: Option<Fog>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Material {
     pub name: String,
@@ -29,6 +64,8 @@ pub struct Material {
     pub style: u32,
     pub alpha_test: bool,
     pub texture: Option<Arc<Texture>>,
+    #[serde(skip)]
+    pub detail: MaterialDetail,
 }
 impl Material {
     pub fn new(name: &str, rgb: u32) -> Self {
@@ -41,6 +78,7 @@ impl Material {
             style: 0,
             alpha_test: false,
             texture: None,
+            detail: MaterialDetail::default(),
         }
     }
 }
@@ -362,6 +400,8 @@ pub struct Scene {
     pub sound_scripts: BTreeMap<String, crate::audio::SoundScriptEntry>,
     pub audio_clips: BTreeMap<String, Arc<crate::audio::AudioClip>>,
     pub captions: BTreeMap<String, String>,
+    #[serde(skip)]
+    pub environment: Environment,
 }
 impl Scene {
     /// script_intro uses multiple composited views that do not correspond
@@ -408,6 +448,7 @@ impl Scene {
             sound_scripts: BTreeMap::new(),
             audio_clips: BTreeMap::new(),
             captions: BTreeMap::new(),
+            environment: Environment::default(),
         }
     }
     pub fn empty_level() -> Self {
@@ -507,10 +548,39 @@ impl Scene {
                 && self.sunlight.is_finite(),
             "Invalid sky"
         );
+        if let Some(f) = self.environment.fog {
+            ensure!(
+                f.color.is_finite()
+                    && f.start.is_finite()
+                    && f.end.is_finite()
+                    && f.end > f.start
+                    && (0.0..=1.0).contains(&f.density),
+                "Invalid fog"
+            );
+        }
+        for m in &self.materials {
+            ensure!(
+                m.color.is_finite()
+                    && m.metal.is_finite()
+                    && m.roughness.is_finite()
+                    && m.emission.is_finite()
+                    && [m.detail.alpha_reference, m.detail.opacity]
+                        .into_iter()
+                        .flatten()
+                        .all(|v| (0.0..=1.0).contains(&v)),
+                "Invalid material"
+            );
+        }
         for t in self
             .materials
             .iter()
             .filter_map(|m| m.texture.as_ref())
+            .chain(
+                self.materials
+                    .iter()
+                    .filter_map(|m| m.detail.normal.as_ref()),
+            )
+            .chain(self.environment.skybox.iter().flatten())
             .chain(self.lightmap.iter())
         {
             ensure!(
@@ -599,9 +669,25 @@ impl Scene {
                 .open(&tmp)?,
         );
         let write = || -> Result<()> {
-            out.write_all(b"XSC2")?;
+            // XSC3 appends environment and sparse material extensions to XSC2.
+            // Keep writing XSC2 for projects that do not use any new features.
+            let details: Vec<_> = self
+                .materials
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| !m.detail.is_empty())
+                .map(|(i, m)| (i as u32, &m.detail))
+                .collect();
+            let extended = !details.is_empty()
+                || self.environment.skybox.is_some()
+                || self.environment.fog.is_some();
+            out.write_all(if extended { b"XSC3" } else { b"XSC2" })?;
             let mut zip = ZlibEncoder::new(out, Compression::fast());
-            bincode::options().serialize_into(&mut zip, self)?;
+            if extended {
+                bincode::options().serialize_into(&mut zip, &(self, &self.environment, details))?;
+            } else {
+                bincode::options().serialize_into(&mut zip, self)?;
+            }
             let mut writer = zip.finish()?;
             writer.flush()?;
             writer.get_ref().sync_all()?;
@@ -638,12 +724,30 @@ impl Scene {
         let mut magic = [0; 4];
         input.read_exact(&mut magic)?;
         ensure!(
-            &magic == b"XSC2" || &magic == b"XSC1",
+            matches!(&magic, b"XSC3" | b"XSC2" | b"XSC1"),
             "Unknown Xscene version"
         );
         let mut stream = BufReader::new(ZlibDecoder::new(input));
         let opts = bincode::options().with_limit(1024 * 1024 * 1024);
-        let s = if &magic == b"XSC2" {
+        let s = if &magic == b"XSC3" {
+            let (mut scene, env, details): (Scene, Environment, Vec<(u32, MaterialDetail)>) =
+                opts.deserialize_from(&mut stream)?;
+            scene.environment = env;
+            let mut last = None;
+            for (index, detail) in details {
+                ensure!(
+                    last.is_none_or(|n| n < index),
+                    "Duplicate or unordered material"
+                );
+                last = Some(index);
+                scene
+                    .materials
+                    .get_mut(index as usize)
+                    .context("Invalid material extension index")?
+                    .detail = detail;
+            }
+            scene
+        } else if &magic == b"XSC2" {
             opts.deserialize_from::<_, Self>(&mut stream)?
         } else {
             let v1: SceneV1 = opts.deserialize_from(&mut stream)?;
@@ -674,6 +778,7 @@ impl Scene {
                 sound_scripts: BTreeMap::new(),
                 audio_clips: BTreeMap::new(),
                 captions: BTreeMap::new(),
+                environment: Environment::default(),
             }
         };
         ensure!(stream.read(&mut [0])? == 0, "Unexpected scene data");

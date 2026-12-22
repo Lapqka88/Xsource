@@ -54,9 +54,13 @@ impl Atlas {
         for (j, row) in block.chunks_exact(w).enumerate() {
             let start = ((self.y + j) * self.w + self.x) * 4;
             for (s, d) in row.iter().zip(self.data[start..].as_chunks_mut::<4>().0) {
-                let scale = (s.exponent as f32).exp2() * 0.25;
+                // RGBExp32 uses 8-bit colour units. Reserve headroom for
+                // outdoor lights, with a soft shoulder above indoor white.
+                let scale = 2f32.powi(i32::from(s.exponent).clamp(-32, 32)) / 64.;
+                let peak = f32::from(s.r.max(s.g).max(s.b)) * scale;
+                let gain = 0.25 * scale / (1. + peak * 0.25);
                 for (i, c) in [s.r, s.g, s.b].into_iter().enumerate() {
-                    d[i] = ((c as f32 * scale).sqrt() * 255.).round() as u8;
+                    d[i] = ((c as f32 * gain).sqrt() * 255.).round() as u8;
                 }
                 d[3] = 255;
             }
@@ -156,6 +160,7 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
                 let e = b.entity_from_kv(&doc);
                 let cn = e.property("classname").unwrap_or("").to_ascii_lowercase();
                 if cn == "worldspawn" {
+                    b.load_sky(e.property("skyname").unwrap_or(""));
                     continue;
                 }
                 if cn == "func_areaportalwindow"
