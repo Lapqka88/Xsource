@@ -49,7 +49,7 @@ impl Builder {
         self.scene.meshes.push(Arc::new(m));
         i
     }
-    fn from_kv(&mut self, kv: &Kv) -> Entity {
+    fn entity_from_kv(&mut self, kv: &Kv) -> Entity {
         let class = kv.get_str("classname").unwrap_or("unknown");
         let kind = match class {
             "info_player_start"

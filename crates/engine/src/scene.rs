@@ -420,7 +420,7 @@ impl Scene {
                 let p = inv.transform_point3(origin);
                 let d = inv.transform_vector3(dir);
                 let m = &self.meshes[mesh];
-                for tri in m.indices.chunks_exact(3) {
+                for tri in m.indices.as_chunks::<3>().0 {
                     let a = m.vertices[tri[0] as usize].pos;
                     let b = m.vertices[tri[1] as usize].pos - a;
                     let c = m.vertices[tri[2] as usize].pos - a;

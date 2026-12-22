@@ -243,7 +243,7 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
         }
     }
     for kv in doc.blocks("entity") {
-        let entity = b.from_kv(kv);
+        let entity = b.entity_from_kv(kv);
         if kv.blocks("solid").next().is_some() {
             for item in kv.blocks("solid") {
                 if !solid(b, item, Some(&entity)) {

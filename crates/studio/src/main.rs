@@ -1,1 +1,99 @@
-fn main() {}
+mod capture;
+
+use anyhow::{Context, Result, bail, ensure};
+use std::{path::PathBuf, time::Instant};
+use xsource::import;
+use xsource_renderer::Options;
+
+#[derive(Default)]
+struct Args {
+    file: Option<PathBuf>,
+    mounts: Vec<PathBuf>,
+    render: Option<PathBuf>,
+    ui_capture: Option<PathBuf>,
+    frames: u32,
+    size: [u32; 2],
+    play: bool,
+    options: Options,
+    camera: Option<[f32; 5]>,
+}
+
+fn main() -> Result<()> {
+    let mut a = Args {
+        size: [1440, 900],
+        ..Default::default()
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(s) = args.next() {
+        let mut value = || args.next().with_context(|| format!("{s} needs a value"));
+        match s.as_str() {
+            "--mount" => a.mounts.push(value()?.into()),
+            "--play" => a.play = true,
+            "--render" => a.render = Some(value()?.into()),
+            "--ui-capture" => a.ui_capture = Some(value()?.into()),
+            "--bench" => a.frames = value()?.parse::<u32>()?.clamp(1, 100000),
+            "--no-shadows" => a.options.shadows = false,
+            "--no-ao" => a.options.ao = false,
+            "--no-aa" => a.options.aa = false,
+            "--exposure" => a.options.exposure = value()?.parse::<f32>()?.clamp(0.05, 10.),
+            "--camera" => {
+                let mut v = [0.; 5];
+                for x in &mut v {
+                    *x = value()?.parse()?;
+                }
+                a.camera = Some(v);
+            }
+            "--size" => {
+                let text = value()?;
+                let (w, h) = text.split_once('x').context("Use --size 1920x1080")?;
+                a.size = [w.parse()?, h.parse()?];
+                ensure!(
+                    a.size.iter().all(|s| (64..=8192).contains(s)),
+                    "Invalid size"
+                );
+            }
+            "-h" | "--help" => {
+                println!(
+                    "Xsource {} | Rust + wgpu\nxsource [FILE] [--mount GAME_DIR] [--play] [--size WIDTHxHEIGHT]\n  --render FILE.png  --bench FRAMES  --camera X Y Z YAW PITCH\n  --no-shadows  --no-ao  --no-aa  --exposure VALUE  --ui-capture FILE.png",
+                    env!("CARGO_PKG_VERSION")
+                );
+                return Ok(());
+            }
+            _ if !s.starts_with('-') && a.file.is_none() => a.file = Some(s.into()),
+            _ => bail!("Unknown argument: {s}"),
+        }
+    }
+    let t = Instant::now();
+    let mut scene = if let Some(f) = &a.file {
+        if f.is_file() {
+            import::load(f, &a.mounts)?
+        } else {
+            let mut fs = import::Content::default();
+            for path in &a.mounts {
+                fs.mount(path)?;
+            }
+            import::open(fs, &f.to_string_lossy())?
+        }
+    } else {
+        xsource::demo()
+    };
+    if let Some([x, y, z, yaw, pitch]) = a.camera {
+        scene.camera.pos = xsource::Vec3::new(x, y, z);
+        scene.camera.yaw = yaw;
+        scene.camera.pitch = pitch;
+    }
+    println!(
+        "{} | {} objects | {} triangles | import {:.1} ms",
+        scene.name,
+        scene.entities.len(),
+        scene.triangles(),
+        t.elapsed().as_secs_f64() * 1000.
+    );
+    for note in &scene.notes {
+        println!("{note}");
+    }
+    if a.render.is_some() || a.frames > 0 {
+        return capture::run(&a, &scene);
+    }
+    Ok(())
+}

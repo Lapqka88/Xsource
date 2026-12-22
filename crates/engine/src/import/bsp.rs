@@ -47,7 +47,7 @@ impl Atlas {
         self.data.resize(self.w * (self.y + self.h) * 4, 0);
         for (j, row) in block.chunks_exact(w).enumerate() {
             let start = ((self.y + j) * self.w + self.x) * 4;
-            for (s, d) in row.iter().zip(self.data[start..].chunks_exact_mut(4)) {
+            for (s, d) in row.iter().zip(self.data[start..].as_chunks_mut::<4>().0) {
                 let scale = (s.exponent as f32).exp2() * 0.25;
                 for (i, c) in [s.r, s.g, s.b].into_iter().enumerate() {
                     d[i] = ((c as f32 * scale).sqrt() * 255.).round() as u8;
@@ -144,7 +144,7 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
     match map.entities(&l) {
         Ok(entities) => {
             for doc in entities {
-                let e = b.from_kv(&doc);
+                let e = b.entity_from_kv(&doc);
                 if e.property("classname") == Some("worldspawn") {
                     continue;
                 }
