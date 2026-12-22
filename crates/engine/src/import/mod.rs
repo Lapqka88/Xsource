@@ -3,6 +3,7 @@ mod assets;
 mod bsp;
 mod compiled;
 mod content;
+mod linked;
 mod sky;
 mod vmf;
 mod volumes;
@@ -118,6 +119,22 @@ fn default_entity_model(class: &str) -> Option<&'static str> {
         "npc_seagull" => Some("models/seagull.mdl"),
         "npc_strider" => Some("models/combine_strider.mdl"),
         "npc_combinegunship" => Some("models/gunship.mdl"),
+        "npc_combine_s" => Some("models/combine_soldier.mdl"),
+        "npc_antlion" => Some("models/antlion.mdl"),
+        "npc_antlionguard" => Some("models/antlion_guard.mdl"),
+        "npc_manhack" => Some("models/manhack.mdl"),
+        "npc_headcrab" => Some("models/headcrabclassic.mdl"),
+        "npc_headcrab_fast" => Some("models/headcrab.mdl"),
+        "npc_headcrab_black" | "npc_headcrab_poison" => Some("models/headcrabblack.mdl"),
+        "npc_zombie" => Some("models/zombie/classic.mdl"),
+        "npc_zombie_torso" => Some("models/zombie/classic_torso.mdl"),
+        "npc_fastzombie" => Some("models/zombie/fast.mdl"),
+        "npc_poisonzombie" => Some("models/zombie/poison.mdl"),
+        "npc_rollermine" => Some("models/roller.mdl"),
+        "npc_helicopter" => Some("models/combine_helicopter.mdl"),
+        "npc_dog" => Some("models/dog.mdl"),
+        "npc_missiledefense" => Some("models/missiledefense.mdl"),
+        "npc_combine_dropship" => Some("models/combine_dropship.mdl"),
         "npc_ichthyosaur" => Some("models/ichthyosaur.mdl"),
         "item_suit" => Some("models/items/hevsuit.mdl"),
         "item_battery" => Some("models/items/battery.mdl"),
@@ -435,6 +452,7 @@ impl Builder {
     fn finish(mut self, pixel_uvs: bool) -> Result<Scene> {
         self.resolve(pixel_uvs);
         self.resolve_stage5_assets();
+        self.link_animations();
         let n = self.models.len();
         if n > 0 {
             self.scene.notes.insert(

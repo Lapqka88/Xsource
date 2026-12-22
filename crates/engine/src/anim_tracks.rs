@@ -207,6 +207,14 @@ fn tracks(
 }
 
 pub(super) fn read(header: &[u8], external: Option<&[u8]>, mdl: &Mdl) -> Vec<AnimationClip> {
+    selected(header, external, mdl, |_| true)
+}
+pub(crate) fn selected(
+    header: &[u8],
+    external: Option<&[u8]>,
+    mdl: &Mdl,
+    wanted: impl Fn(usize) -> bool,
+) -> Vec<AnimationClip> {
     let Some(start) = number(header, 184) else {
         return vec![];
     };
@@ -225,8 +233,11 @@ pub(super) fn read(header: &[u8], external: Option<&[u8]>, mdl: &Mdl) -> Vec<Ani
         let fps = read_f32_le(header, base + 8)
             .filter(|f| (0.1..=1000.).contains(f))
             .unwrap_or(30.);
-        let keys =
-            tracks(header, external, base, &mdl.bones, frames, &mut budget).unwrap_or_default();
+        let keys = if wanted(i) {
+            tracks(header, external, base, &mdl.bones, frames, &mut budget).unwrap_or_default()
+        } else {
+            vec![]
+        };
         clips.push(AnimationClip {
             name,
             frame_count: frames as u32,

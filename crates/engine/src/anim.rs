@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use vformats::mdl::{Mdl, Vtx, Vvd};
 #[path = "anim_tracks.rs"]
-mod tracks;
+pub(crate) mod tracks;
 
 const MSTUDIOSEQDESC_BYTES: usize = 212;
 const MSTUDIOPOSEPARAM_BYTES: usize = 20;
@@ -65,6 +65,26 @@ pub struct SkeletonData {
 }
 
 impl SkeletonData {
+    pub fn idle_sequence(&self) -> Option<usize> {
+        [
+            "idle_all_01",
+            "ACT_IDLE",
+            "idle",
+            "idle01",
+            "idle_subtle",
+            "idle_normal",
+        ]
+        .iter()
+        .find_map(|name| {
+            self.sequences.iter().position(|s| {
+                (s.name.eq_ignore_ascii_case(name) || s.activity.eq_ignore_ascii_case(name))
+                    && self
+                        .clips
+                        .get(s.clip_index as usize)
+                        .is_some_and(|c| c.frame_count > 1 && !c.tracks.is_empty())
+            })
+        })
+    }
     pub fn find_sequence(&self, name: &str) -> Option<usize> {
         let needle = name.trim();
         if needle.is_empty() {

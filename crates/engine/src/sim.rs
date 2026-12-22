@@ -974,11 +974,10 @@ impl Simulation {
             let default_anim = clean_opt(e.property("DefaultAnim"))
                 .or_else(|| clean_opt(e.property("StartingAnimation")))
                 .unwrap_or_default();
-            let seq = if !default_anim.is_empty() {
-                skel.find_sequence(&default_anim).unwrap_or(0)
-            } else {
-                0
-            };
+            let seq = skel
+                .find_sequence(&default_anim)
+                .or_else(|| skel.idle_sequence())
+                .unwrap_or(0);
             let looping = skel.sequences.get(seq).is_some_and(|s| s.looping);
             let hold_at_end = prop_bool(e, "HoldAnimation", false);
             let mut player = AnimPlayer::new(seq, looping && !hold_at_end);

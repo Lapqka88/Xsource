@@ -40,6 +40,9 @@ fn inspect(path: &Path, ticks: usize, verbose: bool, walk: bool) -> Result<()> {
         .filter(|m| m.texture.is_some())
         .count();
     if verbose {
+        for note in scene.notes.iter().filter(|s| s.starts_with("Анимации:")) {
+            println!("{note}");
+        }
         for (i, e) in scene.entities.iter().enumerate() {
             if let Some(class) = e.property("xsource_first_person")
                 && let Some(mesh) = e.mesh
@@ -210,12 +213,16 @@ fn inspect(path: &Path, ticks: usize, verbose: bool, walk: bool) -> Result<()> {
     let mean = begin.elapsed().as_secs_f32() * 1000. / ticks.max(1) as f32;
     if verbose {
         let mut events = 0;
+        let mut roles = std::collections::BTreeMap::<String, usize>::new();
         let mut speak = 0;
         let mut sounds = 0;
         for text in scene.vcd_scenes.values() {
             let compiled = xsource::choreo::parse_vcd(text)?;
             for event in compiled.events {
                 events += 1;
+                if !event.actor.is_empty() {
+                    *roles.entry(event.actor.clone()).or_default() += 1;
+                }
                 if event.kind == xsource::choreo::ChoreoEventKind::Speak {
                     speak += 1;
                     if scene
@@ -228,6 +235,7 @@ fn inspect(path: &Path, ticks: usize, verbose: bool, walk: bool) -> Result<()> {
                 }
             }
         }
+        println!("VCD roles={roles:?}");
         println!(
             "VCD events={events} speech_with_audio={sounds}/{speak} mixed_ticks={mixed_nonzero}/{ticks} audio_peak={audio_peak} with_subtitles={captions_seen} voices={}",
             sim.audio.played_count

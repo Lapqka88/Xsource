@@ -427,6 +427,10 @@ pub fn is_npc_class(class: &str) -> bool {
         && !matches!(
             class.as_str(),
             "npc_furniture"
+                | "npc_antlion_template_maker"
+                | "npc_cranedriver"
+                | "npc_vehicledriver"
+                | "npc_apcdriver"
                 | "npc_maker"
                 | "npc_template_maker"
                 | "npc_enemyfinder"
@@ -605,6 +609,8 @@ impl NpcAgent {
             | "npc_headcrab"
             | "npc_headcrab_fast"
             | "npc_headcrab_poison"
+            | "npc_headcrab_black"
+            | "npc_zombie_torso"
             | "npc_manhack"
             | "npc_sniper"
             | "npc_antlion"
