@@ -368,6 +368,7 @@ impl eframe::App for PlayerApp {
                 input.sprint = i.modifiers.shift;
                 input.crouch = i.modifiers.ctrl;
                 input.interact = i.key_pressed(Key::E);
+                input.primary_action = i.pointer.primary_pressed();
                 input.toggle_noclip = i.key_pressed(Key::V);
             });
             input.yaw = yaw;
@@ -407,13 +408,59 @@ impl eframe::App for PlayerApp {
                 Color32::WHITE,
             );
 
-            // Crosshair
             let c = rect.center();
-            let stroke = Stroke::new(1.6, Color32::from_rgba_unmultiplied(245, 248, 250, 210));
-            painter.line_segment([c - egui::vec2(7.0, 0.0), c - egui::vec2(2.0, 0.0)], stroke);
-            painter.line_segment([c + egui::vec2(2.0, 0.0), c + egui::vec2(7.0, 0.0)], stroke);
-            painter.line_segment([c - egui::vec2(0.0, 7.0), c - egui::vec2(0.0, 2.0)], stroke);
-            painter.line_segment([c + egui::vec2(0.0, 2.0), c + egui::vec2(0.0, 7.0)], stroke);
+            let fade = self.sim.screen_fade;
+            if fade[3] > 0.005 {
+                let color = Color32::from_rgba_unmultiplied(
+                    (fade[0].clamp(0.0, 1.0) * 255.0) as u8,
+                    (fade[1].clamp(0.0, 1.0) * 255.0) as u8,
+                    (fade[2].clamp(0.0, 1.0) * 255.0) as u8,
+                    (fade[3].clamp(0.0, 1.0) * 255.0) as u8,
+                );
+                painter.rect_filled(rect, 0.0, color);
+            }
+
+            let in_cutscene = self.sim.in_cutscene_camera();
+            if !in_cutscene {
+                // Crosshair
+                let stroke = Stroke::new(1.6, Color32::from_rgba_unmultiplied(245, 248, 250, 210));
+                painter.line_segment([c - egui::vec2(7.0, 0.0), c - egui::vec2(2.0, 0.0)], stroke);
+                painter.line_segment([c + egui::vec2(2.0, 0.0), c + egui::vec2(7.0, 0.0)], stroke);
+                painter.line_segment([c - egui::vec2(0.0, 7.0), c - egui::vec2(0.0, 2.0)], stroke);
+                painter.line_segment([c + egui::vec2(0.0, 2.0), c + egui::vec2(0.0, 7.0)], stroke);
+            }
+
+            if let Some(msg) = &self.sim.hud_message {
+                let mx = if msg.x < 0.0 {
+                    c.x
+                } else {
+                    rect.left() + msg.x.clamp(0.05, 0.95) * rect.width()
+                };
+                let my = if msg.y < 0.0 {
+                    c.y - 36.0
+                } else {
+                    rect.top() + msg.y.clamp(0.08, 0.9) * rect.height()
+                };
+                let fg = Color32::from_rgb(msg.color[0], msg.color[1], msg.color[2]);
+                let galley = painter.layout(
+                    msg.text.clone(),
+                    FontId::proportional(15.0),
+                    fg,
+                    (rect.width() * 0.72).max(240.0),
+                );
+                let bg = Rect::from_center_size(
+                    Pos2::new(mx, my),
+                    galley.size() + egui::vec2(24.0, 14.0),
+                );
+                painter.rect_filled(bg, 6.0, Color32::from_rgba_unmultiplied(12, 15, 20, 200));
+                painter.rect_stroke(
+                    bg,
+                    6.0,
+                    Stroke::new(1.0, Color32::from_rgb(0x32, 0x39, 0x44)),
+                    egui::StrokeKind::Inside,
+                );
+                painter.galley(bg.min + egui::vec2(12.0, 7.0), galley, fg);
+            }
 
             // Telemetry badge
             let title = format!(
@@ -438,6 +485,7 @@ impl eframe::App for PlayerApp {
 
             if let Some(prompt) = &self.sim.prompt
                 && !self.paused
+                && !in_cutscene
             {
                 draw_badge_centered(
                     &painter,
@@ -446,10 +494,12 @@ impl eframe::App for PlayerApp {
                     Color32::from_rgb(0xe4, 0x7a, 0x2e),
                 );
             }
-            let controls = if self.sim.noclip {
-                "WASD — полёт  •  Пробел/Ctrl — вверх/вниз  •  Shift — быстро  •  E — действие  •  V — ходьба  •  Esc — пауза"
+            let controls = if in_cutscene {
+                "Камера сцены  •  Esc — пауза"
+            } else if self.sim.noclip {
+                "WASD — полёт  •  Пробел/Ctrl — вверх/вниз  •  Shift — быстро  •  E — действие  •  ЛКМ — бросить  •  V — ходьба  •  Esc — пауза"
             } else {
-                "WASD — ход  •  Пробел — прыжок  •  Shift — бег  •  Ctrl — присед  •  E — действие  •  V — полёт  •  Esc — пауза"
+                "WASD — ход  •  Пробел — прыжок  •  Shift — бег  •  Ctrl — присед  •  E — действие  •  ЛКМ — бросить  •  V — полёт  •  Esc — пауза"
             };
             draw_badge_centered(
                 &painter,

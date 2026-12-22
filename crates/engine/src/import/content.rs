@@ -65,7 +65,7 @@ fn accepted(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| {
         matches!(
             ext,
-            "vmt" | "vtf" | "mdl" | "vvd" | "vtx" | "bsp" | "vmf" | "png" | "tga" | "jpg"
+            "vmt" | "vtf" | "mdl" | "vvd" | "vtx" | "phy" | "bsp" | "vmf" | "png" | "tga" | "jpg"
         )
     })
 }

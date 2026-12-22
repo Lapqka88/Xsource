@@ -3,6 +3,7 @@
 mod demo;
 pub use demo::demo;
 pub mod import;
+pub mod io;
 pub mod project;
 mod scene;
 pub mod sim;

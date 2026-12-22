@@ -711,14 +711,62 @@ fn draw_axis_compass(painter: &Painter, rect: Rect, camera: &Camera) {
 
 fn draw_play_overlay(painter: &Painter, rect: Rect, sim: Option<&xsource::sim::Simulation>) {
     let c = rect.center();
-    let stroke = Stroke::new(1.6, Color32::from_rgba_unmultiplied(245, 248, 250, 210));
-    painter.line_segment([c - egui::vec2(7.0, 0.0), c - egui::vec2(2.0, 0.0)], stroke);
-    painter.line_segment([c + egui::vec2(2.0, 0.0), c + egui::vec2(7.0, 0.0)], stroke);
-    painter.line_segment([c - egui::vec2(0.0, 7.0), c - egui::vec2(0.0, 2.0)], stroke);
-    painter.line_segment([c + egui::vec2(0.0, 2.0), c + egui::vec2(0.0, 7.0)], stroke);
+    if let Some(sim) = sim {
+        let fade = sim.screen_fade;
+        if fade[3] > 0.005 {
+            let color = Color32::from_rgba_unmultiplied(
+                (fade[0].clamp(0.0, 1.0) * 255.0) as u8,
+                (fade[1].clamp(0.0, 1.0) * 255.0) as u8,
+                (fade[2].clamp(0.0, 1.0) * 255.0) as u8,
+                (fade[3].clamp(0.0, 1.0) * 255.0) as u8,
+            );
+            painter.rect_filled(rect, 0.0, color);
+        }
+    }
+
+    let in_cutscene = sim.is_some_and(xsource::sim::Simulation::in_cutscene_camera);
+    if !in_cutscene {
+        let stroke = Stroke::new(1.6, Color32::from_rgba_unmultiplied(245, 248, 250, 210));
+        painter.line_segment([c - egui::vec2(7.0, 0.0), c - egui::vec2(2.0, 0.0)], stroke);
+        painter.line_segment([c + egui::vec2(2.0, 0.0), c + egui::vec2(7.0, 0.0)], stroke);
+        painter.line_segment([c - egui::vec2(0.0, 7.0), c - egui::vec2(0.0, 2.0)], stroke);
+        painter.line_segment([c + egui::vec2(0.0, 2.0), c + egui::vec2(0.0, 7.0)], stroke);
+    }
 
     if let Some(sim) = sim {
-        if let Some(prompt) = &sim.prompt {
+        if let Some(msg) = &sim.hud_message {
+            let mx = if msg.x < 0.0 {
+                c.x
+            } else {
+                rect.left() + msg.x.clamp(0.05, 0.95) * rect.width()
+            };
+            let my = if msg.y < 0.0 {
+                c.y - 36.0
+            } else {
+                rect.top() + msg.y.clamp(0.08, 0.9) * rect.height()
+            };
+            let fg = Color32::from_rgb(msg.color[0], msg.color[1], msg.color[2]);
+            let galley = painter.layout(
+                msg.text.clone(),
+                FontId::proportional(15.0),
+                fg,
+                (rect.width() * 0.72).max(240.0),
+            );
+            let bg =
+                Rect::from_center_size(Pos2::new(mx, my), galley.size() + egui::vec2(24.0, 14.0));
+            painter.rect_filled(bg, 6.0, Color32::from_rgba_unmultiplied(12, 15, 20, 200));
+            painter.rect_stroke(
+                bg,
+                6.0,
+                Stroke::new(1.0, theme::BORDER),
+                egui::StrokeKind::Inside,
+            );
+            painter.galley(bg.min + egui::vec2(12.0, 7.0), galley, fg);
+        }
+
+        if let Some(prompt) = &sim.prompt
+            && !in_cutscene
+        {
             draw_badge_centered(
                 painter,
                 Pos2::new(c.x, rect.bottom() - 56.0),
@@ -726,10 +774,12 @@ fn draw_play_overlay(painter: &Painter, rect: Rect, sim: Option<&xsource::sim::S
                 theme::ACCENT,
             );
         }
-        let status = if sim.noclip {
-            "WASD — полёт  •  Пробел/Ctrl — вверх/вниз  •  Shift — быстро  •  E — действие  •  V — ходьба  •  Esc — выход"
+        let status = if in_cutscene {
+            "Камера сцены  •  Esc — выход"
+        } else if sim.noclip {
+            "WASD — полёт  •  Пробел/Ctrl — вверх/вниз  •  Shift — быстро  •  E — действие  •  ЛКМ — бросить  •  V — ходьба  •  Esc — выход"
         } else {
-            "WASD — ход  •  Пробел — прыжок  •  Shift — бег  •  Ctrl — присед  •  E — действие  •  V — полёт  •  Esc — выход"
+            "WASD — ход  •  Пробел — прыжок  •  Shift — бег  •  Ctrl — присед  •  E — действие  •  ЛКМ — бросить  •  V — полёт  •  Esc — выход"
         };
         draw_badge_centered(
             painter,

@@ -5,17 +5,19 @@
 > [!IMPORTANT]
 > Совместимость оценивается отдельно для каждого формата и подсистемы. Для проверки HL2 используются только локальные файлы владельца; игровые ассеты в репозиторий не добавляются.
 
-## Текущий статус (Этапы 1–2 выполнены)
+## Текущий статус (Этапы 1–4 выполнены)
 
 | Подсистема | Статус | Детали |
 | --- | --- | --- |
-| Импорт карт BSP/VMF | Готово | VBSP 19–21, VMF, displacement-рельеф, HDR lightmaps |
-| Ресурсы Source 1 | Готово | `gameinfo.txt` (`SearchPaths`), `*_dir.vpk`, `.gma`, `custom/`, `addons/`, VMT/VTF, статические MDL/VVD/VTX |
+| Импорт карт BSP/VMF | Готово | VBSP 19–21, VMF, displacement-рельеф, HDR lightmaps, сохранение pivot для `func_door_rotating`/`func_tracktrain`/`func_rotating` |
+| Ресурсы Source 1 | Готово | `gameinfo.txt` (`SearchPaths`), `*_dir.vpk`, `.gma`, `custom/`, `addons/`, VMT/VTF, статические MDL/VVD/VTX, `.phy` (масса/материал поверхности) |
 | Проекты и перекомпиляция | Готово | `xproject.json` v1, конвертация модов в `.xscene`, экспорт автономного билда |
 | Рантайм и редактор | Готово | **Xsource Studio** (`eframe`/`egui`), Undo/Redo, 3D-гизмо, `xsource-player`, `trigger_changelevel` |
-| Физика игрока | Базовая | AABB-vs-triangle (SAT), ходьба, бег, прыжок, присед, подъём по ступенькам, `noclip`, двери и базовые триггеры |
+| Рендер RTX + TAAU / DLSS | Готово | `wgpu 30` `EXPERIMENTAL_RAY_QUERY` (BLAS/TLAS, тени, отражения, RTGI, RTX Релайт), Motion Vectors + Halton Jitter + YCoCg TAAU/RCAS, честная детекция NVIDIA/Streamline |
+| Физика игрока и пропов | Базовая | AABB-vs-triangle (SAT), ходьба, бег, прыжок, присед, ступеньки, `noclip`, `prop_physics` (гравитация, отскок, подбор `E` и бросок `ЛКМ`) |
+| Entity I/O VM и динамика | Готово | Очередь событий (`\x1b`/`,`), `!player`/`!self`/`!activator`/wildcard `*`, `logic_*`, `math_counter`, `func_tracktrain`+`path_track`, `func_door_rotating`, `func_button`, `func_brush`, `func_breakable`, `point_viewcontrol`, `env_fade`, `env_shake`, `point_teleport`, `game_text`/`env_message`, триггеры |
 
-## Этап 3 (текущий): RTX Ray Tracing + TAAU / DLSS
+## Этап 3 (выполнен): RTX Ray Tracing + TAAU / DLSS
 
 - **Аппаратная трассировка лучей (`wgpu 30`, Vulkan/DX12, `EXPERIMENTAL_RAY_QUERY`)**:
   - Автоматический запрос RT-фичи и лимитов BLAS/TLAS при наличии поддержки на GPU (например, NVIDIA GeForce RTX 3080).
@@ -36,9 +38,9 @@
   - Модуль `dlss.rs` честно проверяет наличие GPU NVIDIA и проприетарных библиотек `sl.interposer.dll` / `nvngx_dlss.dll` (Streamline SDK).
   - По умолчанию работает кроссплатформенный WGSL-апскейлер **TAAU**; подключение нативного DLSS потребует отдельного опционального backend-адаптера с установленным локально NVIDIA Streamline SDK.
 
-## Этап 4: Source 1 Entity I/O VM и динамика мира
+## Этап 4 (выполнен): Source 1 Entity I/O VM и динамика мира
 
-Цель: оживить логику карт `d1_trainstation_01..06` без оригинальных DLL.
+Реализовано в `crates/engine/src/io.rs` и `crates/engine/src/sim.rs`, вывод эффектов/подсказок подключён в **Xsource Studio** и `xsource-player`:
 
 - **Entity I/O очередь событий**: разбор выходов (`Output -> target,Input,param,delay,refire`), очередь отложенных событий по времени симуляции, `targetname` и wildcard `*`.
 - **Логические сущности**: `logic_auto`, `logic_relay`, `logic_timer`, `logic_case`, `logic_branch`, `math_counter`, `trigger_once`, `trigger_multiple`, `trigger_look`, `trigger_hurt`, `trigger_push`.
@@ -46,7 +48,7 @@
 - **Камеры, экранные эффекты и телепортация**: `point_viewcontrol` (камеры катсцен), `env_fade`, `env_shake`, `point_teleport`, `game_text`, `env_message`.
 - **Физика пропов**: парсинг `.phy` (`vformats::phy`), динамические тела `prop_physics` (банки, ящики, чемоданы), подбор и бросок предметов (`E`).
 
-## Этап 5: Скелетная анимация MDL, катсцены `.vcd` и звук
+## Этап 5 (текущий): Скелетная анимация MDL, катсцены `.vcd` и звук
 
 Цель: полноценные персонажи, диалоги и скриптовые сцены.
 

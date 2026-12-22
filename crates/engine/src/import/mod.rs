@@ -5,6 +5,7 @@ mod content;
 mod vmf;
 use crate::{Entity, Kind, Mesh, Scene, Vec3, rotation};
 use anyhow::{Context, Result, bail, ensure};
+pub use assets::parse_phy_properties;
 pub use content::{Content, GameInfoSummary, clean};
 use std::{
     collections::HashMap,
@@ -18,6 +19,7 @@ struct Builder {
     scene: Scene,
     materials: HashMap<String, u32>,
     models: HashMap<(String, usize, usize), Option<usize>>,
+    phy_info: HashMap<String, Option<(f32, Option<String>)>>,
 }
 fn numbers(text: &str) -> impl Iterator<Item = f32> + '_ {
     text.split(|c: char| c.is_ascii_whitespace() || "[](){},".contains(c))
@@ -59,7 +61,7 @@ impl Builder {
             | "info_player_teamspawn"
             | "info_coop_spawn" => Kind::Spawn,
             "light" | "light_spot" | "light_dynamic" => Kind::Light,
-            "func_door" | "func_movelinear" => Kind::Door,
+            "func_door" | "func_movelinear" | "func_door_rotating" => Kind::Door,
             _ if class.starts_with("trigger_") => Kind::Trigger,
             _ if class.starts_with("prop_")
                 || kv
@@ -100,6 +102,13 @@ impl Builder {
                     let skin = scalar(kv, "skin", 0.) as usize;
                     let body = scalar(kv, "body", 0.) as usize;
                     e.mesh = self.model(path, skin, body).ok();
+                    if let Some((mass, surf)) = self.phy_info(path) {
+                        e.properties
+                            .push(("xsource_phy_mass".into(), format!("{mass:.3}")));
+                        if let Some(sp) = surf {
+                            e.properties.push(("xsource_surfaceprop".into(), sp));
+                        }
+                    }
                     e.scale = Vec3::splat(
                         scalar(kv, "modelscale", scalar(kv, "uniformscale", 1.)).clamp(0.001, 100.),
                     );
@@ -110,9 +119,14 @@ impl Builder {
                 }
             }
             Kind::Door => {
-                let dir = rotation(vec(kv, "movedir")) * Vec3::X;
-                e.travel = dir * scalar(kv, "movedistance", 112.);
-                e.power = scalar(kv, "speed", 100.).clamp(1., 2048.);
+                if class.eq_ignore_ascii_case("func_door_rotating") {
+                    e.travel = Vec3::ZERO;
+                    e.power = scalar(kv, "speed", 100.).clamp(1., 2048.);
+                } else {
+                    let dir = rotation(vec(kv, "movedir")) * Vec3::X;
+                    e.travel = dir * scalar(kv, "movedistance", 112.);
+                    e.power = scalar(kv, "speed", 100.).clamp(1., 2048.);
+                }
             }
             _ => {}
         }
@@ -229,6 +243,7 @@ pub fn open(mut fs: Content, path: &str) -> Result<Scene> {
         scene,
         materials: HashMap::new(),
         models: HashMap::new(),
+        phy_info: HashMap::new(),
     };
     match ext {
         "vmf" | "bsp" => {

@@ -58,13 +58,16 @@ cargo test --workspace --release --locked
   - Инспектор с вкладками **Объект** (трансформ, оттенок, материал, параметры света/дверей, `KeyValues`), **Материалы** (редактирование и создание материалов в реальном времени) и **Сцена** (солнце, дымка, FOV, экспозиция, сводка GPU).
   - История **Undo/Redo** (`Ctrl+Z` / `Ctrl+Y`), дублирование (`Ctrl+D`), удаление (`Del`), фокус (`F`), сохранение и открытие `.xscene` (`Ctrl+S`).
   - Нижняя панель: **Проект**, **Контент Source / VPK** (монтирование, фильтр, открытие ресурсов и вставка `.mdl` в текущую сцену) и **Консоль**.
-- **Режим игры (`F5` / `Esc`) и `xsource-player`**: контроллер от первого лица (`WASD`, `Пробел` — прыжок, `Shift` — бег, `Ctrl` — присед, `E` — двери, `V` — свободный полёт `noclip`), AABB-коллизия по треугольникам, подъём по ступенькам, интерактивные двери, триггеры (`OnStartTouch` / `OnTrigger`) и переходы между уровнями (`trigger_changelevel`).
+- **Режим игры (`F5` / `Esc`) и `xsource-player`**:
+  - Контроллер от первого лица (`WASD`, `Пробел` — прыжок, `Shift` — бег, `Ctrl` — присед, `E` — действие/подбор, `ЛКМ` — бросок пропа, `V` — свободный полёт `noclip`), AABB-коллизия по треугольникам, подъём по ступенькам, `trigger_changelevel`.
+  - **Source 1 Entity I/O VM**: очередь отложенных событий (`\x1b` и `,`), `!player`/`!self`/`!activator`/wildcard `*`, `logic_auto`, `logic_relay`, `logic_timer`, `logic_branch`, `logic_case`, `math_counter`.
+  - **Динамика мира, эффекты и физика пропов**: `func_door`, `func_movelinear`, `func_door_rotating` (с сохранением pivot), `func_button`, `func_tracktrain` + `path_track` (с переносом игрока, пропов и `parentname`-объектов), `func_brush`, `func_breakable`, `point_viewcontrol`, `env_fade`, `env_shake`, `point_teleport`, `game_text`/`env_message`, триггеры (`once`, `multiple`, `teleport`, `push`, `hurt`, `look`), `env_spark`, динамические `prop_physics` (чтение массы и `surfaceprop` из `.phy`).
 
 ## Текущие ограничения
 
 - Импорт карт и модов Source 1 не запускает оригинальные DLL, скрипты, NPC или сетевой код.
 - Поддерживаются статические MDL/VVD/VTX (без скелетной анимации), VMT/VTF, VMF и VBSP 19–21 (GoldSrc BSP 30 не поддерживается).
-- Дорожная карта полной совместимости **Half-Life 2: Глава 1** (Entity I/O VM, `func_tracktrain`, физика `.phy`, скелетная анимация MDL, `.vcd`-катсцены, звук и NPC) зафиксирована в [docs/roadmap_hl2_rtx.md](docs/roadmap_hl2_rtx.md).
+- Дорожная карта полной совместимости **Half-Life 2: Глава 1** (выполнены Этапы 1–4; далее скелетная анимация MDL, `.vcd`-катсцены, звук и NPC) зафиксирована в [docs/roadmap_hl2_rtx.md](docs/roadmap_hl2_rtx.md).
 - Нативный NVIDIA DLSS (Streamline SDK) пока не подключён — активен кроссплатформенный темпоральный апскейлер WGSL TAAU.
 - Масштаб и оси совпадают с Hammer: `+X` вперёд, `+Y` влево, `+Z` вверх; углы `pitch, yaw, roll` в градусах.
 

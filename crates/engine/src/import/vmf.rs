@@ -209,16 +209,33 @@ fn solid(b: &mut Builder, doc: &Kv, parent: Option<&Entity>) -> bool {
     if mesh.indices.is_empty() {
         return invisible;
     }
-    let pos = mesh.recenter();
+    let preserve_pivot = parent.is_some_and(|p| {
+        p.property("origin").is_some()
+            && p.property("classname").is_some_and(|c| {
+                c.eq_ignore_ascii_case("func_door_rotating")
+                    || c.eq_ignore_ascii_case("func_tracktrain")
+                    || c.eq_ignore_ascii_case("func_rotating")
+            })
+    });
     let mut e = parent.cloned().unwrap_or_else(|| {
         Entity::new(
             format!("Браш {}", doc.get_str("id").unwrap_or("?")),
             Kind::Brush,
-            pos,
+            Vec3::ZERO,
         )
     });
-    e.pos = pos;
-    e.angles = Vec3::ZERO;
+    if preserve_pivot {
+        let origin = e.pos;
+        for v in &mut mesh.vertices {
+            v.pos -= origin;
+        }
+        mesh.bounds.min -= origin;
+        mesh.bounds.max -= origin;
+    } else {
+        let pos = mesh.recenter();
+        e.pos = pos;
+        e.angles = Vec3::ZERO;
+    }
     e.mesh = Some(b.push_mesh(mesh));
     if e.kind == Kind::Trigger {
         e.hidden = true;

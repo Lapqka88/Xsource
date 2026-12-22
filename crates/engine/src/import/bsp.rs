@@ -259,11 +259,23 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
             if parent.kind == Kind::Trigger {
                 parent.hidden = true;
             }
-            let center = sub.bounds.center();
-            if center.is_finite() {
-                parent.pos += crate::rotation(parent.angles) * center - center;
+            let preserve_pivot = parent.property("classname").is_some_and(|c| {
+                c.eq_ignore_ascii_case("func_door_rotating")
+                    || c.eq_ignore_ascii_case("func_tracktrain")
+                    || c.eq_ignore_ascii_case("func_rotating")
+            });
+            if preserve_pivot {
+                if !sub.indices.is_empty() {
+                    parent.mesh = Some(b.push_mesh(sub));
+                    b.scene.entities.push(parent);
+                }
+            } else {
+                let center = sub.bounds.center();
+                if center.is_finite() {
+                    parent.pos += crate::rotation(parent.angles) * center - center;
+                }
+                mesh_entity(b, sub, parent);
             }
-            mesh_entity(b, sub, parent);
         }
     }
     for ([x, y, z], chunk) in chunks {

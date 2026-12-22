@@ -4,7 +4,46 @@ use anyhow::{Context, Result, bail, ensure};
 use glam::Vec3;
 use rayon::prelude::*;
 use std::{collections::HashMap, sync::Arc};
-use vformats::{Limits, mdl, vmt, vtf};
+use vformats::{Limits, mdl, phy, vmt, vtf};
+
+/// Extract total mass (kg) and first surfaceprop from a Source `.phy` file's trailing KeyValues.
+pub fn parse_phy_properties(bytes: &[u8]) -> Option<(f32, Option<String>)> {
+    let limits = Limits::default();
+    let file = phy::parse_lossy(bytes, &limits).ok()?;
+    let doc = file.text.and_then(|t| t.keyvalues(&limits))?;
+    let mut total_mass = 0.0_f32;
+    let mut surfaceprop: Option<String> = None;
+    for solid in doc.blocks("solid") {
+        if let Some(m) = solid
+            .get_str("mass")
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+        {
+            total_mass += m;
+        }
+        if surfaceprop.is_none()
+            && let Some(sp) = solid
+                .get_str("surfaceprop")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            surfaceprop = Some(sp.to_owned());
+        }
+    }
+    if surfaceprop.is_none() {
+        surfaceprop = doc
+            .blocks("editparams")
+            .next()
+            .and_then(|ep| ep.get_str("surfaceprop"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+    }
+    if total_mass <= 0.0 {
+        return None;
+    }
+    Some((total_mass.clamp(0.05, 50_000.0), surfaceprop))
+}
 
 pub(super) fn name(s: &str) -> String {
     let s = s.trim().replace('\\', "/").to_ascii_lowercase();
@@ -245,6 +284,20 @@ impl Builder {
         }
         ensure!(!mesh.indices.is_empty(), "Empty MDL: {key}");
         Ok(self.push_mesh(mesh))
+    }
+    pub(super) fn phy_info(&mut self, key: &str) -> Option<(f32, Option<String>)> {
+        let key = key.to_ascii_lowercase().replace('\\', "/");
+        if let Some(cached) = self.phy_info.get(&key) {
+            return cached.clone();
+        }
+        let stem = key.strip_suffix(".mdl").unwrap_or(&key);
+        let parsed = self
+            .fs
+            .read(&format!("{stem}.phy"))
+            .ok()
+            .and_then(|bytes| parse_phy_properties(&bytes));
+        self.phy_info.insert(key, parsed.clone());
+        parsed
     }
     pub(super) fn model(&mut self, key: &str, skin: usize, body: usize) -> Result<usize> {
         let key = key.to_ascii_lowercase().replace('\\', "/");

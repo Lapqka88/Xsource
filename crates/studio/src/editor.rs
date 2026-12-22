@@ -832,6 +832,7 @@ impl StudioApp {
             input.sprint = i.modifiers.shift;
             input.crouch = i.modifiers.ctrl;
             input.interact = i.key_pressed(Key::E);
+            input.primary_action = i.pointer.primary_pressed();
             input.toggle_noclip = i.key_pressed(Key::V);
         });
         input.yaw = yaw;
