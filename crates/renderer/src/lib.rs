@@ -2,6 +2,7 @@
 mod atlas;
 mod dlss;
 mod geometry;
+mod probes;
 pub use dlss::{DlssStatus, UpscaleMode, halton_jitter};
 pub use geometry::Stats;
 
@@ -168,6 +169,7 @@ struct World {
     atlas: TextureView,
     lightmap: TextureView,
     materials: Buffer,
+    ambient_cubes: Buffer,
     records: Vec<atlas::Surface>,
 }
 
@@ -513,6 +515,7 @@ impl Renderer {
         let q = &self.queue;
         let geometry = geometry::Geometry::new(d, q, s, self.capabilities.ray_tracing)?;
         let (atlas, records) = atlas::pack(d, q, &s.materials)?;
+        let ambient_cubes = probes::storage(d, s);
         let materials = geometry::buffer(
             d,
             "Materials",
@@ -553,6 +556,7 @@ impl Renderer {
                 Res::TextureView(&self.shadow_depth),
                 Res::Sampler(&self.compare),
                 Res::TextureView(&self.sky_view),
+                ambient_cubes.as_entire_binding(),
             ],
         );
         let rt_group = if let (Some(rt_pipe), Some(rt)) = (&self.world_rt, &geometry.rt) {
@@ -568,6 +572,7 @@ impl Renderer {
                     Res::TextureView(&self.shadow_depth),
                     Res::Sampler(&self.compare),
                     Res::TextureView(&self.sky_view),
+                    ambient_cubes.as_entire_binding(),
                     rt.tlas.as_binding(),
                     geometry.vertices.as_entire_binding(),
                     geometry.indices.as_entire_binding(),
@@ -586,6 +591,7 @@ impl Renderer {
             atlas,
             lightmap: lm,
             materials,
+            ambient_cubes,
             records,
         });
         self.history_valid = false;
@@ -740,6 +746,7 @@ impl Renderer {
                         Res::TextureView(&self.shadow_depth),
                         Res::Sampler(&self.compare),
                         Res::TextureView(&self.sky_view),
+                        world.ambient_cubes.as_entire_binding(),
                         rt.tlas.as_binding(),
                         world.geometry.vertices.as_entire_binding(),
                         world.geometry.indices.as_entire_binding(),

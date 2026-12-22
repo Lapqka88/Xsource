@@ -13,6 +13,22 @@ struct Surface {
 @group(0) @binding(5) var shadow_map: texture_depth_2d;
 @group(0) @binding(6) var shadow_sampler: sampler_comparison;
 @group(0) @binding(7) var sky_tex: texture_2d_array<f32>;
+struct AmbientCube { faces: array<vec4f, 6> }
+@group(0) @binding(8) var<storage,read> probes: array<AmbientCube>;
+
+fn cube_light(packed: vec4u, n:vec3f) -> vec3f {
+    var rgb=vec3f(0.);
+    let face=select(vec3u(0u,2u,4u),vec3u(1u,3u,5u),n>vec3f(0.));
+    let w=n*n;
+    for (var i=0u;i<4u;i++) {
+        let weight=f32(packed[i]>>18u)/16383.;
+        if weight <= 0. {continue;}
+        let cube=packed[i]&0x3ffffu;
+        let value=probes[cube].faces[face.x].rgb*w.x + probes[cube].faces[face.y].rgb*w.y + probes[cube].faces[face.z].rgb*w.z;
+        rgb+=value*weight;
+    }
+    return rgb;
+}
 
 struct Input {
     @location(0) pos: vec3f,
@@ -30,6 +46,7 @@ struct Input {
     @location(12) pb: vec4f,
     @location(13) pc: vec4f,
     @location(14) pd: vec4f,
+    @location(15) ambient: vec4u,
 }
 struct Varyings {
     @builtin(position) clip: vec4f,
@@ -42,6 +59,7 @@ struct Varyings {
     @location(6) coord: vec2f,
     @location(7) curr_clip: vec4f,
     @location(8) prev_clip: vec4f,
+    @location(9) @interpolate(flat) ambient: vec4u,
 }
 struct WorldOut {
     @location(0) color: vec4f,
@@ -76,6 +94,7 @@ struct ShadowVertex {
     v.clip = frame.vp * world;
     v.curr_clip = frame.vp_unjittered * world;
     v.prev_clip = frame.prev_vp * prev_world;
+    v.ambient = i.ambient;
     v.pos = world.xyz;
     v.normal = normal;
     v.uv = i.uv;
@@ -257,7 +276,7 @@ fn basis(n: vec3f) -> mat3x3f {
             let hit_gi = rt_shade_hit(ray_origin, hemi, 1600.);
             gi += select(hit_gi.rgb * 0.62, hit_gi.rgb * 0.92, hit_gi.a > 0.5);
         }
-        ambient = gi * 0.5;
+        ambient = mix(ambient,gi * 0.5,0.72);
     }
 
     let refl = reflect(-v, n);
@@ -286,7 +305,13 @@ fn basis(n: vec3f) -> mat3x3f {
         irradiance = (b * b * 4. + 0.056) * directional;
         glossy = min(spec * direct, vec3f(0.7)) * 0.15 + env_ref * reflectance * select(0.23, 0.78, frame.rt_flags.y != 0u);
     } else {
-        if frame.misc.x > 0.5 && !use_relight { irradiance *= 0.48; }
+        if frame.misc.x > 0.5 && !use_relight {
+            irradiance *= 0.48;
+            if i.ambient.x != 0u {
+                let local = cube_light(i.ambient, n);
+                irradiance = local * 0.90 + ambient*0.30 + direct * (0.17 + 0.28 * min(local.g,1.));
+            }
+        }
         for (var j = 0u; j < 16u; j++) {
             let light = frame.lights[j];
             if light.position.w <= 0. { break; }

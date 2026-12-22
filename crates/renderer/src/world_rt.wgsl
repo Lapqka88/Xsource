@@ -11,10 +11,10 @@ struct RtInstance {
     tint: vec4f,
     info: vec4u, // [first_vertex, first_index, material_override, mesh_id]
 }
-@group(0) @binding(8) var tlas: acceleration_structure;
-@group(0) @binding(9) var<storage, read> rt_vertices: array<RtVertex>;
-@group(0) @binding(10) var<storage, read> rt_indices: array<u32>;
-@group(0) @binding(11) var<storage, read> rt_instances: array<RtInstance>;
+@group(0) @binding(9) var tlas: acceleration_structure;
+@group(0) @binding(10) var<storage, read> rt_vertices: array<RtVertex>;
+@group(0) @binding(11) var<storage, read> rt_indices: array<u32>;
+@group(0) @binding(12) var<storage, read> rt_instances: array<RtInstance>;
 
 fn rt_occluded(origin: vec3f, dir: vec3f, tmax: f32) -> bool {
     var rq: ray_query;

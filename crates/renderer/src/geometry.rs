@@ -35,6 +35,7 @@ struct Instance {
     prev_model: [[f32; 4]; 4], // offset 64
     tint: [f32; 4],            // offset 128
     meta: [u32; 2],            // offset 144
+    probe: [u32; 4],           // offset 152
 }
 
 /// 96-byte aligned metadata per TLAS instance for ray-hit shading.
@@ -74,7 +75,7 @@ const VERTEX_ATTRS: [VertexAttribute; 5] = [
     },
 ];
 
-const INSTANCE_ATTRS: [VertexAttribute; 10] = [
+const INSTANCE_ATTRS: [VertexAttribute; 11] = [
     VertexAttribute {
         format: VertexFormat::Float32x4,
         offset: 0,
@@ -124,6 +125,11 @@ const INSTANCE_ATTRS: [VertexAttribute; 10] = [
         format: VertexFormat::Uint32x2,
         offset: 144,
         shader_location: 10,
+    },
+    VertexAttribute {
+        format: VertexFormat::Uint32x4,
+        offset: 152,
+        shader_location: 15,
     },
 ];
 
@@ -187,6 +193,7 @@ pub struct Geometry {
     batches: Vec<Vec<(Instance, bool, bool)>>,
     upload: Vec<Instance>,
     prev_models: HashMap<usize, Mat4>,
+    light_grid: crate::probes::Grid,
     transparent: Vec<(f32, usize, u32)>,
     pub rt: Option<RtResources>,
 }
@@ -204,6 +211,7 @@ fn visible(p: &[Vec4; 6], c: Vec3, extent: Vec3) -> bool {
 impl Geometry {
     pub fn new(d: &Device, q: &Queue, s: &Scene, rt_enabled: bool) -> Result<Self> {
         const _: () = assert!(size_of::<Vertex>() == 48);
+        const _: () = assert!(size_of::<Instance>() == 168);
         const _: () = assert!(size_of::<RtInstanceMeta>() == 96);
 
         let mut v = Vec::new();
@@ -376,6 +384,7 @@ impl Geometry {
             transparent: Vec::new(),
             upload: vec![],
             prev_models: HashMap::new(),
+            light_grid: crate::probes::Grid::new(s),
             rt,
         })
     }
@@ -594,6 +603,11 @@ impl Geometry {
                     .extend(if Some(id) == o.selected { 1. } else { 0. })
                     .to_array(),
                 meta: [e.material.unwrap_or(u32::MAX), i as u32],
+                probe: if matches!(e.kind, Kind::Prop | Kind::Door) {
+                    self.light_grid.nearest(s, id, c)
+                } else {
+                    [0; 4]
+                },
             };
             self.batches[i].push((instance, in_view, in_sun));
         }
