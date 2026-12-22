@@ -95,6 +95,7 @@ pub struct Inventory {
     pub flash: f32,
     pub hit_feedback: f32,
     pub hurt_feedback: f32,
+    pub attacker: Option<Vec3>,
 }
 
 impl Inventory {
@@ -175,6 +176,7 @@ impl Inventory {
         if damage <= 0. || *health <= 0. {
             return;
         }
+        self.attacker = None;
         let absorb = self.armor.min(damage * 0.65);
         self.armor -= absorb;
         *health = (*health - damage + absorb).max(0.);

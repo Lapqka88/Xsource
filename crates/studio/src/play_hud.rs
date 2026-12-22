@@ -114,6 +114,27 @@ pub fn draw_play_hud(
     }
     if !paused && !in_cutscene {
         if inv.hurt_feedback > 0. {
+            if let Some(origin) = inv.attacker {
+                let dir = (origin - sim.player_pos).truncate().normalize_or_zero();
+                let facing = sim.yaw.to_radians();
+                let theta = facing - dir.y.atan2(dir.x) - std::f32::consts::FRAC_PI_2;
+                let radius = rect.height().min(rect.width()) * 0.15;
+                let arc = (0..=22)
+                    .map(|i| c + egui::Vec2::angled(theta - 0.44 + i as f32 * 0.04) * radius)
+                    .collect();
+                painter.add(egui::Shape::line(
+                    arc,
+                    Stroke::new(
+                        5.,
+                        Color32::from_rgba_unmultiplied(
+                            255,
+                            84,
+                            55,
+                            (inv.hurt_feedback * 950.) as u8,
+                        ),
+                    ),
+                ));
+            }
             painter.rect_filled(
                 rect,
                 0.,

@@ -10,6 +10,8 @@ use std::{
     sync::Arc,
 };
 
+#[path = "npc_combat.rs"]
+mod combat;
 const GROUND_LINK_RADIUS: f32 = 384.0;
 const GROUND_MAX_DZ: f32 = 160.0;
 const AIR_LINK_RADIUS: f32 = 640.0;
@@ -473,6 +475,8 @@ pub enum NpcAnimIntent {
     Walk,
     Run,
     Alert,
+    Shoot,
+    Strike,
     Scripted,
 }
 
@@ -555,6 +559,7 @@ pub struct NpcAgent {
     pub use_cooldown: f32,
     pub actbusy_source: Option<usize>,
     pub chasing_player: bool,
+    combat: combat::Combat,
 }
 
 impl NpcAgent {
@@ -562,11 +567,21 @@ impl NpcAgent {
         let class = e.property("classname").unwrap_or("").to_ascii_lowercase();
         let flying = matches!(
             class.as_str(),
-            "npc_cscanner" | "npc_pigeon" | "npc_crow" | "npc_seagull" | "npc_combinegunship"
+            "npc_cscanner"
+                | "npc_pigeon"
+                | "npc_crow"
+                | "npc_seagull"
+                | "npc_combinegunship"
+                | "npc_manhack"
         );
         let stationary = matches!(
             class.as_str(),
-            "npc_combine_camera" | "npc_turret_floor" | "npc_breen" | "npc_ichthyosaur"
+            "npc_combine_camera"
+                | "npc_turret_floor"
+                | "npc_turret_ceiling"
+                | "npc_breen"
+                | "npc_ichthyosaur"
+                | "npc_sniper"
         );
         let (walk_speed, run_speed) = match class.as_str() {
             "npc_cscanner" => (120.0, 210.0),
@@ -579,9 +594,28 @@ impl NpcAgent {
         let player_disposition = match class.as_str() {
             "npc_alyx" | "npc_barney" | "npc_kleiner" | "npc_eli" | "npc_mossman"
             | "npc_citizen" | "npc_vortigaunt" | "npc_monk" => Disposition::Like,
-            "npc_turret_floor" | "npc_combinegunship" | "npc_strider" => Disposition::Hate,
+            "npc_turret_floor"
+            | "npc_turret_ceiling"
+            | "npc_combinegunship"
+            | "npc_strider"
+            | "npc_combine_s"
+            | "npc_zombie"
+            | "npc_fastzombie"
+            | "npc_poisonzombie"
+            | "npc_headcrab"
+            | "npc_headcrab_fast"
+            | "npc_headcrab_poison"
+            | "npc_manhack"
+            | "npc_sniper"
+            | "npc_antlion"
+            | "npc_antlionguard" => Disposition::Hate,
             _ => Disposition::Neutral,
         };
+        let player_disposition = e
+            .property("xsource_disposition")
+            .and_then(Disposition::from_token)
+            .unwrap_or(player_disposition);
+        let combat = combat::Combat::new(e, &class, entity);
         let display_name = npc_display_name(&class, e);
         Self {
             entity,
@@ -608,6 +642,7 @@ impl NpcAgent {
             use_cooldown: 0.0,
             actbusy_source: None,
             chasing_player: false,
+            combat,
         }
     }
 
@@ -705,6 +740,7 @@ pub struct NpcStepEffects {
     pub anim_requests: Vec<(usize, NpcAnimIntent)>,
     pub player_push: Vec3,
     pub player_damage: f32,
+    pub attack_origin: Option<Vec3>,
     pub subtitles: Vec<(Option<String>, String, f32)>,
     pub active_goal: Option<String>,
 }
@@ -1528,6 +1564,7 @@ impl NpcWorld {
                 continue;
             };
             if cur_ent.hidden {
+                self.agents[idx].combat.reset();
                 continue;
             }
             self.agents[idx].state_timer += dt;
@@ -1538,13 +1575,21 @@ impl NpcWorld {
             self.agents[idx].chase_attack_cooldown =
                 (self.agents[idx].chase_attack_cooldown - dt).max(0.0);
 
+            if self.agents[idx].scripting || matches!(self.agents[idx].state, NpcState::Scripted) {
+                self.agents[idx].combat.reset();
+                self.agents[idx].desired_anim = NpcAnimIntent::Scripted;
+                continue;
+            }
+            if self.tick_threat(idx, scene, player_pos, player_eye, dt, &mut fx) {
+                continue;
+            }
             // Stationary sensor/camera NPCs simply track target or player.
             if self.agents[idx].stationary {
                 let target_pos = self.agents[idx]
                     .target_entity
                     .and_then(|tid| scene.entities.get(tid).map(|e| e.pos))
                     .unwrap_or(player_eye);
-                let dist = cur_ent.pos.distance(target_pos);
+                let dist = scene.entities[entity].pos.distance(target_pos);
                 if dist < 900.0
                     && let Some(e_mut) = scene.entities.get_mut(entity)
                 {
@@ -1555,12 +1600,7 @@ impl NpcWorld {
                 continue;
             }
 
-            if self.agents[idx].scripting || matches!(self.agents[idx].state, NpcState::Scripted) {
-                self.agents[idx].desired_anim = NpcAnimIntent::Scripted;
-                continue;
-            }
-
-            // Metropolice guard / police goal / hostile chase behavior with hysteresis.
+            // Guard posts may issue warnings and push an intruder away.
             if self.agents[idx].class == "npc_metropolice" {
                 self.tick_metropolice(idx, scene, killed, player_pos, dt, &mut fx);
             }
@@ -1802,41 +1842,6 @@ impl NpcWorld {
                 {
                     let diff = ((pg_yaw - e_mut.angles.y + 540.0) % 360.0) - 180.0;
                     e_mut.angles.y += diff.clamp(-140.0 * dt, 140.0 * dt);
-                }
-                return;
-            }
-        }
-
-        // 2. Hostile metropolice chase with hysteresis so it doesn't flicker.
-        if self.agents[idx].player_disposition == Disposition::Hate {
-            let dist = cop_pos.distance(player_pos);
-            let chase_enter = 480.0;
-            let chase_exit = 720.0;
-            if !self.agents[idx].chasing_player
-                && dist <= chase_enter
-                && self.agents[idx].state_timer >= 0.4
-            {
-                self.agents[idx].chasing_player = true;
-                self.command_move_to(scene, entity, player_pos, true);
-            } else if self.agents[idx].chasing_player {
-                if dist > chase_exit && self.agents[idx].state_timer >= 0.5 {
-                    self.agents[idx].chasing_player = false;
-                    self.agents[idx].set_state(NpcState::Idle);
-                } else if dist < 64.0 {
-                    if let Some(e_mut) = scene.entities.get_mut(entity) {
-                        turn_toward_yaw(e_mut, player_pos, 260.0 * dt);
-                    }
-                    if self.agents[idx].chase_attack_cooldown <= 0.0 {
-                        self.agents[idx].chase_attack_cooldown = 1.6;
-                        fx.player_damage += 6.0;
-                        let push =
-                            Vec3::new(player_pos.x - cop_pos.x, player_pos.y - cop_pos.y, 0.0)
-                                .normalize_or_zero();
-                        fx.player_push += push * 140.0;
-                    }
-                } else if self.agents[idx].repath_timer <= 0.0 {
-                    self.agents[idx].repath_timer = 0.45;
-                    self.command_move_to(scene, entity, player_pos, true);
                 }
             }
         }

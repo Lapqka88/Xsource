@@ -3012,6 +3012,9 @@ impl Simulation {
             self.player_vel += effects.player_push;
             self.inventory
                 .damage(&mut self.health, effects.player_damage);
+            if effects.player_damage > 0. {
+                self.inventory.attacker = effects.attack_origin;
+            }
         }
         for (speaker, text, duration) in effects.subtitles {
             self.push_subtitle(speaker, text, duration);
@@ -3034,6 +3037,8 @@ impl Simulation {
                 NpcAnimIntent::Walk => &["ACT_WALK", "walk", "walk_all"],
                 NpcAnimIntent::Run => &["ACT_RUN", "run", "run_all"],
                 NpcAnimIntent::Alert => &["ACT_IDLE_ANGRY", "idle_alert"],
+                NpcAnimIntent::Shoot => &["ACT_RANGE_ATTACK1", "shoot", "fire", "attack"],
+                NpcAnimIntent::Strike => &["ACT_MELEE_ATTACK1", "swing", "attack", "melee"],
                 NpcAnimIntent::Scripted => continue,
             };
             if let Some(seq) = candidates.iter().find_map(|n| skel.find_sequence(n)) {
