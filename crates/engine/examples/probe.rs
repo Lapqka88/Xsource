@@ -123,6 +123,28 @@ fn inspect(path: &Path, ticks: usize, verbose: bool, walk: bool) -> Result<()> {
     }
     let mean = begin.elapsed().as_secs_f32() * 1000. / ticks.max(1) as f32;
     if verbose {
+        let cam = sim.camera(65.);
+        for (x, y) in [(0., 0.), (0., 0.8), (-0.45, 0.85), (0.5, 0.), (0., -0.9)] {
+            let dir = cam.ray(xsource::Vec2::new(x, y), 16. / 9.);
+            if let Some(hit) =
+                scene.trace(cam.pos, dir, 65000., |_, e| !e.hidden && e.mesh.is_some())
+            {
+                let e = &scene.entities[hit.entity];
+                let material = hit
+                    .material
+                    .map(|m| scene.materials[m as usize].name.as_str())
+                    .unwrap_or("-");
+                println!(
+                    "Ray {x},{y}: #{} {} {:?} {} {material}, {:.1} HU, bounds {:?}",
+                    hit.entity,
+                    e.name,
+                    e.kind,
+                    e.property("classname").unwrap_or("-"),
+                    hit.distance,
+                    scene.bounds(e)
+                );
+            }
+        }
         for line in &sim.io.event_log {
             println!("{line}");
         }

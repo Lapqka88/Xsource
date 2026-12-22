@@ -3,6 +3,8 @@ struct Surface {
     physical: vec4f,
     rect: vec4f,
     flags: vec4u,
+    normal_rect: vec4f,
+    detail: vec4u,
 }
 @group(0) @binding(1) var<storage, read> surfaces: array<Surface>;
 @group(0) @binding(2) var atlas: texture_2d_array<f32>;
@@ -10,6 +12,7 @@ struct Surface {
 @group(0) @binding(4) var linear_sampler: sampler;
 @group(0) @binding(5) var shadow_map: texture_depth_2d;
 @group(0) @binding(6) var shadow_sampler: sampler_comparison;
+@group(0) @binding(7) var sky_tex: texture_2d_array<f32>;
 
 struct Input {
     @location(0) pos: vec3f,
@@ -44,9 +47,23 @@ struct WorldOut {
     @location(0) color: vec4f,
     @location(1) motion: vec2f,
 }
-@vertex fn vs_shadow(i: Input) -> @builtin(position) vec4f {
+struct ShadowVertex {
+    @builtin(position) clip: vec4f,
+    @location(0) uv: vec2f,
+    @location(1) @interpolate(flat) mat: u32,
+}
+@vertex fn vs_shadow(i: Input) -> ShadowVertex {
     let model = mat4x4f(i.a, i.b, i.c, i.d);
-    return frame.sun_vp * model * vec4f(i.pos, 1.);
+    return ShadowVertex(frame.sun_vp * model * vec4f(i.pos, 1.), i.uv,
+        select(i.material, i.identifiers.x, i.identifiers.x != 0xffffffffu));
+}
+@fragment fn fs_shadow(i: ShadowVertex) {
+    let m = surfaces[i.mat];
+    if m.detail.y != 0u { discard; }
+    if m.flags.y != 0u && m.flags.w != 0u {
+        let uv = vec2i(m.rect.xy + fract(i.uv) * m.rect.zw);
+        if textureLoad(atlas, uv, i32(m.flags.z), 0).a < m.physical.z { discard; }
+    }
 }
 @vertex fn vs(i: Input) -> Varyings {
     let model = mat4x4f(i.a, i.b, i.c, i.d);
@@ -72,7 +89,7 @@ struct WorldOut {
     }
     return v;
 }
-fn shadow(pos: vec3f, normal: vec3f) -> f32 {
+fn shadow_map_sample(pos: vec3f, normal: vec3f) -> f32 {
     if frame.flags.y == 0u { return 1.; }
     let q = frame.sun_vp * vec4f(pos + normal * 1.2, 1.);
     let uv = q.xy * vec2f(0.5, -0.5) + 0.5;
@@ -137,9 +154,20 @@ fn clip_to_uv(c: vec4f) -> vec2f {
     let ndc = c.xy / max(c.w, 0.0001);
     return vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 }
+fn basis(n: vec3f) -> mat3x3f {
+    let up = select(vec3f(0., 0., 1.), vec3f(1., 0., 0.), abs(n.z) > 0.9);
+    let t = normalize(cross(up, n));
+    let b = cross(n, t);
+    return mat3x3f(t, b, n);
+}
 @fragment fn fs(i: Varyings) -> WorldOut {
     let m = surfaces[i.mat];
-    let n = normalize(i.normal);
+    let geometric = normalize(i.normal);
+    var n = geometric;
+    let dp_x = dpdx(i.pos);
+    let dp_y = dpdy(i.pos);
+    let duv_x = dpdx(i.uv);
+    let duv_y = dpdy(i.uv);
     let v = normalize(frame.eye.xyz - i.pos);
     let l = frame.sun.xyz;
     let h = normalize(l + v);
@@ -149,21 +177,48 @@ fn clip_to_uv(c: vec4f) -> vec2f {
     let dy = dpdy(i.uv) * m.rect.zw / size;
     let foot = max(fwidth(i.coord), vec2f(0.01));
     let ground_foot = fwidth(i.pos.xy / 32.);
+    if m.detail.y != 0u { discard; }
     var albedo = pow(max(m.color_emission.xyz * i.tint.xyz, vec3f(0.)), vec3f(2.2));
     var alpha = 1.;
     if m.flags.w != 0u {
         let sample_color = textureSampleGrad(atlas, linear_sampler, st, i32(m.flags.z), dx, dy);
-        if m.flags.y != 0u && sample_color.w < 0.42 { discard; }
+        if m.flags.y != 0u && sample_color.w < m.physical.z { discard; }
         albedo *= sample_color.rgb;
         alpha = sample_color.w;
     } else if m.flags.x != 0u {
         albedo *= pattern(m.flags.x, i.coord, foot);
     }
+    if m.detail.x > 0u {
+        let st_n = (m.normal_rect.xy + fract(i.uv) * m.normal_rect.zw) / size;
+        let pixels = m.normal_rect.zw / size;
+        let texel = textureSampleGrad(atlas, linear_sampler, st_n, i32(m.detail.x)-1, duv_x*pixels, duv_y*pixels);
+        // Atlas views are sRGB. Recover the VTF's encoded linear normal data.
+        let enc = select(12.92*texel.rg, 1.055*pow(texel.rg, vec2f(1./2.4))-0.055, texel.rg>vec2f(0.0031308));
+        let uvn = (2. * enc - 1.) * vec2f(1., -1.);
+        let vertical = sqrt(max(0.01, 1. - dot(uvn,uvn)));
+        let frame_t = cross(dp_y,geometric);
+        let frame_b = cross(geometric,dp_x);
+        let t = frame_t*duv_x.x + frame_b*duv_y.x;
+        let b = frame_t*duv_x.y + frame_b*duv_y.y;
+        let sc = inverseSqrt(max(1e-12, max(dot(t,t),dot(b,b))));
+        n = normalize(geometric * vertical + sc * (t*uvn.x+b*uvn.y));
+    }
+    let water = m.flags.x == 8u;
+    if water && abs(geometric.z) > 0.8 {
+        let t = frame.eye.w;
+        let p = i.pos.xy;
+        let a1 = cos(dot(p, vec2f(0.08,0.13)) + 1.2*t);
+        let a2 = sin(dot(p, vec2f(-0.2,0.056)) + 0.9*t);
+        let swell = noise(p * 0.025 + vec2f(-0.19,0.06)*t);
+        n = normalize(geometric + vec3f(a1*0.049+a2*0.035, a2*0.06+swell*0.09-0.045, 0.));
+    }
+    let ray_origin = i.pos + geometric * 0.9;
     let nl = max(dot(n, l), 0.);
     let nv = max(dot(n, v), 0.01);
     let nh = max(dot(n, h), 0.);
     let vh = max(dot(v, h), 0.);
     let rough = clamp(m.physical.x, 0.13, 1.);
+    let reflect_mask = select(1., 1. - alpha, m.detail.w != 0u);
     let metallic = m.physical.y;
     let a = rough * rough;
     let d = nh * nh * (a * a - 1.) + 1.;
@@ -173,32 +228,102 @@ fn clip_to_uv(c: vec4f) -> vec2f {
     let f0 = mix(vec3f(0.035), albedo, metallic);
     let fres = f0 + (1. - f0) * pow(1. - vh, 5.);
     let spec = dist * vis * fres;
-    let direct = nl * vec3f(1., 0.86, 0.67) * frame.sun.w * shadow(i.pos, n);
-    let ambient = mix(vec3f(0.18, 0.18, 0.20), vec3f(0.45, 0.60, 0.80), n.z * 0.5 + 0.5);
+
+    var sun_vis = 1.;
+    if frame.flags.y != 0u && nl > 0. {
+        if frame.rt_flags.x != 0u && nl > 0. {
+            sun_vis = rt_sun_shadow(ray_origin, n, i.clip.xy);
+        } else {
+            sun_vis = shadow_map_sample(i.pos, n);
+        }
+    }
+    let direct = nl * vec3f(1., 0.86, 0.67) * frame.sun.w * sun_vis;
+
+    let use_relight = frame.rt_flags.w != 0u;
+    let baked = i.lm.x >= 0. && !use_relight;
+
+    var ambient = mix(vec3f(0.18, 0.18, 0.20), vec3f(0.45, 0.60, 0.80), n.z * 0.5 + 0.5);
+    if frame.rt_flags.z != 0u && !baked {
+        let b_n = basis(n);
+        let base_seed = ign(i.clip.xy + vec2f(frame.misc.z * 11.7, frame.misc.z * 5.3));
+        var gi = vec3f(0.);
+        for (var s = 0u; s < 2u; s++) {
+            let u1 = fract(base_seed + f32(s) * 0.5);
+            let u2 = fract(base_seed * 2.13 + f32(s) * 0.61803399);
+            let sin_t = sqrt(u1);
+            let cos_t = sqrt(max(0., 1. - u1));
+            let phi = u2 * 6.283185;
+            let hemi = normalize(b_n * vec3f(cos(phi) * sin_t, sin(phi) * sin_t, cos_t));
+            let hit_gi = rt_shade_hit(ray_origin, hemi, 1600.);
+            gi += select(hit_gi.rgb * 0.62, hit_gi.rgb * 0.92, hit_gi.a > 0.5);
+        }
+        ambient = gi * 0.5;
+    }
+
     let refl = reflect(-v, n);
-    let sky_ref = mix(vec3f(0.18, 0.16, 0.14), vec3f(0.42, 0.64, 0.91), refl.z * 0.5 + 0.5);
+    var env_ref = mix(vec3f(0.18, 0.16, 0.14), vec3f(0.42, 0.64, 0.91), refl.z * 0.5 + 0.5);
+    if water || rough < 0.26 {
+        env_ref = sky(refl, sky_tex, linear_sampler);
+    }
+    if frame.rt_flags.y != 0u && (rough < 0.57 || metallic > 0.08) && reflect_mask > 0.05 {
+        let b_r = basis(refl);
+        let rs = ign(i.clip.xy + vec2f(frame.misc.z * 17.3, frame.misc.z * 9.1));
+        let spread = rough * rough * 0.39;
+        let rr = sqrt(rs) * spread;
+        let rphi = fract(rs * 3.7) * 6.283185;
+        let rdir = normalize(b_r * vec3f(cos(rphi) * rr, sin(rphi) * rr, 1.));
+        let traced = rt_shade_hit(ray_origin, rdir, 6000.);
+        env_ref = mix(env_ref, traced.rgb, select(0.95, 1.0, traced.a > 0.5));
+    }
+
     var irradiance = direct + ambient;
-    var glossy = spec * direct + sky_ref * (f0 + (1. - f0) * pow(1. - nv, 5.)) * (1. - rough) * 0.7;
-    let baked = i.lm.x >= 0.;
+    let fresnel = f0 + (1. - f0) * pow(1. - nv, 5.);
+    let reflectance = fresnel * (1. - rough) * (1. - rough) * reflect_mask;
+    var glossy = min(spec * direct, vec3f(4.)) + env_ref * reflectance;
     if baked {
         let b = textureSampleLevel(lightmap, linear_sampler, i.lm / vec2f(textureDimensions(lightmap)), 0.).rgb;
-        irradiance = b * b * 4. + 0.032;
-        glossy *= 0.12;
+        let directional = clamp(1. + 0.62 * dot(n-geometric, l), 0.5, 1.5);
+        irradiance = (b * b * 4. + 0.056) * directional;
+        glossy = min(spec * direct, vec3f(0.7)) * 0.15 + env_ref * reflectance * select(0.23, 0.78, frame.rt_flags.y != 0u);
     } else {
-        if frame.misc.x > 0.5 { irradiance *= 0.48; }
+        if frame.misc.x > 0.5 && !use_relight { irradiance *= 0.48; }
         for (var j = 0u; j < 16u; j++) {
             let light = frame.lights[j];
             if light.position.w <= 0. { break; }
             let dir = light.position.xyz - i.pos;
             let r = length(dir);
             let falloff = clamp(1. - r / light.position.w, 0., 1.);
-            let ndl = max(dot(n, dir / max(r, 0.01)), 0.);
-            irradiance += light.color.rgb * ndl * falloff * falloff * 2.5;
+            if falloff <= 0. { continue; }
+            let ldir = dir / max(r, 0.01);
+            let ndl = max(dot(n, ldir), 0.);
+            if ndl <= 0. { continue; }
+            var lvis = 1.;
+            if frame.rt_flags.x != 0u && j < 4u {
+                if rt_occluded(ray_origin, ldir, max(r - 2.0, 1.0)) {
+                    lvis = 0.;
+                }
+            }
+            irradiance += light.color.rgb * ndl * falloff * falloff * 2.5 * lvis;
+        }
+    }
+    let range = distance(frame.eye.xyz, i.pos);
+    if frame.lamp.w > 0.5 && range < 1050. {
+        let radius = dot(-v,frame.lamp.xyz);
+        let spot = smoothstep(0.855,0.967,radius) * (0.68+0.32*smoothstep(0.967,1.,radius));
+        let fade = 1. - smoothstep(540.,1050.,range);
+        if spot > 0. && (frame.rt_flags.x == 0u || !rt_occluded(ray_origin,v,max(1.,range-3.))) {
+            let power = spot * fade * 2.8 / (1. + range*range*0.000011);
+            irradiance += vec3f(1.,0.965,0.88) * power * nv;
+            glossy += fresnel * pow(nv, 16.) * power * (1. - rough);
         }
     }
     var color = albedo * (1. - metallic * 0.65) * irradiance + glossy + albedo * m.color_emission.a * alpha;
-    let range = distance(frame.eye.xyz, i.pos);
-    color = mix(color, vec3f(0.69, 0.82, 0.94), 1. - exp(-range * frame.screen.z));
+    if m.detail.z != 0u { color = albedo; }
+    if water {
+        let deep = vec3f(0.025, 0.104, 0.103) * (0.5 + max(0., n.z) * 0.33);
+        color = mix(deep,env_ref,0.17 + 0.83*pow(1. - nv,4.)) + min(spec * direct, vec3f(2.));
+    }
+    color = distance_fog(color, range);
     switch frame.flags.x {
         case 1u: { color = albedo; }
         case 2u: { color = n * 0.5 + 0.5; }
@@ -211,4 +336,33 @@ fn clip_to_uv(c: vec4f) -> vec2f {
     }
     let motion = clip_to_uv(i.prev_clip) - clip_to_uv(i.curr_clip);
     return WorldOut(vec4f(color, 1. + i.tint.w), motion);
+}
+
+@fragment fn fs_blend(i: Varyings) -> WorldOut {
+    let m = surfaces[i.mat];
+    let scale = m.rect.zw / vec2f(textureDimensions(atlas));
+    let dx = dpdx(i.uv) * scale;
+    let dy = dpdy(i.uv) * scale;
+    if m.detail.y == 0u { discard; }
+    let st = m.rect.xy / vec2f(textureDimensions(atlas)) + fract(i.uv) * scale;
+    let texel = textureSampleGrad(atlas,linear_sampler,st,i32(m.flags.z),dx,dy);
+    if m.flags.y != 0u && texel.a < m.physical.z { discard; }
+    let alpha = clamp(texel.a * m.physical.w,0.,1.);
+    let albedo = texel.rgb * pow(max(i.tint.rgb*m.color_emission.rgb,vec3f(0.)),vec3f(2.2));
+    let dist = distance(frame.eye.xyz, i.pos);
+    if m.flags.x == 11u {
+        // Additive light volumes do not occlude either sky or geometry.
+        let fade = smoothstep(3., 40., dist) * (1.-smoothstep(1800.,6500.,dist));
+        return WorldOut(vec4f(albedo * alpha * 0.24 * fade,0.),vec2f(0.));
+    }
+    var illumination = vec3f(0.57);
+    if i.lm.x>=0. {
+        let b = textureSampleLevel(lightmap,linear_sampler,i.lm / vec2f(textureDimensions(lightmap)),0.).rgb;
+        illumination = b*b*4.+0.056;
+    }
+    if m.detail.z != 0u { illumination = vec3f(1.); }
+    let v = normalize(frame.eye.xyz - i.pos);
+    let fresnel = pow(1. - clamp(abs(dot(v, normalize(i.normal))),0.,1.), 4.);
+    let color = albedo * (illumination + m.color_emission.w) + vec3f(0.45,0.58,0.67) * fresnel * (1.-m.physical.x);
+    return WorldOut(vec4f(distance_fog(color,dist)*alpha,alpha),vec2f(0.));
 }

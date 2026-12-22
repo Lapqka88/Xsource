@@ -51,6 +51,8 @@ fn main() -> Result<()> {
             "--no-shadows" => a.options.shadows = false,
             "--no-ao" => a.options.ao = false,
             "--no-aa" => a.options.aa = false,
+            "--flashlight" => a.options.flashlight = true,
+            "--bloom" => a.options.bloom = value()?.parse::<f32>()?.clamp(0., 0.5),
             "--rtx" => {
                 a.options.rtx_shadows = true;
                 a.options.rtx_reflections = true;
@@ -93,7 +95,7 @@ fn main() -> Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource {} | Rust + wgpu\nxsource [FILE|PROJECT] [--mount GAME_DIR] [--play] [--size WIDTHxHEIGHT]\n  --render FILE.png  --bench FRAMES  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --exposure VALUE  --ui-capture FILE.png",
+                    "Xsource {} | Rust + wgpu\nxsource [FILE|PROJECT] [--mount GAME_DIR] [--play] [--size WIDTHxHEIGHT]\n  --render FILE.png  --bench FRAMES  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --exposure VALUE  --bloom VALUE  --flashlight  --ui-capture FILE.png",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());

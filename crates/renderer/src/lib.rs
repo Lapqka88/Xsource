@@ -36,6 +36,8 @@ pub struct Options {
     pub shadows: bool,
     pub ao: bool,
     pub aa: bool,
+    pub flashlight: bool,
+    pub bloom: f32,
     pub grid: bool,
     pub selected: Option<usize>,
     pub time: f32,
@@ -54,6 +56,8 @@ impl Default for Options {
             shadows: true,
             ao: true,
             aa: true,
+            flashlight: false,
+            bloom: 0.12,
             grid: false,
             selected: None,
             time: 0.,
@@ -132,8 +136,14 @@ struct Uniform {
     misc: [f32; 4],
     flags: [u32; 4],
     rt_flags: [u32; 4],
+    sky_rects: [[f32; 4]; 6],
+    fog_color: [f32; 4],
+    fog_range: [f32; 4],
+    lamp: [f32; 4],
     lights: [[[f32; 4]; 2]; LIGHTS],
 }
+const _: () = assert!(size_of::<Uniform>() == 1088);
+const _: () = assert!(size_of::<atlas::Surface>() == 96);
 
 struct Targets {
     output_size: [u32; 2],
@@ -152,6 +162,8 @@ struct Targets {
 struct World {
     geometry: geometry::Geometry,
     group: BindGroup,
+    shadow_group: BindGroup,
+    blend_group: BindGroup,
     rt_group: Option<BindGroup>,
     atlas: TextureView,
     lightmap: TextureView,
@@ -165,7 +177,7 @@ pub struct Renderer {
     uniform: Buffer,
     capabilities: Capabilities,
     shadow: RenderPipeline,
-    shadow_group: BindGroup,
+    blend: RenderPipeline,
     shadow_depth: TextureView,
     world: RenderPipeline,
     world_rt: Option<RenderPipeline>,
@@ -173,6 +185,9 @@ pub struct Renderer {
     taau: RenderPipeline,
     linear: wgpu::Sampler,
     compare: wgpu::Sampler,
+    sky: wgpu::Texture,
+    sky_view: TextureView,
+    sky_rects: [[f32; 4]; 6],
     targets: Targets,
     scene: Option<World>,
     prev_vp: Mat4,
@@ -230,8 +245,8 @@ impl Targets {
         taau: &RenderPipeline,
         u: &Buffer,
         sampler: &wgpu::Sampler,
-        output_size: [u32; 2],
-        internal_size: [u32; 2],
+        sky: &TextureView,
+        [output_size, internal_size]: [[u32; 2]; 2],
     ) -> Self {
         let hdr = target(d, HDR, internal_size, wgpu::TextureUsages::empty())
             .create_view(&Default::default());
@@ -253,6 +268,7 @@ impl Targets {
                 Res::TextureView(&hdr),
                 Res::TextureView(&depth),
                 Res::Sampler(sampler),
+                Res::TextureView(sky),
             ],
         );
         let taau_groups = [
@@ -266,6 +282,7 @@ impl Targets {
                     Res::TextureView(&motion),
                     Res::TextureView(&hist1),
                     Res::Sampler(sampler),
+                    Res::TextureView(sky),
                 ],
             ),
             make_group(
@@ -278,6 +295,7 @@ impl Targets {
                     Res::TextureView(&motion),
                     Res::TextureView(&hist0),
                     Res::Sampler(sampler),
+                    Res::TextureView(sky),
                 ],
             ),
         ];
@@ -305,7 +323,8 @@ fn pipeline(
     formats: &[Format],
     use_depth: bool,
 ) -> RenderPipeline {
-    let bias = if fs.is_none() {
+    let is_blend = fs == Some("fs_blend");
+    let bias = if vs == "vs_shadow" {
         wgpu::DepthBiasState {
             constant: 2,
             slope_scale: 2.,
@@ -319,8 +338,13 @@ fn pipeline(
         .map(|&format| {
             Some(wgpu::ColorTargetState {
                 format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
+                blend: (is_blend && format == HDR)
+                    .then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: if is_blend && format == MOTION {
+                    wgpu::ColorWrites::empty()
+                } else {
+                    wgpu::ColorWrites::ALL
+                },
             })
         })
         .collect();
@@ -336,7 +360,7 @@ fn pipeline(
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: use_depth.then_some(wgpu::DepthStencilState {
             format: DEPTH,
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(!is_blend),
             depth_compare: Some(wgpu::CompareFunction::LessEqual),
             stencil: Default::default(),
             bias,
@@ -394,16 +418,29 @@ impl Renderer {
                 source: wgpu::ShaderSource::Wgsl(s.into()),
             })
         };
-        let world_mod = shader("Scene", "", include_str!("world.wgsl"));
+        let world_mod = shader(
+            "Scene",
+            "",
+            concat!(
+                include_str!("world.wgsl"),
+                "\n",
+                include_str!("raster.wgsl")
+            ),
+        );
         let post_mod = shader("Post", "", include_str!("post.wgsl"));
         let taau_mod = shader("TAAU", "", include_str!("taau.wgsl"));
         let world = pipeline(d, &world_mod, "vs", Some("fs"), &[HDR, MOTION], true);
-        let shadow = pipeline(d, &world_mod, "vs_shadow", None, &[], true);
+        let shadow = pipeline(d, &world_mod, "vs_shadow", Some("fs_shadow"), &[], true);
+        let blend = pipeline(d, &world_mod, "vs", Some("fs_blend"), &[HDR, MOTION], true);
         let world_rt = rt_supported.then(|| {
             let rt_mod = shader(
                 "Scene RT",
                 "enable wgpu_ray_query;\n",
-                include_str!("world_rt.wgsl"),
+                concat!(
+                    include_str!("world.wgsl"),
+                    "\n",
+                    include_str!("world_rt.wgsl")
+                ),
             );
             pipeline(d, &rt_mod, "vs", Some("fs"), &[HDR, MOTION], true)
         });
@@ -427,10 +464,11 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let shadow_group = make_group(d, &shadow, &[uniform.as_entire_binding()]);
         let shadow_depth = target(d, DEPTH, [2048; 2], wgpu::TextureUsages::empty())
             .create_view(&Default::default());
-        let targets = Targets::new(d, &post, &taau, &uniform, &linear, [8; 2], [8; 2]);
+        let sky = atlas::sky_array(d);
+        let sky_view = sky.create_view(&Default::default());
+        let targets = Targets::new(d, &post, &taau, &uniform, &linear, &sky_view, [[8; 2]; 2]);
         let _ = q;
         Self {
             device: d.clone(),
@@ -438,7 +476,7 @@ impl Renderer {
             uniform,
             capabilities,
             shadow,
-            shadow_group,
+            blend,
             shadow_depth,
             world,
             world_rt,
@@ -446,6 +484,9 @@ impl Renderer {
             taau,
             linear,
             compare,
+            sky,
+            sky_view,
+            sky_rects: [[0.; 4]; 6],
             targets,
             scene: None,
             prev_vp: Mat4::IDENTITY,
@@ -479,6 +520,27 @@ impl Renderer {
             &records,
         );
         let lm = atlas::lightmap(d, q, s.lightmap.as_deref());
+        let shadow_group = make_group(
+            d,
+            &self.shadow,
+            &[
+                self.uniform.as_entire_binding(),
+                materials.as_entire_binding(),
+                Res::TextureView(&atlas),
+            ],
+        );
+        let blend_group = make_group(
+            d,
+            &self.blend,
+            &[
+                self.uniform.as_entire_binding(),
+                materials.as_entire_binding(),
+                Res::TextureView(&atlas),
+                Res::TextureView(&lm),
+                Res::Sampler(&self.linear),
+            ],
+        );
+        self.sky_rects = atlas::upload_sky(q, &self.sky, s)?;
         let group = make_group(
             d,
             &self.world,
@@ -490,6 +552,7 @@ impl Renderer {
                 Res::Sampler(&self.linear),
                 Res::TextureView(&self.shadow_depth),
                 Res::Sampler(&self.compare),
+                Res::TextureView(&self.sky_view),
             ],
         );
         let rt_group = if let (Some(rt_pipe), Some(rt)) = (&self.world_rt, &geometry.rt) {
@@ -504,6 +567,7 @@ impl Renderer {
                     Res::Sampler(&self.linear),
                     Res::TextureView(&self.shadow_depth),
                     Res::Sampler(&self.compare),
+                    Res::TextureView(&self.sky_view),
                     rt.tlas.as_binding(),
                     geometry.vertices.as_entire_binding(),
                     geometry.indices.as_entire_binding(),
@@ -516,6 +580,8 @@ impl Renderer {
         self.scene = Some(World {
             geometry,
             group,
+            shadow_group,
+            blend_group,
             rt_group,
             atlas,
             lightmap: lm,
@@ -544,8 +610,8 @@ impl Renderer {
             &self.taau,
             &self.uniform,
             &self.linear,
-            out,
-            internal,
+            &self.sky_view,
+            [out, internal],
         );
         self.history_valid = false;
         true
@@ -624,6 +690,21 @@ impl Renderer {
             } else {
                 [0; 4]
             },
+            sky_rects: self.sky_rects,
+            fog_color: s
+                .environment
+                .fog
+                .map(|fog| fog.color.powf(2.2).extend(fog.density).to_array())
+                .unwrap_or([0.69, 0.82, 0.94, 1.]),
+            fog_range: s
+                .environment
+                .fog
+                .map(|f| [f.start, f.end, 1., o.bloom])
+                .unwrap_or([0., 0., 0., o.bloom]),
+            lamp: camera
+                .forward()
+                .extend(if o.flashlight { 1. } else { 0. })
+                .to_array(),
             lights: [[[0.; 4]; 2]; LIGHTS],
         };
         for (dst, (_, light)) in u.lights.iter_mut().zip(&lights) {
@@ -658,6 +739,7 @@ impl Renderer {
                         Res::Sampler(&self.linear),
                         Res::TextureView(&self.shadow_depth),
                         Res::Sampler(&self.compare),
+                        Res::TextureView(&self.sky_view),
                         rt.tlas.as_binding(),
                         world.geometry.vertices.as_entire_binding(),
                         world.geometry.indices.as_entire_binding(),
@@ -676,7 +758,7 @@ impl Renderer {
                 ..Default::default()
             });
             p.set_pipeline(&self.shadow);
-            p.set_bind_group(0, &self.shadow_group, &[]);
+            p.set_bind_group(0, &world.shadow_group, &[]);
             world.geometry.draw(&mut p, true);
         }
         {
@@ -701,6 +783,9 @@ impl Renderer {
                 p.set_bind_group(0, &world.group, &[]);
             }
             world.geometry.draw(&mut p, false);
+            p.set_pipeline(&self.blend);
+            p.set_bind_group(0, &world.blend_group, &[]);
+            world.geometry.draw_transparent(&mut p);
         }
         if use_temporal {
             let idx = self.targets.history_idx;

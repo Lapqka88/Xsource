@@ -135,13 +135,11 @@ pub fn detect_dlss(adapter_info: &wgpu::AdapterInfo) -> DlssStatus {
     let dlss_dll_found = search_dirs.iter().any(|d| has_file_in(d, "nvngx_dlss.dll"));
 
     let summary = if !nvidia_gpu {
-        "Активен TAAU (WGSL). Нативный DLSS требует GPU NVIDIA.".into()
+        "Доступен TAAU на WGSL. DLSS не подключён.".into()
     } else if streamline_dll_found && dlss_dll_found {
-        "GPU NVIDIA и DLL Streamline/DLSS найдены; активен WGSL TAAU (нативный interop в разработке)."
-            .into()
+        "Найдены файлы Streamline и DLSS. Используется собственный рендерер без DLSS.".into()
     } else {
-        "GPU NVIDIA готов. Активен WGSL TAAU; для DLSS нужен локальный NVIDIA Streamline SDK."
-            .into()
+        "Доступен TAAU на WGSL. DLSS не подключён.".into()
     };
 
     DlssStatus {

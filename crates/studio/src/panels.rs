@@ -1275,6 +1275,8 @@ fn inspector_scene(app: &mut StudioApp, ui: &mut Ui) {
     ui.add(egui::Slider::new(&mut app.scene.camera.fov, 30.0..=120.0).text("FOV °"));
     ui.add(egui::Slider::new(&mut app.fly_speed, 40.0..=3000.0).text("Скорость полёта"));
     ui.add(egui::Slider::new(&mut app.options.exposure, 0.1..=4.0).text("Экспозиция"));
+    ui.add(egui::Slider::new(&mut app.options.bloom, 0.0..=0.5).text("Свечение"));
+    ui.checkbox(&mut app.options.flashlight, "Фонарь камеры");
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut app.options.shadows, "Тени");
         ui.checkbox(&mut app.options.ao, "SSAO");

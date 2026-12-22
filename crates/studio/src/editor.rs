@@ -1299,6 +1299,9 @@ impl StudioApp {
             input.interact = i.key_pressed(Key::E);
             input.primary_action = i.pointer.primary_pressed();
             input.toggle_noclip = i.key_pressed(Key::V);
+            if i.key_pressed(Key::F) {
+                self.options.flashlight = !self.options.flashlight;
+            }
         });
         input.yaw = yaw;
         input.pitch = pitch;

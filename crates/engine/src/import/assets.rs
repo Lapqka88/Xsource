@@ -135,6 +135,9 @@ fn load_material(fs: &Content, key: &str, limit: u32) -> Result<(Material, [u32;
             .map(|v| v.clamp(0., 1.))
     };
     mat.detail.unlit = get("shader") == "unlitgeneric";
+    if enabled("$additive") {
+        mat.style = Material::ADDITIVE;
+    }
     if enabled("$selfillum") {
         mat.emission = 1.;
     }
@@ -168,7 +171,9 @@ fn load_material(fs: &Content, key: &str, limit: u32) -> Result<(Material, [u32;
     mat.alpha_test = enabled("$alphatest");
     mat.detail.alpha_reference = unit("$alphatestreference");
     mat.detail.opacity = unit("$alpha");
-    mat.detail.translucent = enabled("$translucent") || mat.detail.opacity.is_some_and(|v| v < 1.);
+    mat.detail.translucent = enabled("$translucent")
+        || mat.style == Material::ADDITIVE
+        || mat.detail.opacity.is_some_and(|v| v < 1.);
     let bump = ["$bumpmap", "$normalmap"]
         .into_iter()
         .map(get)

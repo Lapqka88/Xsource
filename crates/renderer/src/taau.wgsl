@@ -3,6 +3,7 @@
 @group(0) @binding(3) var motion: texture_2d<f32>;
 @group(0) @binding(4) var history_prev: texture_2d<f32>;
 @group(0) @binding(5) var lin: sampler;
+@group(0) @binding(6) var sky_tex: texture_2d_array<f32>;
 
 struct TaauOut {
     @location(0) history: vec4f,
@@ -70,9 +71,9 @@ fn tone(c: vec3f) -> vec3f {
     let sel = raw.a > 1.5;
     let edge = sel != (n.a > 1.5) || sel != (s.a > 1.5) || sel != (e.a > 1.5) || sel != (w.a > 1.5);
 
-    if raw.a == 0. {
+    if raw.a < 1. {
         let ray = frame.inv_vp * vec4f(uv * vec2f(2., -2.) + vec2f(-1., 1.), 0.95, 1.);
-        var sc = sky(normalize(ray.xyz / ray.w - frame.eye.xyz));
+        var sc = raw.rgb + sky(normalize(ray.xyz / ray.w - frame.eye.xyz), sky_tex, lin) * (1.-raw.a);
         let hist = vec4f(sc, 0.);
         if frame.flags.x == 0u || frame.flags.x == 3u {
             let vignette = 1. - 0.19 * dot(uv - 0.5, uv - 0.5);
@@ -119,15 +120,17 @@ fn tone(c: vec3f) -> vec3f {
     let hi = mean + sigma * gamma;
 
     // Unjittered bilinear sample of current internal HDR buffer.
-    let curr_rgb = textureSampleLevel(hdr, lin, clamp(uv, vec2f(0.), vec2f(1.)), 0.).rgb;
+    let curr_rgb = textureSampleLevel(hdr, lin, clamp(uv + frame.output_jitter.zw / in_size, vec2f(0.), vec2f(1.)), 0.).rgb;
     var accum = curr_rgb;
     if frame.misc.w > 0.5 && prev_uv.x >= 0. && prev_uv.x <= 1. && prev_uv.y >= 0. && prev_uv.y <= 1. {
-        let hist_rgb = textureSampleLevel(history_prev, lin, prev_uv, 0.).rgb;
+        let history = textureSampleLevel(history_prev, lin, prev_uv, 0.);
+        let hist_rgb = history.rgb;
         let hist_ycocg = clamp(rgb_to_ycocg(hist_rgb), lo, hi);
         let clamped = ycocg_to_rgb(hist_ycocg);
         let base_alpha = select(0.14, 0.08, any_rt);
         let alpha = clamp(base_alpha + speed * 0.02, base_alpha, 0.45);
-        accum = mix(clamped, curr_rgb, alpha);
+        let disoccluded = abs(history.a - best_z) > max(0.0005, 0.18 * (1. - best_z));
+        accum = mix(clamped, curr_rgb, select(alpha, 1., disoccluded));
     }
 
     // Gentle RCAS-like local sharpening when upscaling or temporal AA is active.
@@ -135,14 +138,14 @@ fn tone(c: vec3f) -> vec3f {
     let sharp_strength = select(0.12, 0.24, out_size.x > in_size.x + 1.);
     var c = max(accum + (accum - cross_avg) * sharp_strength, vec3f(0.));
 
-    let hist_out = vec4f(accum, raw.a);
-    if frame.flags.z != 0u && frame.flags.x == 0u && frame.rt_flags.z == 0u {
+    let hist_out = vec4f(accum, best_z);
+    if frame.flags.z != 0u && frame.flags.x == 0u {
         c *= occlusion(p_in, zbuf(p_in, max_in), max_in);
     }
     if sel { c = mix(c, vec3f(1., 0.47, 0.12), 0.08); }
     if frame.flags.x == 0u || frame.flags.x == 3u {
         let vignette = 1. - 0.19 * dot(uv - 0.5, uv - 0.5);
-        c = tone(c * vignette);
+        c = tone((c + bloom_halo(hdr,lin,uv)) * vignette);
     }
     c = pow(max(c, vec3f(0.)), vec3f(1. / 2.2));
     if edge { c = vec3f(1., 0.64, 0.17); }

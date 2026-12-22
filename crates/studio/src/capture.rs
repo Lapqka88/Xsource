@@ -21,7 +21,7 @@ pub(super) fn run(args: &Args, scene: &Scene) -> Result<()> {
     let mut renderer = Renderer::new(&d, &q, &info);
     println!(
         "RTX Ray Query: {} | Upscale: {} | {}",
-        if renderer.capabilities().ray_tracing {
+        if renderer.capabilities().ray_tracing && args.options.rtx_enabled() {
             "ON"
         } else {
             "OFF"

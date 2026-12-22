@@ -573,6 +573,9 @@ impl eframe::App for PlayerApp {
             self.set_paused(&ctx, true);
         }
         if !self.paused {
+            if ctx.input(|i| i.key_pressed(Key::F)) {
+                self.options.flashlight = !self.options.flashlight;
+            }
             if ctx.input(|i| i.key_pressed(Key::F5)) {
                 self.quick_save();
             }
@@ -802,6 +805,8 @@ impl eframe::App for PlayerApp {
                     ui.add(
                         egui::Slider::new(&mut self.options.exposure, 0.2..=3.0).text("Экспозиция"),
                     );
+                    ui.add(egui::Slider::new(&mut self.options.bloom, 0.0..=0.5).text("Свечение"));
+                    ui.checkbox(&mut self.options.flashlight, "Фонарь  [F]");
                     ui.add(egui::Slider::new(&mut self.settings.fov, 40.0..=115.0).text("FOV °"));
                     ui.add(
                         egui::Slider::new(&mut self.sim.audio.master_volume, 0.0..=1.5)

@@ -1,6 +1,7 @@
 @group(0) @binding(1) var hdr:texture_2d<f32>;
 @group(0) @binding(2) var depth:texture_depth_2d;
 @group(0) @binding(3) var lin:sampler;
+@group(0) @binding(4) var sky_tex:texture_2d_array<f32>;
 
 @vertex fn quad(@builtin(vertex_index) id:u32)->@builtin(position) vec4f{
     return vec4f(f32((id<<1u)&2u)*2.-1.,f32(id&2u)*2.-1.,0.,1.);
@@ -44,9 +45,9 @@ fn tone(c:vec3f)->vec3f{
     var c=raw.rgb;
     let sel=raw.a>1.5;
     let edge=sel!=(n.a>1.5)||sel!=(s.a>1.5)||sel!=(e.a>1.5)||sel!=(w.a>1.5);
-    if raw.a==0. {
+    if raw.a<1. {
         let ray=frame.inv_vp*vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),0.95,1.);
-        c=sky(normalize(ray.xyz/ray.w-frame.eye.xyz));
+        c+=sky(normalize(ray.xyz/ray.w-frame.eye.xyz), sky_tex, lin)*(1.-raw.a);
     }else{
         if frame.flags.w!=0u&&min(min(n.a,s.a),min(w.a,e.a))>0.{
             let a=luminance(n.rgb);let b=luminance(s.rgb);let d=luminance(w.rgb);let f=luminance(e.rgb);
@@ -62,6 +63,7 @@ fn tone(c:vec3f)->vec3f{
         if sel {c=mix(c,vec3f(1.,0.47,0.12),0.08);}
     }
     if frame.flags.x==0u||frame.flags.x==3u{
+        c+=bloom_halo(hdr,lin,uv);
         let vignette=1.-0.19*dot(uv-0.5,uv-0.5);
         c=tone(c*vignette);
     }

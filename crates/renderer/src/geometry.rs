@@ -164,6 +164,8 @@ struct Span {
     shadow: Range<u32>,
     version: u64,
     dynamic: bool,
+    has_blend: bool,
+    only_blend: bool,
     size_desc: Option<BlasTriangleGeometrySizeDescriptor>,
     blas: Option<Blas>,
 }
@@ -185,6 +187,7 @@ pub struct Geometry {
     batches: Vec<Vec<(Instance, bool, bool)>>,
     upload: Vec<Instance>,
     prev_models: HashMap<usize, Mat4>,
+    transparent: Vec<(f32, usize, u32)>,
     pub rt: Option<RtResources>,
 }
 
@@ -226,6 +229,14 @@ impl Geometry {
                 shadow: 0..0,
                 version: m.version,
                 dynamic: m.skeleton.is_some(),
+                has_blend: m
+                    .vertices
+                    .iter()
+                    .any(|v| s.materials[v.material as usize].detail.translucent),
+                only_blend: m
+                    .vertices
+                    .iter()
+                    .all(|v| s.materials[v.material as usize].detail.translucent),
                 size_desc: None,
                 blas: None,
             });
@@ -362,6 +373,7 @@ impl Geometry {
             instances,
             spans,
             batches,
+            transparent: Vec::new(),
             upload: vec![],
             prev_models: HashMap::new(),
             rt,
@@ -453,7 +465,11 @@ impl Geometry {
             if e.hidden || e.kind == Kind::Trigger {
                 continue;
             }
-            if self.spans.get(i).and_then(|sp| sp.blas.as_ref()).is_none() {
+            if self.spans.get(i).and_then(|sp| sp.blas.as_ref()).is_none()
+                || e.material.map_or(self.spans[i].only_blend, |id| {
+                    s.materials[id as usize].detail.translucent
+                })
+            {
                 continue;
             }
             id.hash(&mut hasher);
@@ -505,6 +521,11 @@ impl Geometry {
             let Some(blas) = &span.blas else {
                 continue;
             };
+            if e.material.map_or(span.only_blend, |id| {
+                s.materials[id as usize].detail.translucent
+            }) {
+                continue;
+            }
             let world = e.transform();
             let row_major = world.transpose().to_cols_array();
             let mut transform = [0.0_f32; 12];
@@ -577,12 +598,25 @@ impl Geometry {
             self.batches[i].push((instance, in_view, in_sun));
         }
         self.upload.clear();
-        for (span, batch) in self.spans.iter_mut().zip(&self.batches) {
+        self.transparent.clear();
+        for (i, (span, batch)) in self.spans.iter_mut().zip(&self.batches).enumerate() {
             let start = self.upload.len() as u32;
             self.upload
                 .extend(batch.iter().filter(|b| b.1).map(|b| b.0));
             let end = self.upload.len() as u32;
             span.instances = start..end;
+            for instance_id in start..end {
+                let inst = &self.upload[instance_id as usize];
+                if s.materials
+                    .get(inst.meta[0] as usize)
+                    .map_or(span.has_blend, |m| m.detail.translucent)
+                {
+                    let world = Mat4::from_cols_array_2d(&inst.model);
+                    let center = world.transform_point3(s.meshes[i].bounds.center());
+                    self.transparent
+                        .push(((camera * center.extend(1.)).w, i, instance_id));
+                }
+            }
             if end != start {
                 stats.draws += 1;
                 stats.visible += span.instances.len();
@@ -592,6 +626,8 @@ impl Geometry {
                 .extend(batch.iter().filter(|b| b.2).map(|b| b.0));
             span.shadow = end..self.upload.len() as u32;
         }
+        self.transparent
+            .sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
         let data = bytemuck::cast_slice(&self.upload);
         if data.len() as u64 > self.instances.size() {
             self.instances = instance_buffer(d, s.entities.len());
@@ -600,6 +636,13 @@ impl Geometry {
             q.write_buffer(&self.instances, 0, data);
         }
         stats
+    }
+
+    pub fn draw_transparent(&self, pass: &mut RenderPass<'_>) {
+        for &(_, mesh, instance) in &self.transparent {
+            let span = &self.spans[mesh];
+            pass.draw_indexed(span.indices.clone(), span.first, instance..instance + 1);
+        }
     }
 
     pub fn draw(&self, pass: &mut RenderPass<'_>, shadow: bool) {

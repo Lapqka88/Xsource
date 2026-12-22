@@ -16,14 +16,69 @@ pub struct Surface {
     physical: [f32; 4],
     rect: [f32; 4],
     flags: [u32; 4],
+    normal_rect: [f32; 4],
+    detail: [u32; 4],
 }
 impl Surface {
     pub fn update(&mut self, mat: &Material) {
         self.color_emission = mat.color.extend(mat.emission).to_array();
-        self.physical = [mat.roughness, mat.metal, 0., 0.];
+        self.physical = [
+            mat.roughness,
+            mat.metal,
+            mat.detail.alpha_reference.unwrap_or(0.46),
+            mat.detail.opacity.unwrap_or(1.),
+        ];
         self.flags[0] = mat.style;
         self.flags[1] = mat.alpha_test as u32;
+        self.detail[1] = mat.detail.translucent as u32;
+        self.detail[2] = mat.detail.unlit as u32;
+        self.detail[3] = mat.detail.env_mask_alpha as u32;
     }
+}
+pub const SKY_SIDE: u32 = 1024;
+
+/// Keep one array across map changes. Rects in the frame uniform tell the
+/// shader how much of each layer is populated, including non-square VTFs.
+pub fn sky_array(dev: &Device) -> wgpu::Texture {
+    make(
+        dev,
+        wgpu::Extent3d {
+            width: SKY_SIDE,
+            height: SKY_SIDE,
+            depth_or_array_layers: 6,
+        },
+        Format::Rgba8UnormSrgb,
+        1,
+    )
+}
+pub fn upload_sky(q: &Queue, sky: &wgpu::Texture, scene: &xsource::Scene) -> Result<[[f32; 4]; 6]> {
+    let mut rects = [[0.; 4]; 6];
+    if let Some(faces) = &scene.environment.skybox {
+        for (i, t) in faces.iter().enumerate() {
+            ensure!(
+                t.width <= SKY_SIDE && t.height <= SKY_SIDE,
+                "Skybox face exceeds {SKY_SIDE}px"
+            );
+            let mut dest = sky.as_image_copy();
+            dest.origin.z = i as u32;
+            q.write_texture(
+                dest,
+                &t.pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(t.width * 4),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: t.width,
+                    height: t.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            rects[i] = [t.width as f32, t.height as f32, 0., 0.];
+        }
+    }
+    Ok(rects)
 }
 fn make(
     dev: &Device,
@@ -73,13 +128,16 @@ pub fn pack(dev: &Device, q: &Queue, mats: &[Material]) -> Result<(TextureView, 
     for (i, m) in mats.iter().enumerate() {
         records[i].update(m);
         if let Some(t) = &m.texture {
-            list.push((i, t));
+            list.push((i, t, false));
+        }
+        if let Some(t) = &m.detail.normal {
+            list.push((i, t, true));
         }
     }
-    list.sort_by_key(|(_, t)| std::cmp::Reverse((t.height, t.width)));
+    list.sort_by_key(|(_, t, _)| std::cmp::Reverse((t.height, t.width)));
     let (mut layer, mut x, mut y, mut row) = (0u32, 0u32, 0u32, 0u32);
     let mut jobs = Vec::new();
-    for (i, t) in list {
+    for (i, t, normal) in list {
         let border = if t.width + 2 * PAD > SIDE || t.height + 2 * PAD > SIDE {
             0
         } else {
@@ -102,19 +160,25 @@ pub fn pack(dev: &Device, q: &Queue, mats: &[Material]) -> Result<(TextureView, 
             y = 0;
             row = 0;
         }
-        records[i].rect = [
+        let rect = [
             (x + border) as f32,
             (y + border) as f32,
             t.width as f32,
             t.height as f32,
         ];
-        records[i].flags[2] = layer;
-        records[i].flags[3] = 1;
+        if normal {
+            records[i].normal_rect = rect;
+            records[i].detail[0] = layer + 1;
+        } else {
+            records[i].rect = rect;
+            records[i].flags[2] = layer;
+            records[i].flags[3] = 1;
+        }
         jobs.push((t, layer, x, y, border));
         x += w;
         row = row.max(h);
     }
-    ensure!(layer < 40, "Texture atlas memory budget exceeded");
+    ensure!(layer < 48, "Превышен лимит памяти атласа текстур");
     let side = if jobs.is_empty() { 8 } else { SIDE };
     let tex = make(
         dev,

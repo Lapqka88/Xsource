@@ -128,6 +128,9 @@ pub fn draw_play_hud(
     }
 
     // Bottom control hints
+    if paused || (!in_cutscene && !sim.noclip && sim.time > 8.) {
+        return;
+    }
     let controls = if in_cutscene {
         format!("Enter — вернуть управление  •  {exit_hint}")
     } else if sim.noclip {
@@ -136,7 +139,7 @@ pub fn draw_play_hud(
         )
     } else {
         format!(
-            "WASD — ход  •  Пробел — прыжок  •  Shift — бег  •  Ctrl — присед  •  E — действие  •  ЛКМ — бросить  •  V — полёт  •  {exit_hint}"
+            "WASD — ходьба  •  Пробел — прыжок  •  Shift — бег  •  Ctrl — присед  •  E — действие  •  F — фонарь  •  V — полёт  •  {exit_hint}"
         )
     };
     draw_badge_centered(

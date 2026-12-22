@@ -68,6 +68,8 @@ pub struct Material {
     pub detail: MaterialDetail,
 }
 impl Material {
+    pub const ADDITIVE: u32 = 11;
+
     pub fn new(name: &str, rgb: u32) -> Self {
         Self {
             name: name.into(),
@@ -403,6 +405,13 @@ pub struct Scene {
     #[serde(skip)]
     pub environment: Environment,
 }
+#[derive(Debug, Clone, Copy)]
+pub struct RayHit {
+    pub entity: usize,
+    pub distance: f32,
+    pub material: Option<u32>,
+    pub normal: Vec3,
+}
 impl Scene {
     /// script_intro uses multiple composited views that do not correspond
     /// to navigable world space. Use gameplay starts for this runtime.
@@ -487,9 +496,23 @@ impl Scene {
             .sum()
     }
     pub fn pick(&self, origin: Vec3, dir: Vec3) -> Option<(usize, f32)> {
-        let mut best = f32::MAX;
+        self.trace(origin, dir, f32::MAX, |_, e| !e.hidden)
+            .map(|h| (h.entity, h.distance))
+    }
+    pub fn trace(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_distance: f32,
+        include: impl Fn(usize, &Entity) -> bool,
+    ) -> Option<RayHit> {
+        let dir = dir.try_normalize()?;
+        let mut best = max_distance;
         let mut hit = None;
-        for (id, e) in self.entities.iter().enumerate().filter(|(_, e)| !e.hidden) {
+        for (id, e) in self.entities.iter().enumerate() {
+            if !include(id, e) {
+                continue;
+            }
             let Some(t) = self.bounds(e).ray(origin, dir) else {
                 continue;
             };
@@ -519,12 +542,33 @@ impl Scene {
                     let r = c.dot(q) / det;
                     if w >= 0. && w + u <= 1. && r > 0. && r < best {
                         best = r;
-                        hit = Some((id, r));
+                        let normal = inv
+                            .transpose()
+                            .transform_vector3(b.cross(c))
+                            .normalize_or_zero();
+                        let normal = if normal.dot(dir) > 0. {
+                            -normal
+                        } else {
+                            normal
+                        };
+                        hit = Some(RayHit {
+                            entity: id,
+                            distance: r,
+                            material: Some(
+                                e.material.unwrap_or(m.vertices[tri[0] as usize].material),
+                            ),
+                            normal,
+                        });
                     }
                 }
             } else {
                 best = t;
-                hit = Some((id, t));
+                hit = Some(RayHit {
+                    entity: id,
+                    distance: t,
+                    material: None,
+                    normal: -dir,
+                });
             }
         }
         hit
