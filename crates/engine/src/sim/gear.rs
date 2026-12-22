@@ -272,7 +272,7 @@ impl Simulation {
             {
                 continue;
             }
-            if !clear_path(scene, mid, closest, Some(id)) {
+            if !self.collision.clear_path(scene, mid, closest, Some(id)) {
                 continue;
             }
             if !self.inventory.give(e, &mut self.health) {
@@ -306,6 +306,12 @@ impl Simulation {
             return;
         };
         let id = hit.entity;
+        if !self
+            .collision
+            .clear_path(scene, eye, eye + dir * hit.distance, Some(id))
+        {
+            return;
+        }
         if let Some(agent) = self.npcs.agent_mut(id) {
             if agent.player_disposition == Disposition::Like || agent.scripting {
                 return;
@@ -353,20 +359,4 @@ impl Simulation {
             self.apply_input_to_entity(scene, id, "Press", "", None);
         }
     }
-}
-
-pub(super) fn clear_path(scene: &Scene, from: Vec3, to: Vec3, ignore: Option<usize>) -> bool {
-    let delta = to - from;
-    if delta.length_squared() < 1. {
-        return true;
-    }
-    scene
-        .trace(from, delta, delta.length() - 0.5, |id, e| {
-            e.solid
-                && !e.hidden
-                && e.mesh.is_some()
-                && e.kind != Kind::Trigger
-                && Some(id) != ignore
-        })
-        .is_none()
 }

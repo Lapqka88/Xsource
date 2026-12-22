@@ -1,5 +1,5 @@
 //! Headless first-person play simulation, Source 1 Entity I/O runtime and prop physics.
-mod collision;
+pub(crate) mod collision;
 mod gear;
 mod locomotion;
 mod templates;
@@ -628,6 +628,7 @@ impl Simulation {
             }
         }
 
+        let collision = Arc::new(collision::CollisionIndex::new(scene));
         let mut sim = Self {
             player_pos,
             player_vel: Vec3::ZERO,
@@ -639,7 +640,7 @@ impl Simulation {
             eye_height: STAND_EYE,
             health: 100.0,
             inventory: Inventory::default(),
-            collision: Arc::new(collision::CollisionIndex::new(scene)),
+            collision: Arc::clone(&collision),
             traversal: locomotion::Traversal::new(scene),
             templates: Vec::new(),
             spawned_count: 0,
@@ -657,7 +658,7 @@ impl Simulation {
             next_level: None,
             change_landmark: None,
             arrival: false,
-            npcs: NpcWorld::from_scene(scene),
+            npcs: NpcWorld::with_collision(scene, collision),
             active_goal: None,
             allow_cameras: !scene.has_staged_intro(),
             io: IoQueue::from_scene(scene),
@@ -3423,7 +3424,9 @@ impl Simulation {
             if let Some(t) = b.ray(eye, dir)
                 && t <= range_ray
                 && best_ray.is_none_or(|(bt, _)| t < bt)
-                && gear::clear_path(scene, eye, eye + dir * t, Some(id))
+                && self
+                    .collision
+                    .clear_path(scene, eye, eye + dir * t, Some(id))
             {
                 best_ray = Some((t, tgt));
             }
@@ -3435,7 +3438,7 @@ impl Simulation {
                 && dist <= range_near
                 && facing > 0.62
                 && best_near.is_none_or(|(bd, _)| score < bd)
-                && gear::clear_path(scene, eye, closest, Some(id))
+                && self.collision.clear_path(scene, eye, closest, Some(id))
             {
                 best_near = Some((score, tgt));
             }

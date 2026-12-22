@@ -19,8 +19,8 @@ struct Node {
     end: usize,
     skip: usize,
 }
-#[derive(Debug)]
-pub(super) struct CollisionIndex {
+#[derive(Debug, Default)]
+pub(crate) struct CollisionIndex {
     nodes: Vec<Node>,
     items: Vec<Item>,
     triangles: Vec<[Vec3; 3]>,
@@ -130,6 +130,93 @@ impl CollisionIndex {
     pub fn body(&self, scene: &Scene, b: Bounds, a: Option<usize>, other: Option<usize>) -> bool {
         self.overlap(scene, b, a, other, false)
     }
+    /// World solids block sight, interaction and footsteps. Invisible
+    /// player clips and liquids are deliberately excluded from this query.
+    pub(crate) fn clear_path(
+        &self,
+        scene: &Scene,
+        from: Vec3,
+        to: Vec3,
+        ignore: Option<usize>,
+    ) -> bool {
+        let delta = to - from;
+        let len = delta.length();
+        len < 1.
+            || self
+                .nearest(scene, from, delta / len, len - 0.5, ignore)
+                .is_none()
+    }
+    pub(crate) fn ground(
+        &self,
+        scene: &Scene,
+        pos: Vec3,
+        drop: f32,
+        ignore: Option<usize>,
+    ) -> Option<f32> {
+        let from = pos + Vec3::Z * 24.;
+        self.nearest(scene, from, Vec3::NEG_Z, 24. + drop.max(1.), ignore)
+            .map(|t| from.z - t)
+    }
+    fn nearest(
+        &self,
+        scene: &Scene,
+        origin: Vec3,
+        dir: Vec3,
+        limit: f32,
+        ignore: Option<usize>,
+    ) -> Option<f32> {
+        let include = |id| {
+            Some(id) != ignore
+                && scene.entities.get(id).is_some_and(|e: &crate::Entity| {
+                    e.solid && !e.hidden && e.mesh.is_some() && e.kind != Kind::Trigger
+                })
+        };
+        let mut best = limit;
+        let mut i = 0;
+        while let Some(node) = self.nodes.get(i) {
+            if node.bounds.ray(origin, dir).is_none_or(|t| t >= best) {
+                i = node.skip;
+                continue;
+            }
+            for item in &self.items[node.begin..node.end] {
+                if item.bounds.ray(origin, dir).is_none_or(|t| t >= best) {
+                    continue;
+                }
+                let dist = match item.shape {
+                    Shape::Hull(idx) => scene
+                        .space
+                        .hulls
+                        .get(idx)
+                        .filter(|h| h.kind == Volume::Solid)
+                        .and_then(|h| h.ray_entry(origin, dir, best)),
+                    Shape::Triangle(e, tri) if include(e) => {
+                        ray_triangle(origin, dir, self.triangles[tri])
+                    }
+                    Shape::Entity(e) if include(e) => {
+                        scene.trace_one(e, origin, dir, best).map(|h| h.distance)
+                    }
+                    _ => None,
+                };
+                if let Some(t) = dist {
+                    best = best.min(t);
+                }
+            }
+            i += 1;
+        }
+        for id in self
+            .movable
+            .iter()
+            .copied()
+            .chain(self.initial_count..scene.entities.len())
+        {
+            if include(id)
+                && let Some(hit) = scene.trace_one(id, origin, dir, best)
+            {
+                best = hit.distance;
+            }
+        }
+        (best < limit).then_some(best)
+    }
     fn overlap(
         &self,
         scene: &Scene,
@@ -178,6 +265,22 @@ impl CollisionIndex {
             .chain(self.initial_count..scene.entities.len())
             .any(|id| include(id) && entity_intersects(scene, id, b))
     }
+}
+
+fn ray_triangle(origin: Vec3, dir: Vec3, [a, b, c]: [Vec3; 3]) -> Option<f32> {
+    let e1 = b - a;
+    let e2 = c - a;
+    let p = dir.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let s = origin - a;
+    let u = s.dot(p) / det;
+    let q = s.cross(e1);
+    let v = dir.dot(q) / det;
+    let t = e2.dot(q) / det;
+    (u >= 0. && v >= 0. && u + v <= 1. && t > 0.).then_some(t)
 }
 
 fn entity_intersects(scene: &Scene, id: usize, b: Bounds) -> bool {

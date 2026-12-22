@@ -2,10 +2,12 @@
 use crate::{
     Bounds, Entity, Kind, Scene, Vec3,
     io::{TargetResolution, entity_targetname, prop_bool, prop_f32, prop_i32, resolve_targets},
+    sim::collision::CollisionIndex,
 };
 use std::{
     cmp::Ordering,
     collections::{BinaryHeap, HashMap, HashSet},
+    sync::Arc,
 };
 
 const GROUND_LINK_RADIUS: f32 = 384.0;
@@ -710,6 +712,7 @@ pub struct NpcStepEffects {
 #[derive(Clone, Debug, Default)]
 pub struct NpcWorld {
     pub nav: NavGraph,
+    collision: Arc<CollisionIndex>,
     pub agents: Vec<NpcAgent>,
     follow_goals: Vec<FollowGoal>,
     lead_goals: Vec<LeadGoal>,
@@ -724,9 +727,13 @@ pub struct NpcWorld {
 
 impl NpcWorld {
     pub fn from_scene(scene: &Scene) -> Self {
+        Self::with_collision(scene, Arc::new(CollisionIndex::new(scene)))
+    }
+    pub(crate) fn with_collision(scene: &Scene, collision: Arc<CollisionIndex>) -> Self {
         let nav = NavGraph::from_scene(scene);
         let mut world = Self {
             nav,
+            collision,
             ..Default::default()
         };
 
@@ -848,7 +855,7 @@ impl NpcWorld {
                 && e.property("parentname").is_none()
             {
                 let pos = e.pos;
-                if let Some(gz) = ground_z_below(scene, pos, 64.0, Some(agent.entity))
+                if let Some(gz) = self.collision.ground(scene, pos, 64.0, Some(agent.entity))
                     && (pos.z - gz).abs() > 2.0
                     && pos.z >= gz - 8.0
                 {
@@ -916,7 +923,7 @@ impl NpcWorld {
                 let mut agent = NpcAgent::from_entity(entity, e);
                 if !agent.flying
                     && !agent.stationary
-                    && let Some(gz) = ground_z_below(scene, e.pos, 96.0, Some(entity))
+                    && let Some(gz) = self.collision.ground(scene, e.pos, 96.0, Some(entity))
                 {
                     scene.entities[entity].pos.z = gz;
                     agent.last_progress_pos.z = gz;
@@ -1972,7 +1979,17 @@ impl NpcWorld {
 
         if !flying {
             // Collision-safe horizontal step with X/Y slide and step-up.
-            let candidate_ok = |p: Vec3| !npc_collides(scene, p, entity);
+            let candidate_ok = |p: Vec3| {
+                !self.collision.body(
+                    scene,
+                    Bounds {
+                        min: p + Vec3::new(-NPC_HALF, -NPC_HALF, 4.),
+                        max: p + Vec3::new(NPC_HALF, NPC_HALF, NPC_HEIGHT),
+                    },
+                    Some(entity),
+                    None,
+                )
+            };
             if !candidate_ok(next) {
                 let raised = next + Vec3::Z * NPC_STEP_HEIGHT;
                 if candidate_ok(raised) {
@@ -1990,7 +2007,7 @@ impl NpcWorld {
                 }
             }
             // Snap gently to floor underneath.
-            if let Some(gz) = ground_z_below(scene, next, 72.0, Some(entity)) {
+            if let Some(gz) = self.collision.ground(scene, next, 72.0, Some(entity)) {
                 next.z = gz;
             }
         }
@@ -2024,126 +2041,16 @@ pub fn ground_z_below(
     max_drop: f32,
     exclude_entity: Option<usize>,
 ) -> Option<f32> {
-    let origin = Vec3::new(pos.x, pos.y, pos.z + 24.0);
-    let dir = Vec3::NEG_Z;
-    let max_t = 24.0 + max_drop.max(1.0);
-    let mut best_t = max_t;
-    let mut hit_z = None;
-
-    for (idx, e) in scene.entities.iter().enumerate() {
-        if Some(idx) == exclude_entity || !e.solid || e.hidden || e.kind == Kind::Trigger {
-            continue;
-        }
-        let Some(mesh_id) = e.mesh else {
-            continue;
-        };
-        let Some(mesh) = scene.meshes.get(mesh_id) else {
-            continue;
-        };
-        let b = scene.bounds(e);
-        if pos.x < b.min.x || pos.x > b.max.x || pos.y < b.min.y || pos.y > b.max.y {
-            continue;
-        }
-        if b.max.z < origin.z - best_t || b.min.z > origin.z {
-            continue;
-        }
-        if mesh_id == 0 && e.angles.length_squared() < 1e-6 {
-            let t = origin.z - b.max.z;
-            if t >= 0.0 && t < best_t {
-                best_t = t;
-                hit_z = Some(b.max.z);
-            }
-            continue;
-        }
-        let inv = e.transform().inverse();
-        let ro = inv.transform_point3(origin);
-        let rd = inv.transform_vector3(dir);
-        let world = e.transform();
-        for tri in mesh.indices.as_chunks::<3>().0 {
-            let a = mesh.vertices[tri[0] as usize].pos;
-            let ab = mesh.vertices[tri[1] as usize].pos - a;
-            let ac = mesh.vertices[tri[2] as usize].pos - a;
-            let pvec = rd.cross(ac);
-            let det = ab.dot(pvec);
-            if det.abs() < 1e-8 {
-                continue;
-            }
-            let inv_det = 1.0 / det;
-            let tvec = ro - a;
-            let u = tvec.dot(pvec) * inv_det;
-            if !(0.0..=1.0).contains(&u) {
-                continue;
-            }
-            let qvec = tvec.cross(ab);
-            let v = rd.dot(qvec) * inv_det;
-            if v < 0.0 || u + v > 1.0 {
-                continue;
-            }
-            let t = ac.dot(qvec) * inv_det;
-            if t >= 0.0 {
-                let world_hit = world.transform_point3(ro + rd * t);
-                let dz = origin.z - world_hit.z;
-                if dz >= 0.0 && dz < best_t {
-                    best_t = dz;
-                    hit_z = Some(world_hit.z);
-                }
-            }
-        }
-    }
-    hit_z
-}
-
-fn npc_collides(scene: &Scene, pos: Vec3, exclude: usize) -> bool {
-    let nbox = Bounds {
-        min: Vec3::new(pos.x - NPC_HALF, pos.y - NPC_HALF, pos.z + 4.0),
-        max: Vec3::new(pos.x + NPC_HALF, pos.y + NPC_HALF, pos.z + NPC_HEIGHT),
-    };
-    for (idx, e) in scene.entities.iter().enumerate() {
-        if idx == exclude || !e.solid || e.hidden || e.kind == Kind::Trigger {
-            continue;
-        }
-        let Some(mesh_id) = e.mesh else {
-            continue;
-        };
-        let b = scene.bounds(e);
-        if !(nbox.min.x < b.max.x
-            && nbox.max.x > b.min.x
-            && nbox.min.y < b.max.y
-            && nbox.max.y > b.min.y
-            && nbox.min.z < b.max.z
-            && nbox.max.z > b.min.z)
-        {
-            continue;
-        }
-        if mesh_id == 0 && e.angles.length_squared() < 1e-6 {
-            return true;
-        }
-        let Some(mesh) = scene.meshes.get(mesh_id) else {
-            continue;
-        };
-        let world = e.transform();
-        for tri in mesh.indices.as_chunks::<3>().0 {
-            let a = world.transform_point3(mesh.vertices[tri[0] as usize].pos);
-            let b = world.transform_point3(mesh.vertices[tri[1] as usize].pos);
-            let c = world.transform_point3(mesh.vertices[tri[2] as usize].pos);
-            let tmin = a.min(b).min(c);
-            let tmax = a.max(b).max(c);
-            if nbox.min.x < tmax.x
-                && nbox.max.x > tmin.x
-                && nbox.min.y < tmax.y
-                && nbox.max.y > tmin.y
-                && nbox.min.z < tmax.z
-                && nbox.max.z > tmin.z
-            {
-                let n = (b - a).cross(c - a);
-                // Ignore near-horizontal floor triangles during horizontal clearance test.
-                if n.length_squared() > 1e-6 && n.z.abs() / n.length() < 0.72 {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    let origin = pos + Vec3::Z * 24.;
+    scene
+        .trace(origin, Vec3::NEG_Z, 24. + max_drop.max(1.), |id, e| {
+            Some(id) != exclude_entity
+                && e.solid
+                && !e.hidden
+                && e.mesh.is_some()
+                && e.kind != Kind::Trigger
+        })
+        .map(|hit| origin.z - hit.distance)
 }
 
 fn turn_toward_yaw(ent: &mut Entity, target: Vec3, max_delta: f32) {

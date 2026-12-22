@@ -141,7 +141,7 @@ impl Simulation {
                 {
                     continue;
                 }
-                if !super::gear::clear_path(
+                if !self.collision.clear_path(
                     scene,
                     feet + Vec3::Z * 8.,
                     nearest + Vec3::Z * 8.,

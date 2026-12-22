@@ -520,63 +520,73 @@ impl Scene {
             if e.is_background() || !include(id, e) {
                 continue;
             }
-            let Some(t) = self.bounds(e).ray(origin, dir) else {
-                continue;
-            };
-            if t >= best {
-                continue;
+            if let Some(h) = self.trace_one(id, origin, dir, best) {
+                best = h.distance;
+                hit = Some(h);
             }
-            if let Some(mesh) = e.mesh {
-                let inv = e.transform().inverse();
-                let p = inv.transform_point3(origin);
-                let d = inv.transform_vector3(dir);
-                let m = &self.meshes[mesh];
-                for tri in m.indices.as_chunks::<3>().0 {
-                    let a = m.vertices[tri[0] as usize].pos;
-                    let b = m.vertices[tri[1] as usize].pos - a;
-                    let c = m.vertices[tri[2] as usize].pos - a;
-                    let v = d.cross(c);
-                    let det = b.dot(v);
-                    if det.abs() < 1e-10 {
-                        continue;
-                    }
-                    let u = (p - a).dot(v) / det;
-                    if !(0.0..=1.0).contains(&u) {
-                        continue;
-                    }
-                    let q = (p - a).cross(b);
-                    let w = d.dot(q) / det;
-                    let r = c.dot(q) / det;
-                    if w >= 0. && w + u <= 1. && r > 0. && r < best {
-                        best = r;
-                        let normal = inv
-                            .transpose()
-                            .transform_vector3(b.cross(c))
-                            .normalize_or_zero();
-                        let normal = if normal.dot(dir) > 0. {
-                            -normal
-                        } else {
-                            normal
-                        };
-                        hit = Some(RayHit {
-                            entity: id,
-                            distance: r,
-                            material: Some(
-                                e.material.unwrap_or(m.vertices[tri[0] as usize].material),
-                            ),
-                            normal,
-                        });
-                    }
+        }
+        hit
+    }
+    pub(crate) fn trace_one(
+        &self,
+        id: usize,
+        origin: Vec3,
+        dir: Vec3,
+        mut best: f32,
+    ) -> Option<RayHit> {
+        let e = self.entities.get(id)?;
+        let t = self.bounds(e).ray(origin, dir)?;
+        if t >= best {
+            return None;
+        }
+        let mut hit = None;
+        if let Some(mesh) = e.mesh {
+            let inv = e.transform().inverse();
+            let p = inv.transform_point3(origin);
+            let d = inv.transform_vector3(dir);
+            let m = &self.meshes[mesh];
+            for tri in m.indices.as_chunks::<3>().0 {
+                let a = m.vertices[tri[0] as usize].pos;
+                let b = m.vertices[tri[1] as usize].pos - a;
+                let c = m.vertices[tri[2] as usize].pos - a;
+                let v = d.cross(c);
+                let det = b.dot(v);
+                if det.abs() < 1e-10 {
+                    continue;
                 }
-            } else {
-                best = t;
-                hit = Some(RayHit {
-                    entity: id,
-                    distance: t,
-                    material: None,
-                    normal: -dir,
-                });
+                let u = (p - a).dot(v) / det;
+                if !(0.0..=1.0).contains(&u) {
+                    continue;
+                }
+                let q = (p - a).cross(b);
+                let w = d.dot(q) / det;
+                let r = c.dot(q) / det;
+                if w >= 0. && w + u <= 1. && r > 0. && r < best {
+                    best = r;
+                    let normal = inv
+                        .transpose()
+                        .transform_vector3(b.cross(c))
+                        .normalize_or_zero();
+                    let normal = if normal.dot(dir) > 0. {
+                        -normal
+                    } else {
+                        normal
+                    };
+                    hit = Some(RayHit {
+                        entity: id,
+                        distance: r,
+                        material: Some(e.material.unwrap_or(m.vertices[tri[0] as usize].material)),
+                        normal,
+                    });
+                }
             }
+        } else {
+            hit = Some(RayHit {
+                entity: id,
+                distance: t,
+                material: None,
+                normal: -dir,
+            });
         }
         hit
     }

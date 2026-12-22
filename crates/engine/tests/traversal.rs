@@ -21,6 +21,26 @@ fn advance(scene: &mut Scene, sim: &mut Simulation, input: PlayerInput, n: usize
 }
 
 #[test]
+fn interaction_rays_respect_convex_solids_but_not_invisible_player_clips() {
+    for (kind, should_collect) in [
+        (Volume::Solid, false),
+        (Volume::PlayerClip, true),
+        (Volume::Water, true),
+    ] {
+        let mut scene = Scene::empty_level();
+        let mut wall = hull(kind, [-188., -5., 0.], [-187., 5., 80.]);
+        wall.planes.push(Vec4::new(0., 0., 1., 66.));
+        Arc::make_mut(&mut scene.space).hulls.push(wall);
+        let mut item = Entity::new("pickup", Kind::Point, Vec3::new(-172., 0., 34.));
+        item.properties = vec![("classname".into(), "weapon_sample".into())];
+        scene.entities.push(item);
+        let mut sim = Simulation::start(&scene);
+        sim.step(&mut scene, PlayerInput::default(), 0.);
+        assert_eq!(sim.inventory.active().is_some(), should_collect, "{kind:?}");
+    }
+}
+
+#[test]
 fn xsc4_convex_brush_and_clip_still_collide_after_reopening() {
     let mut s = Scene::empty_level();
     s.entities[0].solid = false;

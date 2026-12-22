@@ -20,6 +20,36 @@ pub struct Hull {
     pub kind: Volume,
 }
 impl Hull {
+    /// Parametric entry and exit against an axis-aligned box clipped by
+    /// authored bevels. A touching ray pointing away is not an obstruction.
+    pub(crate) fn ray_entry(&self, origin: Vec3, dir: Vec3, limit: f32) -> Option<f32> {
+        let mut near = 0.0f32;
+        let mut far = limit;
+        let mut clip = |normal: Vec3, dist: f32| {
+            let space = dist - normal.dot(origin);
+            let slope = normal.dot(dir);
+            if slope.abs() < 1e-7 {
+                return space >= 0.;
+            }
+            if slope < 0. {
+                near = near.max(space / slope);
+            } else {
+                far = far.min(space / slope);
+            }
+            near < far
+        };
+        for (i, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+            if !clip(axis, self.bounds.max[i]) || !clip(-axis, -self.bounds.min[i]) {
+                return None;
+            }
+        }
+        for plane in &self.planes {
+            if !clip(plane.truncate(), plane.w) {
+                return None;
+            }
+        }
+        (far > 0.001 && near < limit).then_some(near)
+    }
     pub fn overlaps(&self, bounds: Bounds) -> bool {
         if !self.bounds.min.cmplt(bounds.max).all() || !self.bounds.max.cmpgt(bounds.min).all() {
             return false;
