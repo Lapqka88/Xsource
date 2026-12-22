@@ -1,0 +1,162 @@
+//! Local diagnostic. Observe map cameras, actor bindings and completion I/O
+//! without executing any game code or sending frames to a display.
+use anyhow::{Context, Result, ensure};
+use std::{env, path::Path};
+use xsource::{
+    import,
+    sim::{PlayerInput, Simulation},
+};
+fn main() -> Result<()> {
+    let mut args = env::args().skip(1);
+    let path = args.next().context("timeline MAP [SECONDS] [SKIP_AT]")?;
+    let seconds = args
+        .next()
+        .as_deref()
+        .unwrap_or("60")
+        .parse::<usize>()?
+        .min(900);
+    let skip = args.next().map(|s| s.parse::<usize>()).transpose()?;
+    let mut scene = import::load(Path::new(&path), &[])?;
+    let mut sim = Simulation::start(&scene);
+    sim.allow_cameras = true;
+    for (idx, e) in scene.entities.iter().enumerate() {
+        if matches!(
+            e.property("classname"),
+            Some("script_intro" | "point_viewcontrol" | "point_teleport" | "env_zoom")
+        ) {
+            let params = e
+                .properties
+                .iter()
+                .filter(|(k, _)| {
+                    matches!(
+                        k.to_lowercase().as_str(),
+                        "target"
+                            | "targetname"
+                            | "classname"
+                            | "fov"
+                            | "spawnflags"
+                            | "wait"
+                            | "parentname"
+                            | "zoomrate"
+                            | "fovrate"
+                            | "camera"
+                    )
+                })
+                .collect::<Vec<_>>();
+            println!("#{idx} {params:?}");
+        }
+    }
+    let mut camera_ticks = 0;
+    let mut last = String::new();
+    for frame in 0..seconds * 60 {
+        if skip.is_some_and(|s| s * 60 == frame) {
+            sim.release_camera();
+            sim.allow_cameras = false;
+        }
+        let input = PlayerInput {
+            yaw: sim.yaw,
+            pitch: sim.pitch,
+            ..Default::default()
+        };
+        sim.step(&mut scene, input, 1. / 60.);
+        if frame == 0 {
+            let mut cast = std::collections::BTreeMap::<_, (usize, usize, Vec<String>)>::new();
+            let stats = sim.inspect_cast(&scene, |id, e, actor, ok| {
+                let actor_name = actor.map_or_else(
+                    || format!("?{}", scene.entities[id].property("target1").unwrap_or("-")),
+                    |i| {
+                        format!(
+                            "{}#{}",
+                            scene.entities[i].property("classname").unwrap_or("-"),
+                            i
+                        )
+                    },
+                );
+                let line = cast.entry((e.actor.clone(), actor_name)).or_default();
+                line.0 += 1;
+                line.1 += usize::from(ok);
+                if matches!(
+                    e.kind,
+                    xsource::choreo::ChoreoEventKind::Gesture
+                        | xsource::choreo::ChoreoEventKind::Sequence
+                ) && !ok
+                    && line.2.len() < 4
+                    && !line.2.contains(&e.param)
+                {
+                    line.2.push(e.param.clone());
+                }
+            });
+            for ((role, actor), (count, animated, missed)) in cast {
+                println!(
+                    "CAST {role} {actor} {count} events {animated} motions missing={missed:?}"
+                );
+            }
+            for (idx, e) in scene.entities.iter().enumerate() {
+                if let Some(skel) = e
+                    .mesh
+                    .and_then(|i| scene.meshes.get(i))
+                    .and_then(|m| m.skeleton.as_ref())
+                {
+                    let seqs = skel
+                        .sequences
+                        .iter()
+                        .take(48)
+                        .map(|s| {
+                            (
+                                &s.name,
+                                skel.clips
+                                    .get(s.clip_index as usize)
+                                    .map(|c| c.tracks.len()),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    println!(
+                        "RIG #{idx} {} {:?} {seqs:?}",
+                        e.property("classname").unwrap_or("-"),
+                        e.property("targetname")
+                    );
+                }
+            }
+            println!("STATS {stats:?}");
+        }
+        let cam = sim.camera(65.);
+        ensure!(
+            cam.pos.is_finite() && cam.fov.is_finite() && cam.forward().is_finite(),
+            "non-finite cinematic camera"
+        );
+        for entry in sim.io.event_log.drain(..) {
+            println!("IO {entry}");
+        }
+        let mode = if sim.in_cutscene_camera() {
+            "cut"
+        } else {
+            "play"
+        };
+        if mode == "cut" {
+            camera_ticks += 1;
+        }
+        if mode != last || frame % 60 == 0 {
+            println!(
+                "FRAME {:.2} {mode} pos={:.0} view={:.0} yaw={:.1} pitch={:.1} fov={:.0} alpha={:.2} voices={} health={:.0}",
+                sim.time,
+                sim.player_pos,
+                cam.pos,
+                cam.yaw,
+                cam.pitch,
+                cam.fov,
+                sim.screen_fade[3],
+                sim.audio.played_count,
+                sim.health
+            );
+            last = mode.to_owned();
+        }
+    }
+    println!(
+        "{} camera ticks of {} | final {} | next={:?}",
+        camera_ticks,
+        seconds * 60,
+        last,
+        sim.next_level
+    );
+    Ok(())
+}

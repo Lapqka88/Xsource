@@ -673,6 +673,7 @@ impl Scene {
                 "Invalid mesh indices"
             );
             if let Some(skel) = &m.skeleton {
+                skel.validate_layers()?;
                 ensure!(
                     skel.vertices.len() == m.vertices.len(),
                     "Skeleton vertex count mismatch"
@@ -744,7 +745,20 @@ impl Scene {
                 || self.environment.skybox.is_some()
                 || self.environment.fog.is_some();
             let has_space = !self.space.is_empty();
-            out.write_all(if has_space {
+            // XSC5 leaves the old skeleton layout intact. Append only
+            // layer tables for meshes that actually use composite clips.
+            let layers: Vec<_> = self
+                .meshes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| {
+                    let rig = m.skeleton.as_ref()?;
+                    (!rig.layers.is_empty()).then_some((i as u32, &rig.layers))
+                })
+                .collect();
+            out.write_all(if !layers.is_empty() {
+                b"XSC5"
+            } else if has_space {
                 b"XSC4"
             } else if extended {
                 b"XSC3"
@@ -752,7 +766,12 @@ impl Scene {
                 b"XSC2"
             })?;
             let mut zip = ZlibEncoder::new(out, Compression::fast());
-            if has_space {
+            if !layers.is_empty() {
+                bincode::options().serialize_into(
+                    &mut zip,
+                    &(self, &self.environment, details, &self.space, layers),
+                )?;
+            } else if has_space {
                 bincode::options()
                     .serialize_into(&mut zip, &(self, &self.environment, details, &self.space))?;
             } else if extended {
@@ -796,17 +815,38 @@ impl Scene {
         let mut magic = [0; 4];
         input.read_exact(&mut magic)?;
         ensure!(
-            matches!(&magic, b"XSC4" | b"XSC3" | b"XSC2" | b"XSC1"),
+            matches!(&magic, b"XSC5" | b"XSC4" | b"XSC3" | b"XSC2" | b"XSC1"),
             "Unknown Xscene version"
         );
         let mut stream = BufReader::new(ZlibDecoder::new(input));
         let opts = bincode::options().with_limit(1024 * 1024 * 1024);
-        let s = if matches!(&magic, b"XSC3" | b"XSC4") {
+        let s = if matches!(&magic, b"XSC3" | b"XSC4" | b"XSC5") {
             let (mut scene, env, details): (Scene, Environment, Vec<(u32, MaterialDetail)>) =
                 opts.deserialize_from(&mut stream)?;
             scene.environment = env;
-            if &magic == b"XSC4" {
+            if matches!(&magic, b"XSC4" | b"XSC5") {
                 scene.space = opts.deserialize_from(&mut stream)?;
+            }
+            if &magic == b"XSC5" {
+                let entries: Vec<(u32, crate::anim::SequenceLayers)> =
+                    opts.deserialize_from(&mut stream)?;
+                let mut prev = None;
+                for (i, layers) in entries {
+                    ensure!(
+                        prev.is_none_or(|n| n < i),
+                        "Повторный или несортированный индекс скелета"
+                    );
+                    prev = Some(i);
+                    let m = scene
+                        .meshes
+                        .get_mut(i as usize)
+                        .context("Неверный индекс модели со слоями")?;
+                    let rig = Arc::make_mut(m)
+                        .skeleton
+                        .as_mut()
+                        .context("Для слоя анимации нужен скелет")?;
+                    Arc::make_mut(rig).layers = layers;
+                }
             }
             let mut last = None;
             for (index, detail) in details {

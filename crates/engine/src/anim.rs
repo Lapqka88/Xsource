@@ -5,8 +5,11 @@ use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use vformats::mdl::{Mdl, Vtx, Vvd};
+#[path = "anim_layers.rs"]
+pub(crate) mod layers;
 #[path = "anim_tracks.rs"]
 pub(crate) mod tracks;
+pub use layers::{SequenceLayer, SequenceLayers};
 
 const MSTUDIOSEQDESC_BYTES: usize = 212;
 const MSTUDIOPOSEPARAM_BYTES: usize = 20;
@@ -59,6 +62,8 @@ pub struct SkinVertex {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SkeletonData {
     pub bones: Vec<Bone>,
+    #[serde(skip)]
+    pub layers: SequenceLayers,
     pub clips: Vec<AnimationClip>,
     pub sequences: Vec<SequenceInfo>,
     pub vertices: Vec<SkinVertex>,
@@ -506,6 +511,7 @@ pub(crate) fn assemble_model(
     ensure!(!mesh.indices.is_empty(), "Empty skinned MDL");
     let skel = SkeletonData {
         bones,
+        layers: layers::read(raw_mdl, &sequences, mdl.bones.len(), |_| true),
         clips,
         sequences,
         vertices: skin_verts,
@@ -530,6 +536,16 @@ pub struct AnimPlayer {
     pub blend_weight: f32,
     pub blend_duration: f32,
     pub pose_params: Vec<(String, f32)>,
+}
+
+/// A time sample owned by the scene timeline. Gestures only affect bones
+/// present in the clip, leaving unkeyed joints in the underlying pose.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MotionLayer {
+    pub sequence: usize,
+    pub time: f32,
+    pub weight: f32,
+    pub gesture: bool,
 }
 
 impl AnimPlayer {
@@ -591,7 +607,7 @@ impl AnimPlayer {
             .map(|(_, v)| *v)
     }
 
-    fn sequence_duration(skel: &SkeletonData, seq_idx: usize) -> f32 {
+    pub(crate) fn sequence_duration(skel: &SkeletonData, seq_idx: usize) -> f32 {
         let Some(seq) = skel.sequences.get(seq_idx) else {
             return 0.0;
         };
@@ -743,6 +759,10 @@ impl AnimPlayer {
     }
 
     pub fn sample_bone_matrices(&self, skel: &SkeletonData) -> Vec<Mat4> {
+        self.sample_layers(skel, &[])
+    }
+
+    pub(crate) fn sample_layers(&self, skel: &SkeletonData, layers: &[MotionLayer]) -> Vec<Mat4> {
         let count = skel.bones.len();
         if count == 0 {
             return Vec::new();
@@ -762,6 +782,45 @@ impl AnimPlayer {
             }
         }
 
+        skel.apply_layers(self.sequence, self.time, 1., &mut cur);
+        // Blend in local space before constructing the hierarchy. Skinning the
+        // mesh once avoids both double transforms and vertex-space distortion.
+        let mut overlay = Vec::new();
+        for layer in layers {
+            let Some(clip) = skel
+                .sequences
+                .get(layer.sequence)
+                .and_then(|seq| skel.clips.get(seq.clip_index as usize))
+            else {
+                continue;
+            };
+            let weight = layer.weight.clamp(0., 1.);
+            if weight <= 0. {
+                continue;
+            }
+            if clip.tracks.is_empty() {
+                skel.apply_layers(layer.sequence, layer.time, weight, &mut cur);
+                continue;
+            }
+            self.sample_sequence_locals(skel, layer.sequence, layer.time, &mut overlay);
+            let mut mix_joint = |i: usize| {
+                let (Some(current), Some(pose)) = (cur.get_mut(i), overlay.get(i)) else {
+                    return;
+                };
+                current.0 = current.0.lerp(pose.0, weight);
+                current.1 = current.1.slerp(pose.1, weight);
+            };
+            if layer.gesture {
+                for track in &clip.tracks {
+                    mix_joint(usize::from(track.bone));
+                }
+            } else {
+                for i in 0..count {
+                    mix_joint(i);
+                }
+            }
+            skel.apply_layers(layer.sequence, layer.time, weight, &mut cur);
+        }
         let mut world = Vec::with_capacity(count);
         let mut skin = Vec::with_capacity(count);
         for (i, bone) in skel.bones.iter().enumerate() {

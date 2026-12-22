@@ -1,5 +1,8 @@
 //! Headless first-person play simulation, Source 1 Entity I/O runtime and prop physics.
 pub(crate) mod collision;
+mod direction;
+pub use direction::ChoreographyCoverage;
+use direction::{Focus, MotionCue, SceneTarget};
 mod equipment;
 mod gear;
 pub use equipment::HeldView;
@@ -7,7 +10,7 @@ mod locomotion;
 mod templates;
 use crate::{
     Bounds, Camera, Entity, Kind, Scene, Vec3,
-    anim::{AnimPlayer, skin_mesh},
+    anim::{AnimPlayer, MotionLayer, skin_mesh},
     audio::AudioMixer,
     choreo::{ChoreoEventKind, ChoreoScene, parse_vcd},
     io::{
@@ -222,6 +225,7 @@ struct AnimEntityState {
     hold_at_end: bool,
     begun_fired: bool,
     intent: Option<NpcAnimIntent>,
+    layers: Vec<MotionLayer>,
 }
 
 #[derive(Clone, Debug)]
@@ -230,12 +234,14 @@ struct ChoreoRuntime {
     scene_file: String,
     scene_data: Option<ChoreoScene>,
     targets: [Option<String>; 8],
+    activator: Option<usize>,
     playing: bool,
     paused: bool,
     time: f32,
     next_event: usize,
     active_moves: Vec<(usize, Vec3, f32)>,
-    active_looks: Vec<(usize, Vec3)>,
+    active_looks: Vec<Focus>,
+    motions: Vec<MotionCue>,
 }
 
 #[derive(Clone, Debug)]
@@ -368,6 +374,7 @@ pub struct Simulation {
     sparks: Vec<SparkState>,
     anims: Vec<AnimEntityState>,
     choreos: Vec<ChoreoRuntime>,
+    directed: HashSet<usize>,
     scripted_seqs: Vec<ScriptedSeqRuntime>,
     ambients: Vec<AmbientState>,
     soundscapes: Vec<SoundscapeState>,
@@ -583,12 +590,14 @@ impl Simulation {
                             .unwrap_or_default(),
                         scene_data: None,
                         targets,
+                        activator: None,
                         playing: false,
                         paused: false,
                         time: 0.0,
                         next_event: 0,
                         active_moves: Vec::new(),
                         active_looks: Vec::new(),
+                        motions: Vec::new(),
                     });
                 }
                 "scripted_sequence" => {
@@ -695,6 +704,7 @@ impl Simulation {
             sparks,
             anims: Vec::new(),
             choreos,
+            directed: HashSet::new(),
             scripted_seqs,
             ambients,
             soundscapes,
@@ -1001,6 +1011,7 @@ impl Simulation {
                 hold_at_end,
                 begun_fired: false,
                 intent: None,
+                layers: Vec::new(),
             });
         }
 
@@ -1209,6 +1220,7 @@ impl Simulation {
         self.update_parents(scene);
         self.update_choreos(scene, dt);
         self.update_scripted_seqs(scene, dt);
+        self.direct_actors();
         self.update_npcs(scene, dt);
         self.update_anims(scene, dt);
         self.update_audio_world(scene, dt);
@@ -2742,6 +2754,8 @@ impl Simulation {
                                 ch.scene_data = Some(parsed);
                             }
                             ch.playing = true;
+                            ch.activator = activator;
+                            ch.motions.clear();
                             ch.paused = false;
                             ch.time = 0.0;
                             ch.next_event = 0;
@@ -2754,6 +2768,7 @@ impl Simulation {
                         "resume" => ch.paused = false,
                         "cancel" | "cancelatnextinterrupt" if ch.playing => {
                             ch.playing = false;
+                            ch.motions.clear();
                             ch.paused = false;
                             ch.active_moves.clear();
                             ch.active_looks.clear();
@@ -2770,7 +2785,7 @@ impl Simulation {
                         "beginsequence" | "movetoposition" => {
                             let actor_name = self.scripted_seqs[ss_idx].actor_name.clone();
                             let move_to = self.scripted_seqs[ss_idx].move_to;
-                            let actor = self.resolve_actor(scene, &actor_name, &[]);
+                            let actor = self.resolve_actor(scene, &actor_name, None);
                             if let Some(aid) = actor {
                                 self.npcs.set_scripted(aid, true);
                                 if move_to == 4 {
@@ -2836,7 +2851,7 @@ impl Simulation {
                             } else {
                                 src_name
                                     .as_deref()
-                                    .and_then(|sn| self.resolve_actor(scene, sn, &[]))
+                                    .and_then(|sn| self.resolve_actor(scene, sn, None))
                                     .map(|aid| scene.entities[aid].pos)
                                     .or_else(|| scene.entities.get(id).map(|e| e.pos))
                             };
@@ -2921,7 +2936,7 @@ impl Simulation {
                     {
                         let looping = skel.sequences[seq].looping && !self.anims[a_idx].hold_at_end;
                         self.anims[a_idx].player.set_sequence(seq, looping, 0.2);
-                        self.anims[a_idx].begun_fired = false;
+                        self.anims[a_idx].begun_fired = true;
                         self.io
                             .fire_output(id, "OnAnimationBegun", activator, self.time, None);
                     }
@@ -2956,43 +2971,6 @@ impl Simulation {
                 _ => {}
             }
         }
-    }
-
-    fn resolve_actor(
-        &self,
-        scene: &Scene,
-        name: &str,
-        targets: &[Option<String>],
-    ) -> Option<usize> {
-        let needle = name.trim();
-        if needle.is_empty() {
-            return None;
-        }
-        for slot in targets.iter().flatten() {
-            if let TargetResolution::Entities(found) = resolve_targets(scene, slot, None, None)
-                && let Some(&id) = found.first()
-            {
-                let e = &scene.entities[id];
-                let class = e.property("classname").unwrap_or("").to_ascii_lowercase();
-                if entity_targetname(e).eq_ignore_ascii_case(needle)
-                    || e.name.eq_ignore_ascii_case(needle)
-                    || class == needle.to_ascii_lowercase()
-                    || class == format!("npc_{}", needle.to_ascii_lowercase())
-                {
-                    return Some(id);
-                }
-            }
-        }
-        if let TargetResolution::Entities(found) = resolve_targets(scene, needle, None, None)
-            && let Some(&id) = found.first()
-        {
-            return Some(id);
-        }
-        let npc_class = format!("npc_{}", needle.to_ascii_lowercase());
-        scene.entities.iter().position(|e| {
-            e.property("classname")
-                .is_some_and(|c| c.eq_ignore_ascii_case(&npc_class))
-        })
     }
 
     fn set_entity_animation(&mut self, scene: &Scene, entity_id: usize, seq_name: &str) {
@@ -3076,7 +3054,7 @@ impl Simulation {
                 begun_events.push(a.entity);
             }
             let finished = a.player.advance(dt, &skel);
-            let mats = a.player.sample_bone_matrices(&skel);
+            let mats = a.player.sample_layers(&skel, &a.layers);
             let mesh = Arc::make_mut(mesh_arc);
             mesh.bounds = skin_mesh(&skel, &mats, &mut mesh.vertices);
             mesh.version = mesh.version.wrapping_add(1);
@@ -3113,7 +3091,12 @@ impl Simulation {
             self.choreos[idx].time += dt;
             let ch_entity = self.choreos[idx].entity;
             let ch_time = self.choreos[idx].time;
-            let targets = self.choreos[idx].targets.clone();
+            self.choreos[idx]
+                .motions
+                .retain(|cue| cue.end > ch_time && !self.killed.contains(&cue.actor));
+            self.choreos[idx]
+                .active_looks
+                .retain(|look| look.until > ch_time && !self.killed.contains(&look.actor));
             let mut to_dispatch = Vec::new();
             let mut duration = 0.0f32;
 
@@ -3128,39 +3111,62 @@ impl Simulation {
             }
 
             for ev in to_dispatch {
-                let actor_id = self.resolve_actor(scene, &ev.actor, &targets);
+                let actor_id = self.resolve_actor(scene, &ev.actor, Some(&self.choreos[idx]));
                 match ev.kind {
                     ChoreoEventKind::Speak => {
                         let pos = actor_id.map(|id| scene.entities[id].pos);
-                        let speaker = (!ev.actor.is_empty()).then_some(ev.actor.as_str());
+                        let speaker = (!ev.actor.is_empty() && !ev.actor.starts_with('!'))
+                            .then_some(ev.actor.as_str());
                         self.play_sound_ref(
                             scene, &ev.param, pos, actor_id, 1.0, 1.0, 1250.0, false, speaker,
                         );
                     }
                     ChoreoEventKind::Sequence | ChoreoEventKind::Gesture => {
-                        if let Some(aid) = actor_id {
-                            self.set_entity_animation(scene, aid, &ev.param);
+                        if let Some(aid) = actor_id
+                            && let Some(cue) = Self::motion_cue(scene, aid, &ev)
+                            && cue.end > ch_time
+                        {
+                            let motions = &mut self.choreos[idx].motions;
+                            // Keep independent head and hand gestures together.
+                            // A second full-body sequence replaces its predecessor.
+                            motions.retain(|m| {
+                                m.actor != aid
+                                    || (m.gesture != cue.gesture)
+                                    || (cue.gesture && m.sequence != cue.sequence)
+                            });
+                            if motions
+                                .iter()
+                                .filter(|m| m.actor == aid && m.gesture)
+                                .count()
+                                >= 8
+                                && cue.gesture
+                                && let Some(i) =
+                                    motions.iter().position(|m| m.actor == aid && m.gesture)
+                            {
+                                motions.remove(i);
+                            }
+                            motions.push(cue);
                         }
                     }
                     ChoreoEventKind::LookAt | ChoreoEventKind::Face => {
-                        if let Some(aid) = actor_id {
-                            let target_pos = if ev.param.eq_ignore_ascii_case("!player")
-                                || ev.param.is_empty()
-                            {
-                                Some(self.player_pos + Vec3::Z * self.eye_height)
-                            } else {
-                                self.resolve_actor(scene, &ev.param, &targets)
-                                    .map(|tid| scene.entities[tid].pos)
-                            };
-                            if let Some(tp) = target_pos {
-                                self.choreos[idx].active_looks.retain(|(id, _)| *id != aid);
-                                self.choreos[idx].active_looks.push((aid, tp));
-                            }
+                        if let Some(actor) = actor_id
+                            && let Some(target) = self.focus_target(scene, &ev.param, idx)
+                        {
+                            let until = if ev.end > ev.start { ev.end } else { duration };
+                            self.choreos[idx]
+                                .active_looks
+                                .retain(|look| look.actor != actor);
+                            self.choreos[idx].active_looks.push(Focus {
+                                actor,
+                                target,
+                                until,
+                            });
                         }
                     }
                     ChoreoEventKind::MoveTo => {
                         if let Some(aid) = actor_id
-                            && let Some(tid) = self.resolve_actor(scene, &ev.param, &targets)
+                            && let Some(tid) =
+                                self.resolve_actor(scene, &ev.param, Some(&self.choreos[idx]))
                         {
                             let speed = if ev.param2.eq_ignore_ascii_case("run") {
                                 160.0
@@ -3188,6 +3194,9 @@ impl Simulation {
             let mut keep_moves = Vec::new();
             let moves = std::mem::take(&mut self.choreos[idx].active_moves);
             for (aid, dest, speed) in moves {
+                if self.killed.contains(&aid) {
+                    continue;
+                }
                 if let Some(ent) = scene.entities.get_mut(aid) {
                     let delta = dest - ent.pos;
                     let flat = Vec3::new(delta.x, delta.y, 0.0);
@@ -3207,9 +3216,13 @@ impl Simulation {
             self.choreos[idx].active_moves = keep_moves;
 
             // Advance active LookAt / Face targets.
-            let looks = self.choreos[idx].active_looks.clone();
-            for (aid, target_pos) in looks {
-                if let Some(ent) = scene.entities.get_mut(aid) {
+            for focus in &self.choreos[idx].active_looks {
+                let target_pos = match focus.target {
+                    SceneTarget::Player => self.player_pos + Vec3::Z * self.eye_height,
+                    SceneTarget::Entity(id) if !self.killed.contains(&id) => scene.entities[id].pos,
+                    _ => continue,
+                };
+                if let Some(ent) = scene.entities.get_mut(focus.actor) {
                     let d = target_pos - ent.pos;
                     if d.x.abs() > 1e-3 || d.y.abs() > 1e-3 {
                         let target_yaw = d.y.atan2(d.x).to_degrees();
@@ -3220,11 +3233,19 @@ impl Simulation {
                 }
             }
 
-            if ch_time >= duration + 1e-4 && self.choreos[idx].active_moves.is_empty() {
+            if ch_time >= duration + 1e-4
+                && self.choreos[idx].active_moves.is_empty()
+                && self.choreos[idx].motions.is_empty()
+            {
                 self.choreos[idx].playing = false;
                 self.choreos[idx].active_looks.clear();
-                self.io
-                    .fire_output(ch_entity, "OnCompletion", None, self.time, None);
+                self.io.fire_output(
+                    ch_entity,
+                    "OnCompletion",
+                    self.choreos[idx].activator,
+                    self.time,
+                    None,
+                );
             }
         }
     }
@@ -3303,7 +3324,7 @@ impl Simulation {
             let pos = a
                 .source_name
                 .as_deref()
-                .and_then(|sn| self.resolve_actor(scene, sn, &[]))
+                .and_then(|sn| self.resolve_actor(scene, sn, None))
                 .map(|aid| scene.entities[aid].pos)
                 .or_else(|| scene.entities.get(a.entity).map(|e| e.pos));
             if let Some(p) = pos {

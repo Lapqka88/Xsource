@@ -121,6 +121,7 @@ fn make_rigged_mesh() -> Mesh {
         },
         skeleton: Some(Arc::new(SkeletonData {
             bones,
+            layers: Default::default(),
             clips,
             sequences,
             vertices: skin_verts,
@@ -354,6 +355,128 @@ fn skeletal_animation_skinning_blending_and_pose_params() {
         (pos.y - 20.0).abs() < 0.5,
         "pose param blend mismatch: {pos:?}"
     );
+}
+
+#[test]
+fn composite_motion_roundtrip_preserves_mask_time_and_local_pose() {
+    use xsource::anim::SequenceLayer;
+    let mut scene = Scene::new("layer test");
+    let mut mesh = make_rigged_mesh();
+    let rig = Arc::make_mut(mesh.skeleton.as_mut().unwrap());
+    rig.clips[0].tracks.clear();
+    rig.layers.insert(
+        0,
+        vec![SequenceLayer {
+            clip: 1,
+            curve: [0.; 4],
+            weights: vec![0., 0.5],
+            flags: 0,
+            additive: true,
+        }],
+    );
+    let id = scene.meshes.len();
+    scene.meshes.push(Arc::new(mesh));
+    let path = std::env::temp_dir().join(format!("xsource-layers-{}.xscene", std::process::id()));
+    scene.save(&path).unwrap();
+    assert_eq!(&fs::read(&path).unwrap()[..4], b"XSC5");
+    let mut loaded = Scene::load(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    let rig = Arc::make_mut(
+        Arc::make_mut(&mut loaded.meshes[id])
+            .skeleton
+            .as_mut()
+            .unwrap(),
+    );
+    let mut player = AnimPlayer::new(0, true);
+    player.time = 0.05;
+    let pose = player.sample_bone_matrices(rig);
+    assert_eq!(pose[0], Mat4::IDENTITY);
+    assert!((pose[1].transform_point3(Vec3::ZERO).z - 10.).abs() < 0.001);
+    rig.layers.get_mut(&0).unwrap()[0].clip = u32::MAX;
+    assert!(loaded.validate().is_err());
+}
+
+#[test]
+fn slotted_actors_track_live_targets_pause_and_release_their_pose() {
+    let mut scene = Scene::new("roles");
+    let mesh = scene.meshes.len();
+    scene.meshes.push(Arc::new(make_rigged_mesh()));
+    let mut performer = Entity::new("actor", Kind::Point, Vec3::ZERO);
+    performer.mesh = Some(mesh);
+    prop(&mut performer, "targetname", "actor");
+    prop(&mut performer, "classname", "prop_dynamic");
+    prop(&mut performer, "DefaultAnim", "idle");
+    scene.entities.push(performer);
+    let mut mark = Entity::new("mark", Kind::Point, Vec3::X * 40.);
+    prop(&mut mark, "targetname", "mark");
+    scene.entities.push(mark);
+    let mut director = Entity::new("director", Kind::Point, Vec3::ZERO);
+    for (k, v) in [
+        ("classname", "logic_choreographed_scene"),
+        ("targetname", "director"),
+        ("target1", "actor"),
+        ("Target8", "mark"),
+        ("SceneFile", "scenes/slots.vcd"),
+    ] {
+        prop(&mut director, k, v);
+    }
+    scene.entities.push(director);
+    scene.vcd_scenes.insert(
+        "scenes/slots.vcd".into(),
+        r#"
+        actor "!tArGeT1" {
+            channel "body" {
+                event gesture "wave" { time 0.0 1.0 param "wave" }
+                event face "look" { time 0.0 0.50 param "!Target8" }
+            }
+        }
+        actor "!target0" { event sequence "invalid" { time 0 1 param "wave" } }
+        actor "!target9" { event sequence "invalid" { time 0 1 param "wave" } }
+        actor "!activator" { event gesture "test" { time 0.9 1 param "wave" } }
+    "#
+        .into(),
+    );
+    let mut sim = Simulation::start(&scene);
+    let signal = |sim: &mut Simulation, input: &str| {
+        sim.io.schedule(xsource::io::PendingEvent {
+            fire_at: sim.time,
+            seq: 0,
+            activator: Some(0),
+            caller: None,
+            target: "director".into(),
+            input: input.into(),
+            param: String::new(),
+        })
+    };
+    let advance = |sim: &mut Simulation, scene: &mut Scene, n: usize| {
+        for _ in 0..n {
+            sim.step(scene, PlayerInput::default(), 1. / 60.);
+        }
+    };
+    signal(&mut sim, "Start");
+    advance(&mut sim, &mut scene, 12);
+    let stats = sim.choreography_coverage(&scene);
+    assert_eq!(
+        (stats.roles, stats.bound, stats.motions, stats.animated),
+        (5, 3, 4, 2)
+    );
+    let z = |scene: &Scene| scene.meshes[mesh].vertices[0].pos.z;
+    assert!((z(&scene) - 8.).abs() < 1.);
+    signal(&mut sim, "Pause");
+    advance(&mut sim, &mut scene, 15);
+    assert!((z(&scene) - 8.).abs() < 1.);
+    scene.entities[1].pos = Vec3::Y * 100.;
+    signal(&mut sim, "Resume");
+    advance(&mut sim, &mut scene, 24);
+    let yaw = scene.entities[0].angles.y;
+    assert!((45.0..60.0).contains(&yaw), "live yaw {yaw}");
+    assert!((z(&scene) - 24.).abs() < 1.);
+    scene.entities[1].pos = -Vec3::X * 100.;
+    advance(&mut sim, &mut scene, 8);
+    assert_eq!(scene.entities[0].angles.y, yaw);
+    signal(&mut sim, "Cancel");
+    advance(&mut sim, &mut scene, 2);
+    assert!(z(&scene).abs() < 0.01);
 }
 
 #[test]

@@ -33,6 +33,65 @@ fn dependencies(fs: &Content, key: &str, seen: &mut HashSet<String>) -> Result<(
         word(188),
         word(352)
     );
+    if let Ok(filter) = env::var("XSOURCE_RIG_FILTER") {
+        let seqs = xsource::anim::parse_mdl_sequences(&data, word(180).min(4096));
+        let external = fs
+            .read(&format!("{}.ani", key.trim_end_matches(".mdl")))
+            .ok();
+        for (i, s) in seqs
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                filter
+                    .split(',')
+                    .any(|needle| s.name.eq_ignore_ascii_case(needle))
+            })
+            .take(32)
+        {
+            let desc = word(184) + s.clip_index as usize * 100;
+            let block = word(desc + 52);
+            let offset = word(desc + 56);
+            let at = word(356) + block * 8;
+            let first = if block == 0 {
+                data.get(desc + offset..)
+            } else {
+                external.as_deref().and_then(|b| b.get(word(at) + offset..))
+            }
+            .and_then(|b| b.get(..8));
+            println!(
+                "  {i} {} flags={:x} clip={} frames={} flags={:x} block={block} offset={offset} external={} channels={first:?} sections={}/{}",
+                s.name,
+                word(word(192) + i * 212 + 12),
+                s.clip_index,
+                word(desc + 16),
+                word(desc + 12),
+                external.as_ref().map_or(0, Vec::len),
+                word(desc + 80),
+                word(desc + 84)
+            );
+            let seq = word(192) + i * 212;
+            for j in 0..word(seq + 148).min(16) {
+                let base = seq + word(seq + 152) + 24 * j;
+                let child = word(base) & 0xffff;
+                let curve: Vec<_> = (0..4)
+                    .map(|k| {
+                        data.get(base + 8 + 4 * k..base + 12 + 4 * k)
+                            .map_or(0., |s| f32::from_le_bytes(s.try_into().unwrap()))
+                    })
+                    .collect();
+                if let Some(c) = seqs.get(child) {
+                    println!(
+                        "    layer {child} {} clip={} flags={:x} seqflags={:x} frames={} curve={curve:?}",
+                        c.name,
+                        c.clip_index,
+                        word(base + 4),
+                        word(word(192) + child * 212 + 12),
+                        word(word(184) + c.clip_index as usize * 100 + 16)
+                    );
+                }
+            }
+        }
+    }
     for k in includes {
         if fs.exists(&k) {
             dependencies(fs, &k, seen)?;

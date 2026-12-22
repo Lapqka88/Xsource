@@ -10,6 +10,12 @@ pub(super) struct Template {
     emitted: bool,
 }
 impl Simulation {
+    pub(super) fn dormant_actor(&self, id: usize) -> bool {
+        self.templates
+            .iter()
+            .any(|t| !t.keep && !t.emitted && t.items.iter().any(|(source, _)| *source == id))
+    }
+
     pub(super) fn prepare_templates(&mut self, scene: &mut Scene) {
         let mut total = 0;
         for (id, e) in scene.entities.iter().enumerate() {

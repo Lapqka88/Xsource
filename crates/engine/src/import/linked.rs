@@ -67,7 +67,8 @@ fn include_paths(data: &[u8]) -> Vec<String> {
 struct Library {
     names: Vec<String>,
     clips: Vec<AnimationClip>,
-    sequences: Vec<SequenceInfo>,
+    sequences: Vec<(usize, SequenceInfo)>,
+    layers: anim::SequenceLayers,
     includes: Vec<String>,
 }
 impl Library {
@@ -79,16 +80,29 @@ impl Library {
         raw[180..188].fill(0);
         let model = mdl::parse_mdl(&raw, &Limits::default()).ok()?;
         raw[180..188].copy_from_slice(&slice);
-        let mut sequences = anim::parse_mdl_sequences(&raw, anim_count);
+        let all = anim::parse_mdl_sequences(&raw, anim_count);
         let mut activities = HashSet::new();
-        sequences.retain(|s| {
-            let name = s.name.trim_start_matches('@').to_ascii_lowercase();
-            let activity = s.activity.to_ascii_lowercase();
-            names.contains(&name)
-                || STATES.contains(&name.as_str())
-                || (ACTIVITIES.contains(&activity.as_str()) && activities.insert(activity))
-        });
-        let requested: HashSet<_> = sequences.iter().map(|s| s.clip_index as usize).collect();
+        let wanted: Vec<bool> = all
+            .iter()
+            .map(|s| {
+                let name = s.name.trim_start_matches('@').to_ascii_lowercase();
+                let activity = s.activity.to_ascii_lowercase();
+                names.contains(&name)
+                    || STATES.contains(&name.as_str())
+                    || (ACTIVITIES.contains(&activity.as_str()) && activities.insert(activity))
+            })
+            .collect();
+        let layers = anim::layers::read(&raw, &all, model.bones.len(), |i| wanted[i]);
+        let sequences: Vec<_> = all
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| wanted[*i])
+            .collect();
+        let requested: HashSet<_> = sequences
+            .iter()
+            .map(|(_, s)| s.clip_index as usize)
+            .chain(layers.values().flatten().map(|l| l.clip as usize))
+            .collect();
         let external = if !requested.is_empty() && u32_at(&raw, 352).unwrap_or(0) > 0 {
             fs.read(&format!("{}.ani", path.trim_end_matches(".mdl")))
                 .ok()
@@ -107,6 +121,7 @@ impl Library {
             names,
             clips,
             sequences,
+            layers,
             includes,
         })
     }
@@ -128,14 +143,18 @@ impl Library {
             .iter()
             .map(|s| s.name.to_ascii_lowercase())
             .collect();
-        for source in &self.sequences {
+        let mut remapped = HashMap::new();
+        for (source_id, source) in &self.sequences {
             if rig.sequences.len() >= 4096 || *budget == 0 {
                 break;
             }
             let Some(clip) = self.clips.get(source.clip_index as usize) else {
                 continue;
             };
-            if clip.tracks.is_empty() || existing.contains(&source.name.to_ascii_lowercase()) {
+            let child_layers = self.layers.get(&(*source_id as u32));
+            if (clip.tracks.is_empty() && child_layers.is_none())
+                || existing.contains(&source.name.to_ascii_lowercase())
+            {
                 continue;
             }
             let cost = clip
@@ -154,10 +173,54 @@ impl Library {
                 t.bone = id;
                 true
             });
-            if local.tracks.is_empty() {
+            let mut layers = Vec::new();
+            for layer in child_layers.into_iter().flatten() {
+                let Some(child) = self.clips.get(layer.clip as usize) else {
+                    continue;
+                };
+                if child.tracks.is_empty() {
+                    continue;
+                }
+                let mut linked = layer.clone();
+                linked.weights = vec![0.; rig.bones.len()];
+                for (index, &to) in mapping.iter().enumerate() {
+                    if let Some(to) = to {
+                        linked.weights[to as usize] = layer.weights[index];
+                    }
+                }
+                if let Some(&id) = remapped.get(&layer.clip) {
+                    linked.clip = id;
+                } else {
+                    let mut converted = child.clone();
+                    converted.tracks.retain_mut(|tr| {
+                        let Some(&Some(bone)) = mapping.get(tr.bone as usize) else {
+                            return false;
+                        };
+                        tr.bone = bone;
+                        true
+                    });
+                    let weight = converted
+                        .tracks
+                        .iter()
+                        .map(|tr| tr.positions.len().max(tr.rotations.len()))
+                        .sum::<usize>();
+                    if weight == 0 || weight > *budget - cost || rig.clips.len() >= 8192 {
+                        continue;
+                    }
+                    *budget -= weight;
+                    linked.clip = rig.clips.len() as u32;
+                    remapped.insert(layer.clip, linked.clip);
+                    rig.clips.push(converted);
+                }
+                layers.push(linked);
+            }
+            if local.tracks.is_empty() && layers.is_empty() {
                 continue;
             }
             let mut seq = source.clone();
+            if !layers.is_empty() {
+                rig.layers.insert(rig.sequences.len() as u32, layers);
+            }
             seq.clip_index = rig.clips.len() as u32;
             seq.blend_clips = vec![seq.clip_index];
             existing.insert(seq.name.to_ascii_lowercase());
