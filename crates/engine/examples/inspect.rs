@@ -51,6 +51,27 @@ fn main() -> Result<()> {
                 .sum::<usize>()
         );
     }
+    if !s.vcd_scenes.is_empty() {
+        let mut events = 0;
+        let mut tracks = 0;
+        let mut samples = 0;
+        for text in s.vcd_scenes.values() {
+            if let Ok(clip) = xsource::choreo::parse_vcd(text) {
+                for e in clip.events {
+                    if !e.flexes.is_empty() {
+                        events += 1;
+                    }
+                    tracks += e.flexes.len();
+                    samples += e
+                        .flexes
+                        .iter()
+                        .map(|f| f.values.len() + f.balance.len())
+                        .sum::<usize>();
+                }
+            }
+        }
+        println!("Мимика VCD  •  событий {events}  •  дорожек {tracks}  •  ключей {samples}");
+    }
     for note in s.notes {
         println!("{note}");
     }

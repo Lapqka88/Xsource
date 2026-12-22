@@ -209,6 +209,36 @@ impl FaceRig {
 fn usize_at(data: &[u8], at: usize) -> Option<usize> {
     usize::try_from(read_i32_le(data, at)?).ok()
 }
+
+// Eyelid contours are driven by a weighted height, not by the raw
+// controller value. The middle target is typically far from zero.
+fn lid_expression(data: &[u8], eye: usize, lid: usize, shapes: usize) -> Option<Expression> {
+    let id = |at| usize_at(data, at).filter(|&i| i < shapes).map(|i| i as u16);
+    let shape = id(eye + 116 + lid * 4)?;
+    let mut terms = Vec::with_capacity(11);
+    for i in 0..3 {
+        let k = 12 * lid + 4 * i;
+        let source = id(eye + 68 + k)?;
+        if source == shape {
+            return None;
+        }
+        let height = read_f32_le(data, eye + 92 + k).filter(|v| v.abs() <= 16.)?;
+        terms.extend([Term::Weight(source), Term::Scalar(height), Term::Product]);
+        if i > 0 {
+            terms.push(Term::Plus);
+        }
+    }
+    Some(Expression { shape, terms })
+}
+
+fn component(raw: [u8; 2], scale: Option<f32>) -> f32 {
+    // Older MDLs use binary16. Treating their sign bit as the sign
+    // of a fixed-point displacement can move vertices across the head.
+    match scale {
+        Some(scale) => i16::from_le_bytes(raw) as f32 * scale,
+        None => half::f16::from_le_bytes(raw).to_f32(),
+    }
+}
 fn name(data: &[u8], base: usize, offset: usize) -> Option<String> {
     read_rel_cstr(data, base, read_i32_le(data, base + offset)?).map(|s| s.to_ascii_lowercase())
 }
@@ -242,7 +272,7 @@ fn expression(data: &[u8], base: usize) -> Option<Expression> {
 
 pub(super) struct Reader<'a> {
     data: &'a [u8],
-    scale: f32,
+    scale: Option<f32>,
     left: usize,
     rig: FaceRig,
 }
@@ -258,9 +288,9 @@ impl<'a> Reader<'a> {
             return None;
         }
         let scale = if read_i32_le(data, 152)? & FIXED_SCALE != 0 {
-            read_f32_le(data, 392).filter(|v| (1e-8..=0.01).contains(v))?
+            Some(read_f32_le(data, 392).filter(|v| (1e-8..=0.01).contains(v))?)
         } else {
-            1. / 4096.
+            None
         };
         let mut rig = FaceRig::default();
         for i in 0..shapes {
@@ -302,6 +332,21 @@ impl<'a> Reader<'a> {
         let mesh = model
             .checked_add(n(model + 76)?)?
             .checked_add(index.checked_mul(116)?)?;
+        if index == 0
+            && let Some(eyes) = model.checked_add(n(model + 104)?)
+        {
+            for i in 0..n(model + 100)?.min(16) {
+                for lid in 0..2 {
+                    if let Some(expr) =
+                        lid_expression(data, eyes + 172 * i, lid, self.rig.shapes.len())
+                        && self.rig.expressions.len() < MAX_SHAPES
+                        && !self.rig.expressions.iter().any(|x| x.shape == expr.shape)
+                    {
+                        self.rig.expressions.push(expr);
+                    }
+                }
+            }
+        }
         let count = n(mesh + 16)?;
         if count > MAX_SHAPES || count > MAX_PATCHES - self.rig.patches.len() {
             return None;
@@ -335,7 +380,7 @@ impl<'a> Reader<'a> {
                 let Some(&vertex) = map.get(&base.checked_add(local)?) else {
                     continue;
                 };
-                let f = |j: usize| i16::from_le_bytes([bytes[j], bytes[j + 1]]) as f32 * self.scale;
+                let f = |j: usize| component([bytes[j], bytes[j + 1]], self.scale);
                 let vec = |j| Vec3::new(f(j), f(j + 2), f(j + 4));
                 deltas.push(Delta {
                     vertex,
@@ -358,5 +403,32 @@ impl<'a> Reader<'a> {
     pub(super) fn finish(self, vertices: usize) -> Option<FaceRig> {
         self.rig.validate(vertices).ok()?;
         (!self.rig.patches.is_empty()).then_some(self.rig)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn old_and_fixed_point_models_decode_to_the_same_signed_displacement() {
+        for v in [-0.25f32, 0., 0.375] {
+            let old = half::f16::from_f32(v).to_le_bytes();
+            let fixed = ((v * 4096.) as i16).to_le_bytes();
+            assert_eq!(component(old, None), v);
+            assert_eq!(component(fixed, Some(1. / 4096.)), v);
+        }
+    }
+    #[test]
+    fn eyes_use_authored_neutral_height_and_blink_targets() {
+        let mut data = [0u8; 172];
+        for (i, height) in [-0.2f32, 0.125, 0.25].into_iter().enumerate() {
+            data[68 + 4 * i..72 + 4 * i].copy_from_slice(&(i as u32 + 1).to_le_bytes());
+            data[92 + 4 * i..96 + 4 * i].copy_from_slice(&height.to_le_bytes());
+        }
+        let rule = lid_expression(&data, 0, 0, 4).unwrap();
+        assert_eq!(rule.sample(&[], &[0., 0., 1., 0.]), Some(0.125));
+        assert_eq!(rule.sample(&[], &[0., 1., 0., 0.]), Some(-0.2));
+        assert_eq!(rule.sample(&[], &[0., 0., 0.5, 0.5]), Some(0.1875));
+        assert!(lid_expression(&data[..120], 0, 1, 4).is_none());
     }
 }

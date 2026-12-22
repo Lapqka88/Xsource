@@ -6,13 +6,14 @@ mod direction;
 pub use direction::ChoreographyCoverage;
 use direction::{Focus, MotionCue, SceneTarget};
 mod equipment;
+mod facial;
 mod gear;
 pub use equipment::HeldView;
 mod locomotion;
 mod templates;
 use crate::{
     Bounds, Camera, Entity, Kind, Scene, Vec3,
-    anim::{AnimPlayer, MotionLayer, skin_mesh},
+    anim::{AnimPlayer, MotionLayer, skin_face},
     audio::AudioMixer,
     choreo::{ChoreoEventKind, ChoreoScene, parse_vcd},
     io::{
@@ -265,6 +266,7 @@ struct PropBody {
 #[derive(Clone, Debug)]
 struct AnimEntityState {
     entity: usize,
+    face: facial::FaceState,
     mesh_id: usize,
     player: AnimPlayer,
     default_anim: String,
@@ -288,6 +290,7 @@ struct ChoreoRuntime {
     next_event: usize,
     active_moves: Vec<(usize, Vec3, f32)>,
     active_looks: Vec<Focus>,
+    facial: Vec<facial::FaceCue>,
     motions: Vec<MotionCue>,
 }
 
@@ -653,6 +656,7 @@ impl Simulation {
                         active_moves: Vec::new(),
                         active_looks: Vec::new(),
                         motions: Vec::new(),
+                        facial: Vec::new(),
                     });
                 }
                 "scripted_sequence" => {
@@ -1084,6 +1088,7 @@ impl Simulation {
             }
             self.anims.push(AnimEntityState {
                 entity: entity_id,
+                face: facial::FaceState::default(),
                 mesh_id,
                 player,
                 default_anim,
@@ -1224,7 +1229,9 @@ impl Simulation {
             .get(&clip_key)
             .map(|c| c.duration.max(2.0))
             .unwrap_or(3.5);
-        self.audio.play(
+        let speech =
+            speaker.is_some() || clip_key.starts_with("vo/") || clip_key.starts_with("sound/vo/");
+        let voice = self.audio.play(
             clip_key,
             pos,
             radius,
@@ -1234,6 +1241,13 @@ impl Simulation {
             looping,
             entity,
         );
+        if speech
+            && !looping
+            && let Some(id) = entity
+            && let Some(a) = self.anims.iter_mut().find(|a| a.entity == id)
+        {
+            a.face.voice = Some(voice);
+        }
 
         if let Some(caption) = scene.captions.get(&lookup) {
             self.push_subtitle(speaker.map(ToOwned::to_owned), caption.clone(), duration);
@@ -2871,6 +2885,7 @@ impl Simulation {
                             ch.playing = true;
                             ch.activator = activator;
                             ch.motions.clear();
+                            ch.facial.clear();
                             ch.paused = false;
                             ch.time = 0.0;
                             ch.next_event = 0;
@@ -2884,6 +2899,7 @@ impl Simulation {
                         "cancel" | "cancelatnextinterrupt" if ch.playing => {
                             ch.playing = false;
                             ch.motions.clear();
+                            ch.facial.clear();
                             ch.paused = false;
                             ch.active_moves.clear();
                             ch.active_looks.clear();
@@ -3154,6 +3170,7 @@ impl Simulation {
     fn update_anims(&mut self, scene: &mut Scene, dt: f32) {
         let mut done_events = Vec::new();
         let mut begun_events = Vec::new();
+        let eye = self.view_cam.map_or(self.player_pos, |v| v.pos);
         for a in &mut self.anims {
             if self.killed.contains(&a.entity) {
                 continue;
@@ -3172,7 +3189,20 @@ impl Simulation {
             if !self.cinematic.seeking {
                 a.pose = a.player.sample_layers(&skel, &a.layers);
                 let mesh = Arc::make_mut(mesh_arc);
-                mesh.bounds = skin_mesh(&skel, &a.pose, &mut mesh.vertices);
+                let face = skel.face.as_ref().filter(|_| {
+                    scene.entities.get(a.entity).is_some_and(|e| {
+                        !e.hidden
+                            && (e.pos.distance_squared(eye) < 1200. * 1200.
+                                || !a.face.layers.is_empty())
+                    })
+                });
+                let weights = face
+                    .map(|face| {
+                        a.face
+                            .sample(face, a.entity, self.time, &self.audio, &scene.audio_clips)
+                    })
+                    .unwrap_or_default();
+                mesh.bounds = skin_face(&skel, &a.pose, &mut mesh.vertices, &weights);
                 mesh.version = mesh.version.wrapping_add(1);
             }
             if finished {
@@ -3212,6 +3242,9 @@ impl Simulation {
                 .motions
                 .retain(|cue| cue.end > ch_time && !self.killed.contains(&cue.actor));
             self.choreos[idx]
+                .facial
+                .retain(|cue| cue.end > ch_time && !self.killed.contains(&cue.actor));
+            self.choreos[idx]
                 .active_looks
                 .retain(|look| look.until > ch_time && !self.killed.contains(&look.actor));
             let mut to_dispatch = Vec::new();
@@ -3229,6 +3262,17 @@ impl Simulation {
 
             for ev in to_dispatch {
                 let actor_id = self.resolve_actor(scene, &ev.actor, Some(&self.choreos[idx]));
+                if let Some(actor) = actor_id
+                    && !ev.flexes.is_empty()
+                    && self.choreos[idx].facial.len() < 128
+                {
+                    self.choreos[idx].facial.push(facial::FaceCue {
+                        actor,
+                        start: ev.start,
+                        end: if ev.end > ev.start { ev.end } else { duration },
+                        tracks: ev.flexes.clone(),
+                    });
+                }
                 match ev.kind {
                     ChoreoEventKind::Speak => {
                         let pos = actor_id.map(|id| scene.entities[id].pos);
@@ -3303,7 +3347,7 @@ impl Simulation {
                         self.io
                             .fire_output(ch_entity, &out_name, actor_id, self.time, None);
                     }
-                    ChoreoEventKind::Generic => {}
+                    ChoreoEventKind::FlexAnimation | ChoreoEventKind::Generic => {}
                 }
             }
 

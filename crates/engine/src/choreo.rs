@@ -1,5 +1,9 @@
 //! Source 1 `.vcd` choreography scene parser.
 use anyhow::{Result, bail, ensure};
+use std::sync::Arc;
+#[path = "choreo_flex.rs"]
+mod flex;
+pub use flex::FlexTrack;
 
 const MAX_VCD_BYTES: usize = 4 * 1024 * 1024;
 const MAX_VCD_DEPTH: usize = 32;
@@ -14,6 +18,7 @@ pub enum ChoreoEventKind {
     Face,
     MoveTo,
     FireTrigger,
+    FlexAnimation,
     Generic,
 }
 
@@ -26,6 +31,7 @@ pub struct ChoreoEvent {
     pub end: f32,
     pub param: String,
     pub param2: String,
+    pub flexes: Arc<[FlexTrack]>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -154,6 +160,7 @@ fn event_kind(name: &str) -> ChoreoEventKind {
         "face" => ChoreoEventKind::Face,
         "moveto" => ChoreoEventKind::MoveTo,
         "firetrigger" => ChoreoEventKind::FireTrigger,
+        "flexanimation" => ChoreoEventKind::FlexAnimation,
         _ => ChoreoEventKind::Generic,
     }
 }
@@ -177,6 +184,7 @@ fn parse_event(cur: &mut Cursor<'_>, actor: &str, depth: usize) -> Result<Option
     let mut end = 0.0f32;
     let mut param = String::new();
     let mut param2 = String::new();
+    let mut flexes = Vec::new();
 
     while let Some(tok) = cur.next() {
         match tok {
@@ -184,6 +192,10 @@ fn parse_event(cur: &mut Cursor<'_>, actor: &str, depth: usize) -> Result<Option
             Tok::Open => cur.skip_block()?,
             Tok::Word(key) => {
                 let lower = key.to_ascii_lowercase();
+                if lower == "flexanimations" {
+                    flex::parse(cur, &mut flexes)?;
+                    continue;
+                }
                 if matches!(cur.peek(), Some(Tok::Open)) {
                     cur.next();
                     cur.skip_block()?;
@@ -243,6 +255,7 @@ fn parse_event(cur: &mut Cursor<'_>, actor: &str, depth: usize) -> Result<Option
         end: end.max(start),
         param,
         param2,
+        flexes: flexes.into(),
     }))
 }
 

@@ -40,16 +40,6 @@ impl<'a> Stream<'a> {
         self.take(stride * count)?;
         Ok(())
     }
-    fn flex(&mut self) -> Result<()> {
-        self.take(2)?;
-        let flags = self.byte()?;
-        self.take(8)?;
-        for _ in 0..if flags & 2 != 0 { 2 } else { 1 } {
-            let count = self.word()? as usize;
-            self.take(count * 7)?;
-        }
-        Ok(())
-    }
 }
 
 struct Record {
@@ -200,6 +190,43 @@ impl<'a> Image<'a> {
         ensure!(out.len() <= MAX_SCENE, "Слишком длинная сцена");
         Ok(Some(out))
     }
+    fn flex(&self, s: &mut Stream<'_>, out: &mut String, enabled: bool) -> Result<()> {
+        let name = self.string(s)?;
+        let flags = s.byte()?;
+        let lo = f32::from_bits(s.int()?);
+        let hi = f32::from_bits(s.int()?);
+        let is_pair = flags & 2 != 0;
+        let active = enabled
+            && flags & 1 != 0
+            && !name.is_empty()
+            && name.len() <= 256
+            && lo.is_finite()
+            && hi.is_finite()
+            && lo <= hi
+            && lo >= -16384.
+            && hi <= 16384.;
+        if active {
+            let combo = if is_pair { "combo" } else { "" };
+            write!(out, "\"{name}\" {combo} range {lo} {hi} ")?;
+        }
+        for _ in 0..if is_pair { 2 } else { 1 } {
+            let count = usize::from(s.word()?);
+            if !active {
+                s.take(count * 7)?;
+                continue;
+            }
+            out.push('{');
+            for _ in 0..count {
+                let time = s.time()?;
+                let value = f32::from(s.byte()?) / 255.;
+                s.word()?; // The first implementation interpolates linearly.
+                write!(out, " {time} {value:.4}")?;
+                ensure!(out.len() <= MAX_SCENE, "Слишком много точек мимики");
+            }
+            out.push_str(" }\n");
+        }
+        Ok(())
+    }
     fn events(&self, s: &mut Stream<'_>, remaining: &mut usize, out: &mut String) -> Result<()> {
         let count = s.byte()? as usize;
         ensure!(count <= *remaining, "Слишком много событий BVCD");
@@ -224,8 +251,9 @@ impl<'a> Image<'a> {
             if s.byte()? != 0 {
                 s.take(4)?;
             }
+            let mut curves = String::new();
             for _ in 0..s.byte()? {
-                s.flex()?;
+                self.flex(s, &mut curves, flags & 8 != 0)?;
             }
             if ty == 5 {
                 s.take(4)?;
@@ -244,11 +272,18 @@ impl<'a> Image<'a> {
                 7 => "sequence",
                 8 => "face",
                 9 => "firetrigger",
+                10 => "flexanimation",
+                _ if !curves.is_empty() => "flexanimation",
                 _ => continue,
+            };
+            let flex = if curves.is_empty() {
+                String::new()
+            } else {
+                format!("flexanimations samples_use_time {{ {curves} }}")
             };
             writeln!(
                 out,
-                "event {kind} \"{name}\" {{ time {start} {end} param \"{param}\" param2 \"{param2}\" }}"
+                "event {kind} \"{name}\" {{ time {start} {end} param \"{param}\" param2 \"{param2}\" {flex} }}"
             )?;
             ensure!(out.len() <= MAX_SCENE, "Слишком длинная сцена");
         }
@@ -305,6 +340,41 @@ mod tests {
         assert_eq!(vcd.duration, 1.2);
         assert!(index.scene("missing.vcd").unwrap().is_none());
     }
+    #[test]
+    fn paired_binary_keys_retain_time_balance_and_enabled_flag() {
+        let image = Image {
+            raw: b"brow\0",
+            pool: vec![0],
+            records: HashMap::new(),
+        };
+        let mut bytes = vec![0, 0, 3];
+        bytes.extend_from_slice(&0f32.to_le_bytes());
+        bytes.extend_from_slice(&1f32.to_le_bytes());
+        for value in [128, 255] {
+            bytes.extend_from_slice(&1u16.to_le_bytes());
+            bytes.extend_from_slice(&0.5f32.to_le_bytes());
+            bytes.extend_from_slice(&[value, 0, 0]);
+        }
+        let mut curve = String::new();
+        image.flex(&mut Stream(&bytes), &mut curve, true).unwrap();
+        let text = format!(
+            "event flexanimation \"cue\" {{ time 0 1 flexanimations samples_use_time {{ {curve} }} }}"
+        );
+        let events = crate::choreo::parse_vcd(&text).unwrap().events;
+        let face = &events[0].flexes[0];
+        assert!((face.value(0.5, "left_brow").unwrap() - 128. / 255.).abs() < 0.001);
+        assert_eq!(face.value(0.5, "right_brow"), Some(0.));
+        bytes[2] = 2;
+        let mut empty = String::new();
+        image.flex(&mut Stream(&bytes), &mut empty, true).unwrap();
+        assert!(empty.is_empty());
+        assert!(
+            image
+                .flex(&mut Stream(&bytes[..bytes.len() - 1]), &mut empty, true)
+                .is_err()
+        );
+    }
+
     #[test]
     fn rejects_truncated_tables_and_oversize_lzma() {
         let bytes = fixture();

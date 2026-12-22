@@ -253,6 +253,7 @@ impl Simulation {
     pub(super) fn direct_actors(&mut self) {
         for a in &mut self.anims {
             a.layers.clear();
+            a.face.layers.clear();
         }
         let mut current = HashSet::new();
         for ch in &self.choreos {
@@ -261,6 +262,15 @@ impl Simulation {
             }
             current.extend(ch.active_looks.iter().map(|l| l.actor));
             current.extend(ch.active_moves.iter().map(|m| m.0));
+            for cue in &ch.facial {
+                if let Some(a) = self.anims.iter_mut().find(|a| a.entity == cue.actor)
+                    && a.face.layers.len() < 16
+                {
+                    a.face
+                        .layers
+                        .push(((ch.time - cue.start).max(0.), cue.tracks.clone()));
+                }
+            }
             for cue in &ch.motions {
                 if !cue.gesture {
                     current.insert(cue.actor);

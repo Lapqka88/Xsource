@@ -179,6 +179,16 @@ fn main() -> Result<()> {
                 .enumerate()
                 .find(|(_, e)| e.property("classname") == Some("cycler_actor"))
             {
+                if let Some(jaw) = sim.facial_control(&scene, id, "jaw_drop") {
+                    let flex = |n| sim.facial_control(&scene, id, n).unwrap_or_default();
+                    println!(
+                        "FACE {:.2} #{id} jaw={jaw:.3} part={:.3} brow={:.3} blink={:.3}",
+                        sim.time,
+                        flex("left_part"),
+                        flex("left_inner_raiser"),
+                        flex("blink")
+                    );
+                }
                 let points = e
                     .mesh
                     .and_then(|m| scene.meshes[m].skeleton.as_ref())

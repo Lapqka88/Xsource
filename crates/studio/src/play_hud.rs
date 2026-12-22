@@ -229,7 +229,11 @@ pub fn draw_play_hud(
                 64.0
             };
         for sub in sim.subtitles.iter().rev() {
-            let text = if let Some(sp) = &sub.speaker {
+            let text = if let Some(sp) = &sub.speaker
+                && !sp.starts_with(['!', '#'])
+                && !sp.contains('_')
+                && sp.chars().any(|c| !c.is_ascii() || c.is_uppercase())
+            {
                 format!("{sp}: {}", sub.text)
             } else {
                 sub.text.clone()

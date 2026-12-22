@@ -57,6 +57,24 @@ fn dependencies(fs: &Content, key: &str, seen: &mut HashSet<String>) -> Result<(
             if count > 0 {
                 for mi in 0..word(m + 72).min(64) {
                     let ma = m + word(m + 76) + mi * 116;
+                    if mi == 0 && env::var_os("XSOURCE_RIG_FLEX").is_some() {
+                        for j in 0..word(ma + 16).min(128) {
+                            let at = ma + word(ma + 20) + j * 60;
+                            let target = |k| {
+                                data.get(at + k..at + k + 4)
+                                    .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+                                    .unwrap_or_default()
+                            };
+                            if word(at) < 16 {
+                                println!(
+                                    "    weight {} {:?} count={}",
+                                    word(at),
+                                    [target(4), target(8), target(12), target(16)],
+                                    word(at + 20)
+                                );
+                            }
+                        }
+                    }
                     println!(
                         "  mesh {mi} material={} vertices={} flexes={} type={} param={}",
                         word(ma),
@@ -74,6 +92,16 @@ fn dependencies(fs: &Content, key: &str, seen: &mut HashSet<String>) -> Result<(
                         .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
                         .unwrap_or_default()
                 };
+                if env::var_os("XSOURCE_RIG_FLEX").is_some() {
+                    for j in [0, 1] {
+                        println!(
+                            "    lid {} {:?} {:?}",
+                            word(base + 116 + 4 * j),
+                            [0, 4, 8].map(|k| word(base + 68 + 12 * j + k)),
+                            [0, 4, 8].map(|k| float(92 + 12 * j + k))
+                        );
+                    }
+                }
                 println!(
                     "  eye {eye}/{count} model={k} part={part} bone={} tex={} offset={} r={} iris={}",
                     word(base + 4),
