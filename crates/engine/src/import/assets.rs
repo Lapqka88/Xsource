@@ -34,6 +34,7 @@ pub(super) fn weapon_fields(fs: &Content, class: &str) -> Vec<(String, String)> 
     let mut fields = Vec::new();
     for key in [
         "worldmodel",
+        "viewmodel",
         "clip_size",
         "default_clip",
         "primary_ammo",
@@ -295,7 +296,8 @@ impl Builder {
         // the budget deterministically, refunding unused space per batch.
         let mut scores = vec![f32::INFINITY; n + 1];
         for e in &self.scene.entities {
-            if e.hidden {
+            let first_person = e.property("xsource_first_person").is_some();
+            if e.hidden && !first_person {
                 continue;
             }
             let Some(mesh) = e.mesh.and_then(|i| self.scene.meshes.get(i)) else {
@@ -304,7 +306,11 @@ impl Builder {
             let tr = e.transform();
             for v in mesh.vertices.iter().step_by(3) {
                 let p = tr.transform_point3(v.pos);
-                let score = self.scene.camera.pos.distance_squared(p);
+                let score = if first_person {
+                    0.
+                } else {
+                    self.scene.camera.pos.distance_squared(p)
+                };
                 let i = e.material.unwrap_or(v.material) as usize;
                 if let Some(d) = scores.get_mut(i) {
                     *d = d.min(score);
@@ -384,20 +390,13 @@ impl Builder {
         let stem = key.trim_end_matches(".mdl");
         let l = Limits::default();
         let mut header = self.fs.read(key)?;
-        let h = match mdl::parse_mdl(&header, &l) {
-            Ok(h) => h,
-            Err(e) if header.len() >= 188 && e.to_string().contains("mdl animation") => {
-                // Some models reference external animation blocks. For a
-                // static preview retry the same geometry in its bind pose.
-                header[180..188].fill(0);
-                let static_model = mdl::parse_mdl(&header, &l)?;
-                self.scene
-                    .notes
-                    .push(format!("{key} — использована базовая поза"));
-                static_model
-            }
-            Err(e) => return Err(e.into()),
-        };
+        // vformats parses the skeleton and geometry. Decode animation records
+        // separately to retain channel flags, reference poses and sections.
+        ensure!(header.len() >= 188, "Усечённый заголовок MDL");
+        let table: [u8; 8] = header[180..188].try_into()?;
+        header[180..188].fill(0);
+        let h = mdl::parse_mdl(&header, &l)?;
+        header[180..188].copy_from_slice(&table);
         let v = mdl::parse_vvd(&self.fs.read(&format!("{stem}.vvd"))?, &l)?;
         let raw = ["dx90.vtx", "dx80.vtx", "vtx", "sw.vtx"]
             .iter()
@@ -406,6 +405,11 @@ impl Builder {
         let t = mdl::parse_vtx(&raw, &l)?;
         if h.flags & mdl::FLAG_STATIC_PROP == 0 && !h.bones.is_empty() {
             let dirs = h.texture_paths.clone();
+            let external = if header.get(352..356).is_some_and(|s| s != [0; 4]) {
+                self.fs.read(&format!("{stem}.ani")).ok()
+            } else {
+                None
+            };
             let mut resolve_mat = |label: &str| {
                 let path = dirs
                     .iter()
@@ -414,9 +418,16 @@ impl Builder {
                     .unwrap_or_else(|| name(label));
                 self.material(&path)
             };
-            if let Ok(skinned) =
-                crate::anim::assemble_skinned_mdl(&h, &v, &t, &header, skin, body, &mut resolve_mat)
-            {
+            if let Ok(skinned) = crate::anim::assemble_model(
+                &h,
+                &v,
+                &t,
+                &header,
+                external.as_deref(),
+                skin,
+                body,
+                &mut resolve_mat,
+            ) {
                 return Ok(self.push_mesh(skinned));
             }
         }

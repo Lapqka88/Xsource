@@ -3512,6 +3512,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "glam",
+ "half",
  "image",
  "lzma-rust2",
  "rayon",

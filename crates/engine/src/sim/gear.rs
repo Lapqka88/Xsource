@@ -93,6 +93,7 @@ pub struct Inventory {
     cooldown: f32,
     reload: f32,
     pub flash: f32,
+    pub(super) shot: u32,
     pub hit_feedback: f32,
     pub hurt_feedback: f32,
     pub attacker: Option<Vec3>,
@@ -238,6 +239,7 @@ impl Inventory {
             8192.
         };
         self.cooldown = w.interval;
+        self.shot = self.shot.wrapping_add(1);
         Some((w.damage, reach, w.sound.clone()))
     }
 }

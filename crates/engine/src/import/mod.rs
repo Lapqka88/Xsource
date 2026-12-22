@@ -198,6 +198,64 @@ pub(super) fn apply_brush_entity_flags(e: &mut Entity) {
 }
 
 impl Builder {
+    /// Load first-person assets from the same roots as the map. These hidden
+    /// meshes are excluded from collision, scripts and the editor camera.
+    fn load_view_models(&mut self, inventory: Option<&crate::sim::Inventory>) {
+        let mut models = std::collections::BTreeMap::new();
+        for e in &self.scene.entities {
+            if let (Some(class), Some(path)) =
+                (e.property("classname"), e.property("xsource_viewmodel"))
+                && class.starts_with("weapon_")
+                && models.len() < 48
+            {
+                models.insert(class.to_ascii_lowercase(), path.to_owned());
+            }
+        }
+        if let Some(inv) = inventory {
+            for w in &inv.weapons {
+                if !models.contains_key(&w.class)
+                    && let Some((_, path)) = assets::weapon_fields(&self.fs, &w.class)
+                        .into_iter()
+                        .find(|(key, _)| key == "xsource_viewmodel")
+                {
+                    models.insert(w.class.clone(), path);
+                }
+            }
+        }
+        let mut loaded = 0usize;
+        let total = models.len();
+        for (class, path) in models {
+            let Some(key) =
+                clean(&path).filter(|s| s.starts_with("models/") && s.ends_with(".mdl"))
+            else {
+                continue;
+            };
+            if !self.fs.exists(&key) {
+                continue;
+            }
+            let Ok(id) = self.model(&key, 0, 0) else {
+                continue;
+            };
+            let mut e = Entity::new(
+                format!("Вид от первого лица · {class}"),
+                Kind::Point,
+                Vec3::ZERO,
+            );
+            e.mesh = Some(id);
+            e.hidden = true;
+            e.properties = vec![
+                ("xsource_first_person".into(), class),
+                ("model".into(), key),
+            ];
+            self.scene.entities.push(e);
+            loaded += 1;
+        }
+        if total > 0 {
+            self.scene
+                .notes
+                .push(format!("Модели от первого лица: {loaded} / {total}"));
+        }
+    }
     fn push_mesh(&mut self, m: Mesh) -> usize {
         let i = self.scene.meshes.len();
         self.scene.meshes.push(Arc::new(m));
@@ -457,7 +515,14 @@ pub fn load(file: &Path, mounts: &[PathBuf]) -> Result<Scene> {
     open(fs, &key)
 }
 
-pub fn open(mut fs: Content, path: &str) -> Result<Scene> {
+pub fn open(fs: Content, path: &str) -> Result<Scene> {
+    open_with_inventory(fs, path, None)
+}
+pub fn open_with_inventory(
+    mut fs: Content,
+    path: &str,
+    inventory: Option<&crate::sim::Inventory>,
+) -> Result<Scene> {
     let key = clean(path).context("Invalid asset name")?;
     let label = key.rsplit('/').next().unwrap_or(&key);
     let mut scene = Scene::new(label);
@@ -485,6 +550,7 @@ pub fn open(mut fs: Content, path: &str) -> Result<Scene> {
                 bsp::load(&mut b, &bytes)?;
             }
             b.start();
+            b.load_view_models(inventory);
         }
         "mdl" => {
             let mesh = b.model(&key, 0, 0)?;

@@ -506,7 +506,7 @@ impl PlayerApp {
             for m in &self.mounts {
                 fs.mount(m)?;
             }
-            import::open(fs, asset)
+            import::open_with_inventory(fs, asset, transfer.as_ref().map(|t| t.inventory()))
         })();
         self.replace_level(ctx, result, None, transfer);
     }
@@ -683,6 +683,7 @@ impl eframe::App for PlayerApp {
 
             let cam = self.sim.camera(self.settings.fov);
             self.options.time = self.sim.time;
+            self.options.held = self.sim.held_view(&cam);
             self.stats = self.renderer.draw(&self.scene, &cam, self.options);
 
             let painter = ui.painter_at(rect);

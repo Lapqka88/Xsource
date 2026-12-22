@@ -41,6 +41,7 @@ pub struct Options {
     pub bloom: f32,
     pub grid: bool,
     pub selected: Option<usize>,
+    pub held: Option<xsource::sim::HeldView>,
     pub time: f32,
     pub rtx_shadows: bool,
     pub rtx_reflections: bool,
@@ -61,6 +62,7 @@ impl Default for Options {
             bloom: 0.12,
             grid: false,
             selected: None,
+            held: None,
             time: 0.,
             rtx_shadows: false,
             rtx_reflections: false,
@@ -151,6 +153,7 @@ struct Targets {
     internal_size: [u32; 2],
     hdr: TextureView,
     depth: TextureView,
+    equipment_depth: Option<TextureView>,
     motion: TextureView,
     history: [TextureView; 2],
     history_idx: usize,
@@ -306,6 +309,7 @@ impl Targets {
             internal_size,
             hdr,
             depth,
+            equipment_depth: None,
             motion,
             history: [hist0, hist1],
             history_idx: 0,
@@ -771,21 +775,39 @@ impl Renderer {
         // Draw the scaled 3D sky before the world. Preserve color and motion
         // while clearing depth, so even overlapping mountains stay behind
         // doors and windows. Sky geometry does not cast shadows into the map.
-        for layer in [geometry::Layer::Sky, geometry::Layer::World] {
+        for layer in [
+            geometry::Layer::Sky,
+            geometry::Layer::World,
+            geometry::Layer::Equipment,
+        ] {
             let sky = layer == geometry::Layer::Sky;
-            if sky && !world.geometry.has_sky {
+            let held = layer == geometry::Layer::Equipment;
+            if sky && !world.geometry.has_sky || held && o.held.is_none() {
                 continue;
             }
+            // Keep true scene depth for SSAO and motion reprojection. The
+            // view model's private depth prevents clipping through scenery.
+            let z = if held {
+                let size = self.targets.internal_size;
+                self.targets.equipment_depth.get_or_insert_with(|| {
+                    target(d, DEPTH, size, wgpu::TextureUsages::empty())
+                        .create_view(&Default::default())
+                })
+            } else {
+                &self.targets.depth
+            };
             let attachment = |v| {
                 color_clear(v).map(|mut a| {
-                    if !sky && world.geometry.has_sky {
+                    if held || (!sky && world.geometry.has_sky) {
                         a.ops.load = wgpu::LoadOp::Load;
                     }
                     a
                 })
             };
             let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(if sky {
+                label: Some(if held {
+                    "First person"
+                } else if sky {
                     "3D sky"
                 } else if use_rt {
                     "Forward HDR RT"
@@ -796,10 +818,11 @@ impl Renderer {
                     attachment(&self.targets.hdr),
                     attachment(&self.targets.motion),
                 ],
-                depth_stencil_attachment: depth(&self.targets.depth),
+                depth_stencil_attachment: depth(z),
                 ..Default::default()
             });
             if !sky
+                && !held
                 && use_rt
                 && let (Some(rt_pipe), Some(rt_group)) = (&self.world_rt, &world.rt_group)
             {

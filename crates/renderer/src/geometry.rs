@@ -166,6 +166,7 @@ pub struct Stats {
 pub(super) enum Layer {
     World,
     Sky,
+    Equipment,
     Shadow,
 }
 
@@ -180,7 +181,7 @@ struct Span {
     first: i32,
     vertex_count: u32,
     indices: Range<u32>,
-    ranges: [Range<u32>; 3],
+    ranges: [Range<u32>; 4],
     version: u64,
     dynamic: bool,
     has_blend: bool,
@@ -207,7 +208,7 @@ pub struct Geometry {
     upload: Vec<Instance>,
     prev_models: HashMap<usize, Mat4>,
     light_grid: crate::probes::Grid,
-    transparent: [Vec<(f32, usize, u32)>; 2],
+    transparent: [Vec<(f32, usize, u32)>; 3],
     pub has_sky: bool,
     pub rt: Option<RtResources>,
 }
@@ -595,18 +596,21 @@ impl Geometry {
         let mut stats = Stats::default();
         for (id, e) in s.entities.iter().enumerate() {
             let Some(i) = e.mesh else { continue };
-            if e.hidden || e.kind == Kind::Trigger {
+            let held = o.held.filter(|h| {
+                h.entity == id && e.hidden && e.property("xsource_first_person").is_some()
+            });
+            if (e.hidden && held.is_none()) || e.kind == Kind::Trigger {
                 continue;
             }
             stats.total += 1;
-            let world = e.transform();
+            let world = held.map_or_else(|| e.transform(), |h| h.transform);
             let prev = self.prev_models.insert(id, world).unwrap_or(world);
             let b = s.meshes[i].bounds.transformed(world);
             let c = b.center();
             let half = b.size() * 0.5;
-            let in_view = visible(&view, c, half);
+            let in_view = held.is_some() || visible(&view, c, half);
             let is_sky = e.is_background();
-            let in_sun = !is_sky && o.shadows && visible(&shadow, c, half);
+            let in_sun = held.is_none() && !is_sky && o.shadows && visible(&shadow, c, half);
             if !in_view && !in_sun {
                 continue;
             }
@@ -618,7 +622,7 @@ impl Geometry {
                     .extend(if Some(id) == o.selected { 1. } else { 0. })
                     .to_array(),
                 meta: [e.material.unwrap_or(u32::MAX), i as u32],
-                probe: if !is_sky && matches!(e.kind, Kind::Prop | Kind::Door) {
+                probe: if !is_sky && (held.is_some() || matches!(e.kind, Kind::Prop | Kind::Door)) {
                     self.light_grid.nearest(s, id, c)
                 } else {
                     [0; 4]
@@ -626,7 +630,13 @@ impl Geometry {
             };
             self.batches[i].push(BatchItem {
                 data: instance,
-                layer: in_view.then_some(if is_sky { Layer::Sky } else { Layer::World }),
+                layer: in_view.then_some(if held.is_some() {
+                    Layer::Equipment
+                } else if is_sky {
+                    Layer::Sky
+                } else {
+                    Layer::World
+                }),
                 shadow: in_sun,
             });
         }
@@ -636,7 +646,7 @@ impl Geometry {
             list.clear();
         }
         for (i, (span, batch)) in self.spans.iter_mut().zip(&self.batches).enumerate() {
-            for layer in [Layer::World, Layer::Sky, Layer::Shadow] {
+            for layer in [Layer::World, Layer::Sky, Layer::Equipment, Layer::Shadow] {
                 let idx = layer as usize;
                 let start = self.upload.len() as u32;
                 self.upload.extend(

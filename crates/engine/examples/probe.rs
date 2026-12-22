@@ -41,6 +41,21 @@ fn inspect(path: &Path, ticks: usize, verbose: bool, walk: bool) -> Result<()> {
         .count();
     if verbose {
         for (i, e) in scene.entities.iter().enumerate() {
+            if let Some(class) = e.property("xsource_first_person")
+                && let Some(mesh) = e.mesh
+            {
+                let m = &scene.meshes[mesh];
+                println!(
+                    "HELD {class} | bounds={:?} sequences={:?}",
+                    m.bounds,
+                    m.skeleton.as_ref().map(|s| s
+                        .sequences
+                        .iter()
+                        .take(16)
+                        .map(|q| q.name.as_str())
+                        .collect::<Vec<_>>())
+                );
+            }
             let class = e.property("classname").unwrap_or("");
             if e.kind == Kind::Spawn
                 || matches!(
@@ -85,6 +100,34 @@ fn inspect(path: &Path, ticks: usize, verbose: bool, walk: bool) -> Result<()> {
         );
     }
     let mut sim = Simulation::start(&scene);
+    if verbose {
+        let mut seen = std::collections::BTreeSet::new();
+        for a in &sim.npcs.agents {
+            let e = &scene.entities[a.entity];
+            let model = e.property("model").unwrap_or("-");
+            if seen.insert((a.class.clone(), model)) {
+                let rig = e
+                    .mesh
+                    .and_then(|i| scene.meshes.get(i))
+                    .and_then(|m| m.skeleton.as_ref());
+                let bounds = scene.bounds(e);
+                let motion = rig.map(|r| {
+                    (
+                        r.bones.len(),
+                        r.clips.iter().filter(|c| !c.tracks.is_empty()).count(),
+                        r.sequences.len(),
+                    )
+                });
+                println!(
+                    "ACTOR {} {model} rig={motion:?} bounds_z={:.1}..{:.1} hidden={}",
+                    a.class,
+                    bounds.min.z - e.pos.z,
+                    bounds.max.z - e.pos.z,
+                    e.hidden
+                );
+            }
+        }
+    }
     let mut mixed_nonzero = 0usize;
     let mut audio_peak = 0u16;
     let mut captions_seen = 0;
@@ -102,6 +145,32 @@ fn inspect(path: &Path, ticks: usize, verbose: bool, walk: bool) -> Result<()> {
         };
         let clock = Instant::now();
         sim.step(&mut scene, input, 1. / 60.);
+        if t == 1 && verbose {
+            for w in &sim.inventory.weapons {
+                let Some(e) = scene
+                    .entities
+                    .iter()
+                    .find(|e| e.property("xsource_first_person") == Some(w.class.as_str()))
+                else {
+                    continue;
+                };
+                let Some(mesh) = e.mesh.and_then(|i| scene.meshes.get(i)) else {
+                    continue;
+                };
+                if let Some(rig) = &mesh.skeleton {
+                    let seq = rig
+                        .find_sequence("ACT_VM_IDLE")
+                        .or_else(|| rig.find_sequence("idle"))
+                        .unwrap_or(0);
+                    let mut v = mesh.vertices.clone();
+                    let mats = xsource::anim::AnimPlayer::new(seq, true).sample_bone_matrices(rig);
+                    let bounds = xsource::anim::skin_mesh(rig, &mats, &mut v);
+                    let center =
+                        v.iter().map(|v| v.pos).sum::<xsource::Vec3>() / v.len().max(1) as f32;
+                    println!("POSE {} #{seq} {bounds:?} center={center:?}", w.class);
+                }
+            }
+        }
         max_tick = max_tick.max(clock.elapsed().as_secs_f32() * 1000.);
         let cam = sim.camera(65.);
         if verbose {

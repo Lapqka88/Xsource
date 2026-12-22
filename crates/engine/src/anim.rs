@@ -5,6 +5,8 @@ use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use vformats::mdl::{Mdl, Vtx, Vvd};
+#[path = "anim_tracks.rs"]
+mod tracks;
 
 const MSTUDIOSEQDESC_BYTES: usize = 212;
 const MSTUDIOPOSEPARAM_BYTES: usize = 20;
@@ -146,11 +148,11 @@ pub fn parse_mdl_sequences(mdl_bytes: &[u8], anim_count: usize) -> Vec<SequenceI
         return Vec::new();
     }
 
-    // Parse pose parameters (offset 288: count, offset 292: index).
+    // The local pose table follows the mouth descriptors.
     let mut pose_params: Vec<(String, f32, f32)> = Vec::new();
     if let (Some(pp_count), Some(pp_offset)) = (
-        read_i32_le(mdl_bytes, 288).and_then(|v| usize::try_from(v).ok()),
-        read_i32_le(mdl_bytes, 292).and_then(|v| usize::try_from(v).ok()),
+        read_i32_le(mdl_bytes, 300).and_then(|v| usize::try_from(v).ok()),
+        read_i32_le(mdl_bytes, 304).and_then(|v| usize::try_from(v).ok()),
     ) && pp_count <= 256
     {
         for i in 0..pp_count {
@@ -287,6 +289,20 @@ pub fn assemble_skinned_mdl(
     raw_mdl: &[u8],
     skin: usize,
     body: usize,
+    resolve_mat: impl FnMut(&str) -> u32,
+) -> Result<Mesh> {
+    assemble_model(mdl, vvd, vtx, raw_mdl, None, skin, body, resolve_mat)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn assemble_model(
+    mdl: &Mdl,
+    vvd: &Vvd,
+    vtx: &Vtx,
+    raw_mdl: &[u8],
+    external: Option<&[u8]>,
+    skin: usize,
+    body: usize,
     mut resolve_mat: impl FnMut(&str) -> u32,
 ) -> Result<Mesh> {
     let bones: Vec<Bone> = mdl
@@ -310,49 +326,7 @@ pub fn assemble_skinned_mdl(
         .collect();
     ensure!(!bones.is_empty(), "MDL has no bones");
 
-    let mut clips: Vec<AnimationClip> = Vec::with_capacity(mdl.local_animations.len());
-    for desc in &mdl.local_animations {
-        let frames = desc.frame_count.clamp(1, 2048);
-        let fps = if desc.fps.is_finite() && desc.fps > 0.1 {
-            desc.fps
-        } else {
-            30.0
-        };
-        let mut tracks = Vec::with_capacity(desc.animations.len());
-        for ch in &desc.animations {
-            let bi = usize::from(ch.bone);
-            if bi >= bones.len() {
-                continue;
-            }
-            let mut positions = Vec::new();
-            let mut rotations = Vec::new();
-            if ch.has_position() {
-                positions.reserve(frames);
-                for f in 0..frames {
-                    positions.push(sanitize_vec3(ch.position(f)));
-                }
-            }
-            if ch.has_rotation() {
-                rotations.reserve(frames);
-                for f in 0..frames {
-                    rotations.push(sanitize_quat(ch.rotation(f)));
-                }
-            }
-            tracks.push(BoneTrack {
-                bone: bi as u16,
-                positions,
-                rotations,
-            });
-        }
-        clips.push(AnimationClip {
-            name: desc.name.clone(),
-            fps,
-            frame_count: frames as u32,
-            looping: frames > 1,
-            tracks,
-        });
-    }
-
+    let clips = tracks::read(raw_mdl, external, mdl);
     let mut sequences = parse_mdl_sequences(raw_mdl, clips.len());
     if sequences.is_empty() {
         for (i, clip) in clips.iter().enumerate() {

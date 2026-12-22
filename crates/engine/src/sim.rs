@@ -1,6 +1,8 @@
 //! Headless first-person play simulation, Source 1 Entity I/O runtime and prop physics.
 pub(crate) mod collision;
+mod equipment;
 mod gear;
+pub use equipment::HeldView;
 mod locomotion;
 mod templates;
 use crate::{
@@ -293,6 +295,11 @@ pub struct Transition {
     crouching: bool,
     volume: f32,
 }
+impl Transition {
+    pub fn inventory(&self) -> &Inventory {
+        &self.inventory
+    }
+}
 
 fn landmark(scene: &Scene, name: &str) -> Option<Vec3> {
     scene
@@ -318,6 +325,7 @@ pub struct Simulation {
     pub eye_height: f32,
     pub health: f32,
     pub inventory: Inventory,
+    equipment: equipment::ViewState,
     collision: Arc<collision::CollisionIndex>,
     traversal: locomotion::Traversal,
     pickups: Vec<usize>,
@@ -640,6 +648,7 @@ impl Simulation {
             eye_height: STAND_EYE,
             health: 100.0,
             inventory: Inventory::default(),
+            equipment: equipment::ViewState::default(),
             collision: Arc::clone(&collision),
             traversal: locomotion::Traversal::new(scene),
             templates: Vec::new(),
@@ -883,6 +892,7 @@ impl Simulation {
         if (target_eye - self.eye_height).abs() < 0.05 {
             self.eye_height = target_eye;
         }
+        self.equipment.advance(scene, &self.inventory, total);
         self.update_prompt(scene);
     }
 
@@ -939,6 +949,9 @@ impl Simulation {
         // Initialize skeletal animations with per-entity mesh slots when shared.
         let mut used_anim_meshes = HashSet::new();
         for entity_id in 0..scene.entities.len() {
+            if self.equipment.register(scene, entity_id) {
+                continue;
+            }
             let Some(orig_mesh_id) = scene.entities[entity_id].mesh else {
                 continue;
             };
