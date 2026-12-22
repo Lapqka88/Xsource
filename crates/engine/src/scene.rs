@@ -1,0 +1,568 @@
+use anyhow::{Context, Result, ensure};
+use bincode::Options;
+use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
+use glam::{Mat4, Quat, Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{BufReader, BufWriter, Read, Write},
+    path::Path,
+    sync::Arc,
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+    #[serde(with = "serde_bytes")]
+    pub pixels: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Material {
+    pub name: String,
+    pub color: Vec3,
+    pub roughness: f32,
+    pub metal: f32,
+    pub emission: f32,
+    pub style: u32,
+    pub alpha_test: bool,
+    pub texture: Option<Arc<Texture>>,
+}
+impl Material {
+    pub fn new(name: &str, rgb: u32) -> Self {
+        Self {
+            name: name.into(),
+            color: rgb8(rgb),
+            roughness: 0.67,
+            metal: 0.,
+            emission: 0.,
+            style: 0,
+            alpha_test: false,
+            texture: None,
+        }
+    }
+}
+pub fn rgb8(c: u32) -> Vec3 {
+    Vec3::new(
+        ((c >> 16) & 255) as f32,
+        ((c >> 8) & 255) as f32,
+        (c & 255) as f32,
+    ) / 255.
+}
+
+#[derive(Default, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Vertex {
+    pub pos: Vec3,
+    pub normal: Vec3,
+    pub uv: Vec2,
+    pub lm: Vec2,
+    pub material: u32,
+}
+impl Vertex {
+    pub fn new(pos: Vec3, normal: Vec3, uv: Vec2, material: u32) -> Self {
+        Self {
+            pos,
+            normal,
+            uv,
+            lm: Vec2::splat(-1.),
+            material,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Bounds {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+impl Default for Bounds {
+    fn default() -> Self {
+        Self {
+            min: Vec3::splat(f32::MAX),
+            max: Vec3::splat(f32::MIN),
+        }
+    }
+}
+impl Bounds {
+    pub fn include(&mut self, p: Vec3) {
+        self.min = self.min.min(p);
+        self.max = self.max.max(p);
+    }
+    pub fn center(&self) -> Vec3 {
+        (self.min + self.max) * 0.5
+    }
+    pub fn size(&self) -> Vec3 {
+        self.max - self.min
+    }
+    pub fn transformed(&self, m: Mat4) -> Self {
+        let c = m.transform_point3(self.center());
+        let s = self.size() * 0.5;
+        let e = m.x_axis.truncate().abs() * s.x
+            + m.y_axis.truncate().abs() * s.y
+            + m.z_axis.truncate().abs() * s.z;
+        Self {
+            min: c - e,
+            max: c + e,
+        }
+    }
+    pub fn ray(&self, from: Vec3, dir: Vec3) -> Option<f32> {
+        let mut lo = 0.0_f32;
+        let mut hi = f32::MAX;
+        for i in 0..3 {
+            if dir[i].abs() < 1e-9 {
+                if from[i] < self.min[i] || from[i] > self.max[i] {
+                    return None;
+                }
+            } else {
+                let a = (self.min[i] - from[i]) / dir[i];
+                let b = (self.max[i] - from[i]) / dir[i];
+                lo = lo.max(a.min(b));
+                hi = hi.min(a.max(b));
+                if hi < lo {
+                    return None;
+                }
+            }
+        }
+        Some(lo)
+    }
+}
+
+#[derive(Default, Clone, Debug, Serialize, Deserialize)]
+pub struct Mesh {
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+    pub bounds: Bounds,
+}
+impl Mesh {
+    pub fn vertex(&mut self, v: Vertex) {
+        self.bounds.include(v.pos);
+        self.vertices.push(v);
+    }
+    pub fn polygon(&mut self, vs: &[Vertex]) {
+        let first = self.vertices.len() as u32;
+        for &v in vs {
+            self.vertex(v);
+        }
+        for i in 2..vs.len() as u32 {
+            self.indices.extend([first, first + i - 1, first + i]);
+        }
+    }
+    pub fn recenter(&mut self) -> Vec3 {
+        let c = self.bounds.center();
+        for v in &mut self.vertices {
+            v.pos -= c;
+        }
+        self.bounds.min -= c;
+        self.bounds.max -= c;
+        c
+    }
+    pub fn cube() -> Self {
+        let mut m = Self::default();
+        for n in [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::Z,
+            Vec3::NEG_Z,
+        ] {
+            let u = if n.z.abs() > 0.5 {
+                Vec3::X
+            } else {
+                Vec3::Z.cross(n)
+            };
+            let v = n.cross(u);
+            m.polygon(&[(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)].map(|(x, y)| {
+                Vertex::new(
+                    (n + u * x + v * y) * 0.5,
+                    n,
+                    Vec2::new(x, -y) * 0.5 + 0.5,
+                    0,
+                )
+            }));
+        }
+        m
+    }
+    pub fn cylinder(sides: u32) -> Self {
+        let mut m = Self::default();
+        let mut caps = [Vec::new(), Vec::new()];
+        for i in 0..sides {
+            let mut quad = Vec::new();
+            for (j, z) in [(i, -1.), (i + 1, -1.), (i + 1, 1.), (i, 1.)] {
+                let u = j as f32 / sides as f32;
+                let d = Vec2::from_angle(u * std::f32::consts::TAU);
+                quad.push(Vertex::new(
+                    d.extend(z) * 0.5,
+                    d.extend(0.),
+                    Vec2::new(u, 0.5 - z * 0.5),
+                    0,
+                ));
+                if j == i {
+                    caps[usize::from(z > 0.)].push(Vertex::new(
+                        d.extend(z) * 0.5,
+                        Vec3::Z * z,
+                        d * 0.5 + 0.5,
+                        0,
+                    ));
+                }
+            }
+            m.polygon(&quad);
+        }
+        caps[0].reverse();
+        for cap in caps {
+            m.polygon(&cap);
+        }
+        m
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    World,
+    Brush,
+    Prop,
+    Door,
+    Light,
+    Spawn,
+    Trigger,
+    Point,
+}
+impl Kind {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::World => "Геометрия карты",
+            Self::Brush => "Браш",
+            Self::Prop => "Модель",
+            Self::Door => "Дверь",
+            Self::Light => "Свет",
+            Self::Spawn => "Старт игрока",
+            Self::Trigger => "Триггер",
+            Self::Point => "Сущность",
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Entity {
+    pub name: String,
+    pub kind: Kind,
+    pub pos: Vec3,
+    pub angles: Vec3,
+    pub scale: Vec3,
+    pub tint: Vec3,
+    pub hidden: bool,
+    pub solid: bool,
+    pub mesh: Option<usize>,
+    pub material: Option<u32>,
+    pub power: f32,
+    pub travel: Vec3,
+    pub properties: Vec<(String, String)>,
+}
+pub fn rotation(angles: Vec3) -> Quat {
+    Quat::from_rotation_z(angles.y.to_radians())
+        * Quat::from_rotation_y(angles.x.to_radians())
+        * Quat::from_rotation_x(angles.z.to_radians())
+}
+impl Entity {
+    pub fn new(name: impl Into<String>, kind: Kind, pos: Vec3) -> Self {
+        Self {
+            name: name.into(),
+            kind,
+            pos,
+            angles: Vec3::ZERO,
+            scale: Vec3::ONE,
+            tint: Vec3::ONE,
+            hidden: false,
+            solid: matches!(kind, Kind::World | Kind::Brush | Kind::Prop | Kind::Door),
+            mesh: None,
+            material: None,
+            power: 320.,
+            travel: Vec3::Z * 120.,
+            properties: vec![],
+        }
+    }
+    pub fn block(name: impl Into<String>, pos: Vec3, size: Vec3, mat: u32) -> Self {
+        Self {
+            mesh: Some(0),
+            material: Some(mat),
+            scale: size,
+            ..Self::new(name, Kind::Brush, pos)
+        }
+    }
+    pub fn transform(&self) -> Mat4 {
+        Mat4::from_scale_rotation_translation(self.scale, rotation(self.angles), self.pos)
+    }
+    pub fn property(&self, key: &str) -> Option<&str> {
+        self.properties
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Camera {
+    pub pos: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub fov: f32,
+}
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            pos: Vec3::new(-360., 0., 128.),
+            yaw: 0.,
+            pitch: 10.,
+            fov: 65.,
+        }
+    }
+}
+impl Camera {
+    pub fn look_at(&mut self, target: Vec3) {
+        let d = (target - self.pos).normalize_or_zero();
+        self.pitch = (-d.z.asin().to_degrees()).clamp(-89.9, 89.9);
+        self.yaw = d.y.atan2(d.x).to_degrees();
+    }
+    pub fn forward(&self) -> Vec3 {
+        rotation(Vec3::new(self.pitch, self.yaw, 0.)) * Vec3::X
+    }
+    pub fn right(&self) -> Vec3 {
+        self.forward().cross(Vec3::Z).normalize_or_zero()
+    }
+    pub fn matrix(&self, aspect: f32) -> Mat4 {
+        let forward = self.forward();
+        glam::camera::rh::proj::directx::perspective(self.fov.to_radians(), aspect, 0.8, 65000.)
+            * glam::camera::rh::view::look_to_mat4(self.pos, forward, Vec3::Z)
+    }
+    pub fn ray(&self, ndc: Vec2, aspect: f32) -> Vec3 {
+        let f = self.forward();
+        let r = self.right();
+        (f + (r * ndc.x * aspect + r.cross(f) * ndc.y) * (self.fov.to_radians() * 0.5).tan())
+            .normalize()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Scene {
+    pub name: String,
+    pub camera: Camera,
+    pub sun: Vec3,
+    pub sunlight: f32,
+    pub haze: f32,
+    pub materials: Vec<Material>,
+    pub meshes: Vec<Arc<Mesh>>,
+    pub entities: Vec<Entity>,
+    pub lightmap: Option<Arc<Texture>>,
+    pub notes: Vec<String>,
+}
+impl Scene {
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            camera: Camera::default(),
+            sun: Vec3::new(-0.48, 0.55, 0.68).normalize(),
+            sunlight: 2.4,
+            haze: 0.000085,
+            materials: vec![Material::new("Бетон", 0xb4b6b4)],
+            meshes: vec![Arc::new(Mesh::cube()), Arc::new(Mesh::cylinder(24))],
+            entities: vec![],
+            lightmap: None,
+            notes: vec![],
+        }
+    }
+    pub fn empty_level() -> Self {
+        let mut s = Self::new("Новый уровень");
+        s.materials[0].style = 1;
+        s.entities.push(Entity::block(
+            "Основание",
+            Vec3::NEG_Z * 8.,
+            Vec3::new(1024., 1024., 16.),
+            0,
+        ));
+        s.entities
+            .push(Entity::new("Игрок", Kind::Spawn, Vec3::new(-200., 0., 1.)));
+        s
+    }
+    pub fn bounds(&self, e: &Entity) -> Bounds {
+        if let Some(id) = e.mesh {
+            self.meshes[id].bounds.transformed(e.transform())
+        } else {
+            Bounds {
+                min: e.pos - Vec3::splat(8.),
+                max: e.pos + Vec3::splat(8.),
+            }
+        }
+    }
+    pub fn focus(&self, c: &mut Camera, e: &Entity) {
+        let b = self.bounds(e);
+        c.pos = b.center() - c.forward() * b.size().length().max(85.) * 1.25;
+    }
+    pub fn triangles(&self) -> usize {
+        self.entities
+            .iter()
+            .filter(|e| !e.hidden)
+            .filter_map(|e| e.mesh)
+            .map(|m| self.meshes[m].indices.len() / 3)
+            .sum()
+    }
+    pub fn pick(&self, origin: Vec3, dir: Vec3) -> Option<(usize, f32)> {
+        let mut best = f32::MAX;
+        let mut hit = None;
+        for (id, e) in self.entities.iter().enumerate().filter(|(_, e)| !e.hidden) {
+            let Some(t) = self.bounds(e).ray(origin, dir) else {
+                continue;
+            };
+            if t >= best {
+                continue;
+            }
+            if let Some(mesh) = e.mesh {
+                let inv = e.transform().inverse();
+                let p = inv.transform_point3(origin);
+                let d = inv.transform_vector3(dir);
+                let m = &self.meshes[mesh];
+                for tri in m.indices.chunks_exact(3) {
+                    let a = m.vertices[tri[0] as usize].pos;
+                    let b = m.vertices[tri[1] as usize].pos - a;
+                    let c = m.vertices[tri[2] as usize].pos - a;
+                    let v = d.cross(c);
+                    let det = b.dot(v);
+                    if det.abs() < 1e-10 {
+                        continue;
+                    }
+                    let u = (p - a).dot(v) / det;
+                    if !(0.0..=1.0).contains(&u) {
+                        continue;
+                    }
+                    let q = (p - a).cross(b);
+                    let w = d.dot(q) / det;
+                    let r = c.dot(q) / det;
+                    if w >= 0. && w + u <= 1. && r > 0. && r < best {
+                        best = r;
+                        hit = Some((id, r));
+                    }
+                }
+            } else {
+                best = t;
+                hit = Some((id, t));
+            }
+        }
+        hit
+    }
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.materials.is_empty() && self.meshes.len() >= 2,
+            "Missing base geometry"
+        );
+        ensure!(
+            self.camera.pos.is_finite()
+                && self.camera.yaw.is_finite()
+                && self.camera.pitch.abs() < 90.
+                && (10.0..=140.0).contains(&self.camera.fov),
+            "Invalid camera"
+        );
+        ensure!(
+            self.sun.is_finite()
+                && self.sun.length() > 0.01
+                && self.haze.is_finite()
+                && self.sunlight.is_finite(),
+            "Invalid sky"
+        );
+        for t in self
+            .materials
+            .iter()
+            .filter_map(|m| m.texture.as_ref())
+            .chain(self.lightmap.iter())
+        {
+            ensure!(
+                (1..=8192).contains(&t.width)
+                    && (1..=8192).contains(&t.height)
+                    && t.pixels.len() == (t.width * t.height * 4) as usize,
+                "Invalid image"
+            );
+        }
+        for m in &self.meshes {
+            ensure!(
+                m.bounds.min.is_finite()
+                    && m.bounds.max.is_finite()
+                    && m.bounds.min.cmple(m.bounds.max).all(),
+                "Invalid bounds"
+            );
+            ensure!(
+                m.vertices.iter().all(|v| v.pos.is_finite()
+                    && v.normal.is_finite()
+                    && v.uv.is_finite()
+                    && v.lm.is_finite()
+                    && (v.material as usize) < self.materials.len()),
+                "Invalid vertex"
+            );
+            ensure!(
+                m.indices.len() % 3 == 0
+                    && m.indices.iter().all(|&i| (i as usize) < m.vertices.len()),
+                "Invalid mesh indices"
+            );
+        }
+        for e in &self.entities {
+            ensure!(
+                e.pos.is_finite()
+                    && e.scale.is_finite()
+                    && e.angles.is_finite()
+                    && e.scale.min_element() > 0.0
+                    && e.tint.is_finite()
+                    && e.power.is_finite()
+                    && e.travel.is_finite(),
+                "Invalid transform on {}",
+                e.name
+            );
+            ensure!(
+                e.mesh.is_none_or(|i| i < self.meshes.len())
+                    && e.material
+                        .is_none_or(|i| (i as usize) < self.materials.len()),
+                "Invalid asset on {}",
+                e.name
+            );
+        }
+        Ok(())
+    }
+    pub fn save(&self, path: &Path) -> Result<()> {
+        self.validate()?;
+        ensure!(
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("xscene")),
+            "Use .xscene"
+        );
+        let tmp = path.with_extension("xscene.tmp");
+        let mut out = BufWriter::new(
+            fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&tmp)?,
+        );
+        let write = || -> Result<()> {
+            out.write_all(b"XSC1")?;
+            let mut zip = ZlibEncoder::new(out, Compression::fast());
+            bincode::options().serialize_into(&mut zip, self)?;
+            let mut writer = zip.finish()?;
+            writer.flush()?;
+            writer.get_ref().sync_all()?;
+            Ok(())
+        };
+        if let Err(e) = write() {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+        fs::rename(&tmp, path).context("Cannot replace scene file")
+    }
+    pub fn load(path: &Path) -> Result<Self> {
+        let mut input = BufReader::new(fs::File::open(path)?);
+        let mut magic = [0; 4];
+        input.read_exact(&mut magic)?;
+        ensure!(&magic == b"XSC1", "Unknown Xscene version");
+        let mut stream = BufReader::new(ZlibDecoder::new(input));
+        let s: Self = bincode::options()
+            .with_limit(1024 * 1024 * 1024)
+            .deserialize_from(&mut stream)?;
+        ensure!(stream.read(&mut [0])? == 0, "Unexpected scene data");
+        s.validate()?;
+        Ok(s)
+    }
+}

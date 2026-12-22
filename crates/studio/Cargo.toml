@@ -1,0 +1,21 @@
+[package]
+name = "xsource-studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "xsource"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+glam.workspace = true
+image.workspace = true
+wgpu.workspace = true
+xsource.workspace = true
+xsource-renderer.workspace = true
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "default_fonts", "clipboard", "x11", "wayland"] }
+rfd = "0.17"
+pollster = "0.4"
