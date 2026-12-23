@@ -38,6 +38,24 @@ fn paired_map(name: &str, offset: f32, next: &str) -> Scene {
 }
 
 #[test]
+fn starting_beside_an_exit_requires_leaving_and_reentering_its_edge() {
+    let mut scene = paired_map("a", -160., "b");
+    let mut sim = Simulation::start(&scene);
+    let input = PlayerInput::default();
+    // The start is at -200. The outside face of the exit is at -192.
+    for _ in 0..120 {
+        sim.step(&mut scene, input, 1. / 60.);
+    }
+    assert_eq!(sim.health, 90.);
+    assert!(sim.next_level.is_none());
+    sim.player_pos.x = -230.;
+    sim.step(&mut scene, input, 1. / 60.);
+    sim.player_pos.x = -200.;
+    sim.step(&mut scene, input, 1. / 60.);
+    assert_eq!(sim.next_level.as_deref(), Some("b"));
+}
+
+#[test]
 fn landmark_arrival_preserves_relative_pose_and_blocks_bounce() {
     let mut a = paired_map("a", -188., "b");
     let mut sim = Simulation::start(&a);

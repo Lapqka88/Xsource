@@ -523,6 +523,16 @@ impl Simulation {
                 let wait = prop_f32(e, "wait", 1.0);
                 let disabled = prop_bool(e, "StartDisabled", false);
                 let accepts_props = flags & 8 != 0;
+                // A fresh spawn can be just outside a return exit while the
+                // player's hull clips its edge. Treat that overlap as existing
+                // contact. A spawn deliberately centred in an exit still fires.
+                let on_exit_edge = class == "trigger_changelevel" && !disabled && {
+                    let area = scene.bounds(e);
+                    let center = player_pos.truncate();
+                    aabb_intersects(player_bounds(player_pos, STAND_HEIGHT), area)
+                        && (center.cmplt(area.min.truncate()).any()
+                            || center.cmpgt(area.max.truncate()).any())
+                };
                 triggers.push(TriggerState {
                     entity,
                     class: class.clone(),
@@ -530,7 +540,7 @@ impl Simulation {
                     fired_once: false,
                     wait,
                     cooldown: 0.0,
-                    player_inside: false,
+                    player_inside: on_exit_edge,
                     look_elapsed: 0.0,
                     props_inside: Vec::new(),
                     accepts_props,
