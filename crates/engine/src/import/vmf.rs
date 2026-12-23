@@ -93,7 +93,13 @@ pub(super) fn terrain(
                 .total_cmp(&corners[j].pos.distance_squared(start))
         })
         .unwrap();
-    let [a, b, c, d] = [0, 1, 2, 3].map(|i| corners[(first + i) % 4]);
+    let [a, mut b, c, mut d] = [0, 1, 2, 3].map(|i| corners[(first + i) % 4]);
+    // BSP surfedges and clipped VMF brushes traverse the base quad in
+    // opposite directions. Make the first row point along the same edge
+    // in both formats, keeping UVs and the lightmap attached to corners.
+    if (b.pos - a.pos).cross(d.pos - a.pos).dot(a.normal) < 0. {
+        std::mem::swap(&mut b, &mut d);
+    }
     let base = mesh.vertices.len() as u32;
     for y in 0..side {
         for x in 0..side {
@@ -162,6 +168,7 @@ fn displace(mesh: &mut Mesh, vertices: &[Vertex], disp: &Kv) -> Option<()> {
     terrain(mesh, vertices.try_into().ok()?, start, n, &offsets);
     Some(())
 }
+
 fn solid(b: &mut Builder, doc: &Kv, parent: Option<&Entity>) -> bool {
     let mut planes = doc.blocks("side").filter_map(plane).collect::<Vec<_>>();
     if !(4..=256).contains(&planes.len()) {
@@ -304,4 +311,39 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
         "В карте VMF нет доступных объектов"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod terrain_tests {
+    use super::*;
+
+    #[test]
+    fn bsp_and_vmf_windings_keep_the_same_displacement_rows() {
+        let vertex = |x: f32, y: f32| Vertex {
+            pos: Vec3::new(x, y, 0.),
+            normal: Vec3::Z,
+            uv: Vec2::new(x, y),
+            lm: Vec2::new(x / 2., y / 2.),
+            material: 1,
+        };
+        let [a, b, c, d] = [
+            vertex(0., 0.),
+            vertex(8., 0.),
+            vertex(8., 4.),
+            vertex(0., 4.),
+        ];
+        let mut offsets = [Vec3::ZERO; 25];
+        offsets[1] = Vec3::Z * 2.;
+        offsets[5] = Vec3::Z * 3.;
+        for corners in [[c, d, a, b], [b, a, d, c]] {
+            let mut mesh = Mesh::default();
+            terrain(&mut mesh, corners, a.pos, 5, &offsets);
+            assert_eq!(mesh.vertices[1].pos, Vec3::new(2., 0., 2.));
+            assert_eq!(mesh.vertices[5].pos, Vec3::new(0., 1., 3.));
+            assert_eq!(mesh.vertices[1].uv, Vec2::new(2., 0.));
+            assert_eq!(mesh.vertices[5].lm, Vec2::new(0., 0.5));
+            assert!(mesh.vertices.iter().all(|v| v.normal.z > 0.));
+            assert_eq!(mesh.indices.len(), 4 * 4 * 6);
+        }
+    }
 }

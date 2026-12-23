@@ -224,7 +224,9 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
             let Some(p) = planes.get(f.plane as usize) else {
                 continue;
             };
-            let normal = Vec3::from_array(p.normal) * if f.side != 0 { -1. } else { 1. };
+            // VBSP stores an oriented plane pair. The face index already
+            // selects a side, so negating the second plane flips it twice.
+            let normal = Vec3::from_array(p.normal);
             let material = if keep_tool_faces && skip_material(name) {
                 0
             } else {
