@@ -50,7 +50,7 @@ pub fn top_bar(app: &mut StudioApp, ui: &mut Ui) {
                 app.log("Загружена демонстрационная сцена «Док 07»");
                 ui.close();
             }
-            if ui.button("Открыть файл…").clicked() {
+            if ui.button("Открыть файл…  (Ctrl+O)").clicked() {
                 app.open_file_dialog();
                 ui.close();
             }

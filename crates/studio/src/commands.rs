@@ -75,7 +75,7 @@ pub struct History {
     undo: Vec<(String, SceneSnapshot)>,
     redo: Vec<(String, SceneSnapshot)>,
     pending_drag: Option<(String, SceneSnapshot)>,
-    dirty: bool,
+    saved_depth: Option<usize>,
     limit: usize,
 }
 
@@ -91,16 +91,23 @@ impl History {
             undo: Vec::new(),
             redo: Vec::new(),
             pending_drag: None,
-            dirty: false,
+            saved_depth: Some(0),
             limit: limit.max(1),
         }
     }
 
     pub fn push(&mut self, label: impl Into<String>, before: SceneSnapshot) {
         self.pending_drag = None;
+        // Editing after undo discards the future, including a saved revision
+        // in that branch. A matching stack length would otherwise look clean.
+        if self
+            .saved_depth
+            .is_some_and(|depth| depth > self.undo.len())
+        {
+            self.saved_depth = None;
+        }
         self.push_undo(label.into(), before);
         self.redo.clear();
-        self.dirty = true;
     }
 
     pub fn begin_drag(&mut self, label: impl Into<String>, before: SceneSnapshot) {
@@ -113,9 +120,7 @@ impl History {
         if let Some((label, before)) = self.pending_drag.take()
             && changed
         {
-            self.push_undo(label, before);
-            self.redo.clear();
-            self.dirty = true;
+            self.push(label, before);
         }
     }
 
@@ -130,7 +135,6 @@ impl History {
         let current = SceneSnapshot::capture(scene, *selected, selection);
         self.redo.push((label.clone(), current));
         prev.apply(scene, selected, selection);
-        self.dirty = true;
         Some(label)
     }
 
@@ -145,7 +149,6 @@ impl History {
         let current = SceneSnapshot::capture(scene, *selected, selection);
         self.push_undo(label.clone(), current);
         next.apply(scene, selected, selection);
-        self.dirty = true;
         Some(label)
     }
 
@@ -153,15 +156,15 @@ impl History {
         self.undo.clear();
         self.redo.clear();
         self.pending_drag = None;
-        self.dirty = false;
+        self.saved_depth = Some(0);
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.dirty
+        self.saved_depth != Some(self.undo.len())
     }
 
     pub fn mark_saved(&mut self) {
-        self.dirty = false;
+        self.saved_depth = Some(self.undo.len());
     }
 
     pub fn can_undo(&self) -> bool {
@@ -183,6 +186,7 @@ impl History {
     fn push_undo(&mut self, label: String, snap: SceneSnapshot) {
         if self.undo.len() >= self.limit {
             self.undo.remove(0);
+            self.saved_depth = self.saved_depth.and_then(|depth| depth.checked_sub(1));
         }
         self.undo.push((label, snap));
     }
@@ -225,6 +229,36 @@ mod tests {
         assert_eq!(scene.entities[0].pos, Vec3::new(100.0, 20.0, 30.0));
         assert_eq!(selected, Some(1));
         assert_eq!(selection, vec![1]);
+    }
+
+    #[test]
+    fn saved_revision_survives_undo_redo_but_not_a_new_branch_or_eviction() {
+        let mut scene = Scene::empty_level();
+        let (mut selected, mut selection) = (None, vec![]);
+        let mut history = History::new(2);
+        let edit = |scene: &mut Scene, history: &mut History| {
+            history.push("move", SceneSnapshot::capture(scene, None, &[]));
+            scene.entities[0].pos.z += 1.;
+        };
+        edit(&mut scene, &mut history);
+        history.mark_saved();
+        history.undo(&mut scene, &mut selected, &mut selection);
+        assert!(history.is_dirty());
+        history.redo(&mut scene, &mut selected, &mut selection);
+        assert!(!history.is_dirty());
+        history.undo(&mut scene, &mut selected, &mut selection);
+        edit(&mut scene, &mut history);
+        assert!(history.is_dirty());
+        history.mark_saved();
+        for _ in 0..3 {
+            edit(&mut scene, &mut history);
+        }
+        while history
+            .undo(&mut scene, &mut selected, &mut selection)
+            .is_some()
+        {
+            assert!(history.is_dirty());
+        }
     }
 
     #[test]

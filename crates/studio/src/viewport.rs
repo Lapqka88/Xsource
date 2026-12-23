@@ -269,6 +269,18 @@ pub fn show(app: &mut StudioApp, ui: &mut Ui, dt: f32) {
     }
 }
 
+fn primary_event_pos(events: &[egui::Event], pressed: bool) -> Option<Pos2> {
+    events.iter().rev().find_map(|event| match event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: down,
+            ..
+        } if *down == pressed => Some(*pos),
+        _ => None,
+    })
+}
+
 fn handle_camera_and_gizmo(
     app: &mut StudioApp,
     ui: &Ui,
@@ -282,8 +294,11 @@ fn handle_camera_and_gizmo(
     let rmb_down = ctx.input(|i| i.pointer.secondary_down());
     let mmb_down = ctx.input(|i| i.pointer.middle_down());
     let lmb_down = ctx.input(|i| i.pointer.primary_down());
-    let lmb_pressed = ctx.input(|i| i.pointer.primary_pressed());
-    let lmb_released = ctx.input(|i| i.pointer.primary_released());
+    // At low frame rates a single repaint can contain the whole drag.
+    // The cursor at frame end may already be far away from the handle.
+    let press_pos = ctx.input(|i| primary_event_pos(&i.events, true));
+    let release_pos = ctx.input(|i| primary_event_pos(&i.events, false));
+    let lmb_released = release_pos.is_some();
     let alt_down = ctx.input(|i| i.modifiers.alt);
     let shift_down = ctx.input(|i| i.modifiers.shift);
     let ctrl_down = ctx.input(|i| i.modifiers.command);
@@ -357,19 +372,20 @@ fn handle_camera_and_gizmo(
         && !app.selection.is_empty()
         && let Some((pivot, axes)) =
             gizmo_pivot_and_axes(&app.scene, app.selected, &app.selection, app.gizmo.space)
-        && let Some(p) = pointer_pos
+        && let Some(p) = press_pos.or(pointer_pos)
         && rect.contains(p)
     {
         app.gizmo.hovered_axis =
             hit_test_gizmo(vp, rect, &app.scene.camera, pivot, axes, app.gizmo.tool, p);
     }
 
-    if lmb_pressed
-        && hovered
+    if let Some(p) = press_pos
+        && (hovered
+            || response.is_pointer_button_down_on()
+            || response.drag_stopped_by(egui::PointerButton::Primary))
         && !alt_down
         && !rmb_down
-        && app.gizmo.hovered_axis.is_some()
-        && let (Some(axis), Some(p)) = (app.gizmo.hovered_axis, pointer_pos)
+        && let Some(axis) = app.gizmo.hovered_axis
         && let Some((pivot, axes)) =
             gizmo_pivot_and_axes(&app.scene, app.selected, &app.selection, app.gizmo.space)
     {
@@ -397,8 +413,8 @@ fn handle_camera_and_gizmo(
 
     if let Some(axis) = app.gizmo.active_axis
         && !app.gizmo.start_transforms.is_empty()
-        && lmb_down
-        && let Some(p) = pointer_pos
+        && (lmb_down || lmb_released)
+        && let Some(p) = release_pos.or(pointer_pos)
     {
         let (ro, rd) = screen_ray(&app.scene.camera, rect, p);
         let axis_dir = app.gizmo.start_axes[axis];
@@ -966,4 +982,28 @@ fn draw_telemetry(app: &StudioApp, painter: &Painter, rect: Rect) {
         app.gpu_name
     );
     crate::glass::telemetry(painter, rect.left_top() + egui::vec2(10.0, 10.0), &text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drag_in_one_frame_keeps_both_pointer_positions() {
+        let start = Pos2::new(200., 180.);
+        let end = Pos2::new(200., 100.);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Default::default(),
+        };
+        let batch = [
+            button(start, true),
+            egui::Event::PointerMoved(end),
+            button(end, false),
+        ];
+        assert_eq!(primary_event_pos(&batch, true), Some(start));
+        assert_eq!(primary_event_pos(&batch, false), Some(end));
+    }
 }

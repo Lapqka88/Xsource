@@ -1328,123 +1328,127 @@ impl StudioApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let (f5_shift, f5_plain) = ctx.input(|i| {
-            let pressed = i.key_pressed(Key::F5);
-            (pressed && i.modifiers.shift, pressed && !i.modifiers.shift)
-        });
-        if f5_shift {
-            self.start_play_from_camera(ctx);
-            return;
-        }
-        if f5_plain {
-            self.toggle_play(ctx);
-            return;
-        }
-        if self.playing {
-            if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                self.toggle_play(ctx);
-            }
-            return;
-        }
-        if ctx.egui_wants_keyboard_input() {
-            return;
-        }
+        let editing = ctx.text_edit_focused();
         let rmb = ctx.input(|i| i.pointer.secondary_down());
-        let (
-            undo,
-            redo,
-            save,
-            save_as,
-            copy,
-            paste,
-            dup,
-            select_all,
-            align_grid,
-            drop_floor,
-            toggle_space,
-            del,
-            focus,
-            grid,
-            q,
-            w,
-            e,
-            r,
-        ) = ctx.input(|i| {
-            let cmd = i.modifiers.command;
-            let shift = i.modifiers.shift;
-            (
-                cmd && !shift && i.key_pressed(Key::Z),
-                (cmd && i.key_pressed(Key::Y)) || (cmd && shift && i.key_pressed(Key::Z)),
-                cmd && !shift && i.key_pressed(Key::S),
-                cmd && shift && i.key_pressed(Key::S),
-                cmd && !shift && i.key_pressed(Key::C),
-                cmd && !shift && i.key_pressed(Key::V),
-                cmd && i.key_pressed(Key::D),
-                cmd && !shift && i.key_pressed(Key::A),
-                cmd && shift && i.key_pressed(Key::G),
-                i.key_pressed(Key::End),
-                !cmd && i.key_pressed(Key::L),
-                i.key_pressed(Key::Delete),
-                !cmd && i.key_pressed(Key::F),
-                !cmd && !shift && i.key_pressed(Key::G),
-                i.key_pressed(Key::Q),
-                i.key_pressed(Key::W),
-                i.key_pressed(Key::E),
-                i.key_pressed(Key::R),
-            )
+        let action = ctx.input(|i| {
+            i.events
+                .iter()
+                .find_map(|e| shortcut(e, editing, self.playing, rmb))
         });
-        if undo {
-            self.undo();
-        } else if redo {
-            self.redo();
-        } else if save_as {
-            self.save_scene(true);
-        } else if save {
-            self.save_scene(false);
-        } else if copy {
-            self.copy_selected();
-        } else if paste {
-            self.paste_clipboard();
-        } else if dup {
-            self.duplicate_selected();
-        } else if select_all {
-            self.select_all_visible();
-        } else if align_grid {
-            self.align_selected_to_grid();
-        } else if drop_floor {
-            self.drop_selected_to_floor();
-        } else if del {
-            self.delete_selected();
-        } else if focus {
-            self.focus_selected();
-        } else if grid {
-            self.options.grid = !self.options.grid;
-        } else if toggle_space && !rmb {
-            self.gizmo.space = match self.gizmo.space {
-                GizmoSpace::World => GizmoSpace::Local,
-                GizmoSpace::Local => GizmoSpace::World,
-            };
-        } else if !rmb {
-            if q {
-                self.gizmo.tool = viewport::Tool::Select;
-            } else if w {
-                self.gizmo.tool = viewport::Tool::Move;
-            } else if e {
-                self.gizmo.tool = viewport::Tool::Rotate;
-            } else if r {
-                self.gizmo.tool = viewport::Tool::Scale;
+        match action {
+            Some(Shortcut::Play) => self.toggle_play(ctx),
+            Some(Shortcut::PlayFromCamera) => self.start_play_from_camera(ctx),
+            Some(Shortcut::Undo) => self.undo(),
+            Some(Shortcut::Redo) => self.redo(),
+            Some(Shortcut::Open) => self.open_file_dialog(),
+            Some(Shortcut::Save(copy)) => self.save_scene(copy),
+            Some(Shortcut::Copy) => self.copy_selected(),
+            Some(Shortcut::Paste) => self.paste_clipboard(),
+            Some(Shortcut::Duplicate) => self.duplicate_selected(),
+            Some(Shortcut::SelectAll) => self.select_all_visible(),
+            Some(Shortcut::Snap) => self.align_selected_to_grid(),
+            Some(Shortcut::Drop) => self.drop_selected_to_floor(),
+            Some(Shortcut::Delete) => self.delete_selected(),
+            Some(Shortcut::Focus) => self.focus_selected(),
+            Some(Shortcut::Grid) => self.options.grid = !self.options.grid,
+            Some(Shortcut::SwitchSpace) => {
+                self.gizmo.space = match self.gizmo.space {
+                    GizmoSpace::World => GizmoSpace::Local,
+                    GizmoSpace::Local => GizmoSpace::World,
+                };
             }
+            Some(Shortcut::Tool(tool)) => self.gizmo.tool = tool,
+            None => {}
         }
     }
 
     fn update_title(&self, ctx: &egui::Context) {
         let dirty = if self.history.is_dirty() { " *" } else { "" };
         let mode = if self.playing { " [Игра]" } else { "" };
+        let name = self
+            .scene_path
+            .as_deref()
+            .and_then(Path::file_name)
+            .and_then(|file| file.to_str())
+            .unwrap_or(&self.scene.name);
         ctx.send_viewport_cmd(ViewportCommand::Title(format!(
-            "Xsource Studio — {}{dirty}{mode}",
-            self.scene.name
+            "Xsource Studio — {name}{dirty}{mode}"
         )));
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shortcut {
+    Play,
+    PlayFromCamera,
+    Undo,
+    Redo,
+    Open,
+    Save(bool),
+    Copy,
+    Paste,
+    Duplicate,
+    SelectAll,
+    Snap,
+    Drop,
+    Delete,
+    Focus,
+    Grid,
+    SwitchSpace,
+    Tool(viewport::Tool),
+}
+
+fn shortcut(event: &egui::Event, editing: bool, playing: bool, rmb: bool) -> Option<Shortcut> {
+    // Modifiers can be released before the end of a frame. Use the state at
+    // key-down, including the clipboard events translated by egui-winit.
+    let (key, modifiers) = match event {
+        egui::Event::Key {
+            key,
+            pressed: true,
+            repeat: false,
+            modifiers,
+            ..
+        } => (*key, *modifiers),
+        egui::Event::Copy if !editing && !playing => return Some(Shortcut::Copy),
+        egui::Event::Paste(_) | egui::Event::PasteImage(_) if !editing && !playing => {
+            return Some(Shortcut::Paste);
+        }
+        _ => return None,
+    };
+    if key == Key::F5 {
+        return Some(if modifiers.shift && !playing {
+            Shortcut::PlayFromCamera
+        } else {
+            Shortcut::Play
+        });
+    }
+    if playing {
+        return (key == Key::Escape).then_some(Shortcut::Play);
+    }
+    if editing || modifiers.alt {
+        return None;
+    }
+    Some(match (modifiers.command, modifiers.shift, key) {
+        (true, false, Key::Z) => Shortcut::Undo,
+        (true, _, Key::Y) | (true, true, Key::Z) => Shortcut::Redo,
+        (true, false, Key::O) => Shortcut::Open,
+        (true, shift, Key::S) => Shortcut::Save(shift),
+        (true, false, Key::C) => Shortcut::Copy,
+        (true, false, Key::V) => Shortcut::Paste,
+        (true, false, Key::D) => Shortcut::Duplicate,
+        (true, false, Key::A) => Shortcut::SelectAll,
+        (true, true, Key::G) => Shortcut::Snap,
+        (false, _, Key::End) => Shortcut::Drop,
+        (false, _, Key::Delete) => Shortcut::Delete,
+        (false, _, Key::F) => Shortcut::Focus,
+        (false, false, Key::G) => Shortcut::Grid,
+        (false, _, Key::L) if !rmb => Shortcut::SwitchSpace,
+        (false, _, Key::Q) if !rmb => Shortcut::Tool(viewport::Tool::Select),
+        (false, _, Key::W) if !rmb => Shortcut::Tool(viewport::Tool::Move),
+        (false, _, Key::E) if !rmb => Shortcut::Tool(viewport::Tool::Rotate),
+        (false, _, Key::R) if !rmb => Shortcut::Tool(viewport::Tool::Scale),
+        _ => return None,
+    })
 }
 
 pub fn toggle_selection_vec(selected: &mut Option<usize>, selection: &mut Vec<usize>, idx: usize) {
@@ -1691,6 +1695,46 @@ pub(super) fn run(args: &Args, scene: Scene) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcuts_use_event_modifiers_and_respect_editing() {
+        let press = |key, command, shift| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                command,
+                shift,
+                ..Default::default()
+            },
+        };
+        let edit = |e| shortcut(&e, false, false, false);
+        assert_eq!(edit(press(Key::Z, true, false)), Some(Shortcut::Undo));
+        assert_eq!(edit(press(Key::Z, true, true)), Some(Shortcut::Redo));
+        assert_eq!(edit(press(Key::Y, true, false)), Some(Shortcut::Redo));
+        assert_eq!(edit(press(Key::S, true, true)), Some(Shortcut::Save(true)));
+        assert_eq!(edit(press(Key::O, true, false)), Some(Shortcut::Open));
+        assert_eq!(edit(egui::Event::Copy), Some(Shortcut::Copy));
+        assert_eq!(edit(egui::Event::Paste("a".into())), Some(Shortcut::Paste));
+        assert_eq!(shortcut(&egui::Event::Copy, true, false, false), None);
+        assert_eq!(
+            shortcut(&press(Key::Z, true, false), true, false, false),
+            None
+        );
+        assert_eq!(
+            shortcut(&press(Key::W, false, false), false, false, true),
+            None
+        );
+        assert_eq!(
+            shortcut(&press(Key::Delete, false, false), false, true, false),
+            None
+        );
+        assert_eq!(
+            shortcut(&press(Key::Escape, false, false), false, true, false),
+            Some(Shortcut::Play)
+        );
+    }
 
     #[test]
     fn multi_select_toggle_and_range_work() {

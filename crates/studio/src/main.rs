@@ -33,6 +33,12 @@ pub(crate) struct Args {
     pub camera: Option<[f32; 5]>,
 }
 
+fn finite_value(text: &str) -> Result<f32> {
+    let value: f32 = text.parse().context("Ожидается число")?;
+    ensure!(value.is_finite(), "Требуется конечное число");
+    Ok(value)
+}
+
 fn main() -> Result<()> {
     let mut a = Args {
         size: [1440, 900],
@@ -40,7 +46,7 @@ fn main() -> Result<()> {
     };
     let mut args = std::env::args().skip(1);
     while let Some(s) = args.next() {
-        let mut value = || args.next().with_context(|| format!("{s} needs a value"));
+        let mut value = || args.next().with_context(|| format!("{s} требует значение"));
         match s.as_str() {
             "--mount" => a.mounts.push(value()?.into()),
             "--play" => a.play = true,
@@ -55,7 +61,7 @@ fn main() -> Result<()> {
             "--show-normals" => a.options.view = xsource_renderer::View::Normal,
             "--no-aa" => a.options.aa = false,
             "--flashlight" => a.options.flashlight = true,
-            "--bloom" => a.options.bloom = value()?.parse::<f32>()?.clamp(0., 0.5),
+            "--bloom" => a.options.bloom = finite_value(&value()?)?.clamp(0., 0.5),
             "--rtx" => {
                 a.options.rtx_shadows = true;
                 a.options.rtx_reflections = true;
@@ -79,32 +85,38 @@ fn main() -> Result<()> {
                     "Используйте --upscale off|native|quality|balanced|performance|ultra",
                 )?;
             }
-            "--exposure" => a.options.exposure = value()?.parse::<f32>()?.clamp(0.05, 10.),
+            "--exposure" => a.options.exposure = finite_value(&value()?)?.clamp(0.05, 10.),
             "--camera" => {
                 let mut v = [0.; 5];
                 for x in &mut v {
-                    *x = value()?.parse()?;
+                    *x = finite_value(&value()?)?;
                 }
+                ensure!(
+                    v[4].abs() < 90.,
+                    "Наклон камеры должен быть между −90 и 90 градусами"
+                );
                 a.camera = Some(v);
             }
             "--size" => {
                 let text = value()?;
-                let (w, h) = text.split_once('x').context("Use --size 1920x1080")?;
+                let (w, h) = text
+                    .split_once('x')
+                    .context("Используйте --size 1920x1080")?;
                 a.size = [w.parse()?, h.parse()?];
                 ensure!(
                     a.size.iter().all(|s| (64..=8192).contains(s)),
-                    "Invalid size"
+                    "Каждая сторона кадра должна быть от 64 до 8192 пикселей"
                 );
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource {} | Rust + wgpu\nxsource [FILE|PROJECT] [--mount GAME_DIR] [--play] [--size WIDTHxHEIGHT]\n  --render FILE.png  --bench FRAMES  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure VALUE  --bloom VALUE  --flashlight  --ui-capture FILE.png",
+                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs hierarchy,object,profiler\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
             }
             _ if !s.starts_with('-') && a.file.is_none() => a.file = Some(s.into()),
-            _ => bail!("Unknown argument: {s}"),
+            _ => bail!("Неизвестный аргумент: {s}"),
         }
     }
     if let Some(root) = a.file.as_deref().and_then(import::map_root)
