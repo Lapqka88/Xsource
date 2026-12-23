@@ -5,9 +5,99 @@ use xsource::{Material, Texture};
 
 // Each layer is a shelf-packed atlas. Keep mip origins aligned and leave a
 // texel gutter at the coarsest mip. UV wrapping happens within the rectangle.
-const SIDE: u32 = 2048;
+const MAX_IMAGE: u32 = 2048;
 const LEVELS: u32 = 4;
 const PAD: u32 = 1 << (LEVELS - 1);
+const MAX_LAYERS: u32 = 48;
+const MAX_TEXELS: u64 = MAX_IMAGE as u64 * MAX_IMAGE as u64 * MAX_LAYERS as u64;
+
+#[derive(Default)]
+struct Shelf {
+    layer: u32,
+    x: u32,
+    y: u32,
+    row: u32,
+}
+
+impl Shelf {
+    // The same placement code plans the allocation and assigns the final UVs.
+    fn place(&mut self, side: u32, [width, height]: [u32; 2]) -> [u32; 4] {
+        let border = if width.max(height) + 2 * PAD <= side {
+            PAD
+        } else {
+            0
+        };
+        let w = (width + 2 * border).next_multiple_of(PAD);
+        let h = (height + 2 * border).next_multiple_of(PAD);
+        if self.x + w > side {
+            self.x = 0;
+            self.y += self.row;
+            self.row = 0;
+        }
+        if self.y + h > side {
+            self.layer += 1;
+            self.x = 0;
+            self.y = 0;
+            self.row = 0;
+        }
+        let placement = [self.layer, self.x, self.y, border];
+        self.x += w;
+        self.row = self.row.max(h);
+        placement
+    }
+}
+
+fn layout(sizes: &[[u32; 2]], max_side: u32, max_layers: u32) -> Result<(u32, u32)> {
+    ensure!(
+        sizes.iter().flatten().all(|v| (1..=MAX_IMAGE).contains(v)),
+        "Размер текстуры материала вне диапазона 1–{MAX_IMAGE} пикселей"
+    );
+    let largest = sizes.iter().flatten().copied().max().unwrap_or(0);
+    ensure!(
+        largest <= max_side,
+        "Размер текстуры превышает возможности адаптера"
+    );
+    // A 2048² layer only fits 3×3 padded 512² images. Try the exact shelf
+    // widths for powers of two plus their gutters (4×528, 8×272, etc.).
+    // Prefer gutters even on the largest textures when the device allows it.
+    let preferred = if sizes.is_empty() {
+        PAD
+    } else {
+        (largest + 2 * PAD).min(max_side).next_multiple_of(PAD)
+    };
+    let candidates = [preferred, MAX_IMAGE].into_iter().chain(
+        [1, 2, 4, 8, 16, 32]
+            .into_iter()
+            .map(|n| MAX_IMAGE + 2 * n * PAD),
+    );
+    let mut best = None;
+    for side in candidates.filter(|&s| (largest..=max_side).contains(&s)) {
+        let mut shelf = Shelf::default();
+        let budget = (MAX_TEXELS / u64::from(side).pow(2)) as u32;
+        let limit = max_layers.min(MAX_LAYERS).min(budget);
+        for &size in sizes {
+            shelf.place(side, size);
+            if shelf.layer >= limit {
+                break;
+            }
+        }
+        let layers = shelf.layer + 1;
+        let cost = u64::from(side).pow(2) * u64::from(layers);
+        // Keep the legacy no-gutter 2048 layout as a last resort for scenes
+        // that already used the whole allocation before adaptive packing.
+        let score = (side < preferred, cost, layers, side);
+        if layers <= limit && best.is_none_or(|current| score < current) {
+            best = Some(score);
+        }
+    }
+    best.map(|(_, _, layers, side)| (side, layers))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Превышен лимит памяти атласа текстур ({} изображений)",
+                sizes.len()
+            )
+        })
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
@@ -145,31 +235,17 @@ pub fn pack(
         }
     }
     list.sort_by_key(|(_, t, _)| std::cmp::Reverse((t.height, t.width)));
-    let (mut layer, mut x, mut y, mut row) = (0u32, 0u32, 0u32, 0u32);
+    let sizes: Vec<_> = list.iter().map(|(_, t, _)| [t.width, t.height]).collect();
+    let limits = dev.limits();
+    let (side, layers) = layout(
+        &sizes,
+        limits.max_texture_dimension_2d,
+        limits.max_texture_array_layers,
+    )?;
+    let mut shelf = Shelf::default();
     let mut jobs = Vec::new();
-    for (i, t, normal) in list {
-        let border = if t.width + 2 * PAD > SIDE || t.height + 2 * PAD > SIDE {
-            0
-        } else {
-            PAD
-        };
-        let w = (t.width + border * 2).next_multiple_of(PAD);
-        let h = (t.height + border * 2).next_multiple_of(PAD);
-        ensure!(
-            w <= SIDE && h <= SIDE,
-            "Texture exceeds {SIDE}px. Reimport this asset."
-        );
-        if x + w > SIDE {
-            x = 0;
-            y += row;
-            row = 0;
-        }
-        if y + h > SIDE {
-            layer += 1;
-            x = 0;
-            y = 0;
-            row = 0;
-        }
+    for ((i, t, normal), size) in list.into_iter().zip(sizes) {
+        let [layer, x, y, border] = shelf.place(side, size);
         let rect = [
             (x + border) as f32,
             (y + border) as f32,
@@ -185,17 +261,14 @@ pub fn pack(
             records[i].flags[3] = 1;
         }
         jobs.push((t, layer, x, y, border));
-        x += w;
-        row = row.max(h);
     }
-    ensure!(layer < 48, "Превышен лимит памяти атласа текстур");
-    let side = if jobs.is_empty() { 8 } else { SIDE };
+    debug_assert_eq!(shelf.layer + 1, layers);
     let tex = make(
         dev,
         wgpu::Extent3d {
             width: side,
             height: side,
-            depth_or_array_layers: layer + 1,
+            depth_or_array_layers: layers,
         },
         Format::Rgba8UnormSrgb,
         LEVELS,
@@ -281,4 +354,67 @@ pub fn pack(
         }),
         records,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn padded_power_of_two_textures_stay_within_the_existing_budget() {
+        let sizes = [[512, 512]; 448];
+        // The old fixed 2048 grid needed 50 layers for these 448 textures.
+        assert!(layout(&sizes, 2048, 256).is_err());
+        let (side, layers) = layout(&sizes, 8192, 256).unwrap();
+        assert_eq!((side, layers), (2112, 28));
+        assert!(u64::from(side).pow(2) * u64::from(layers) <= MAX_TEXELS);
+    }
+
+    #[test]
+    fn each_mip_keeps_its_gutter_and_has_no_overlapping_writes() {
+        let sizes = [
+            [2048, 1024],
+            [800, 1019],
+            [143, 512],
+            [512, 511],
+            [701, 129],
+            [19, 32],
+            [8, 8],
+            [1, 1],
+        ]
+        .repeat(5);
+        let (side, layers) = layout(&sizes, 8192, 256).unwrap();
+        let mut shelf = Shelf::default();
+        let mut placed = Vec::new();
+        for [w, h] in sizes {
+            let [layer, x, y, pad] = shelf.place(side, [w, h]);
+            assert!(layer < layers);
+            assert_eq!([x % PAD, y % PAD, pad], [0, 0, PAD]);
+            for level in 0..LEVELS {
+                let (a, b) = (x >> level, y >> level);
+                let r = a + (w >> level).max(1) + 2 * (pad >> level);
+                let s = b + (h >> level).max(1) + 2 * (pad >> level);
+                assert!(r <= (side >> level) && s <= (side >> level));
+                for &(z, mip, left, top, right, bottom) in &placed {
+                    if layer == z && level == mip {
+                        assert!(r <= left || s <= top || a >= right || b >= bottom);
+                    }
+                }
+                placed.push((layer, level, a, b, r, s));
+            }
+        }
+        assert_eq!(shelf.layer + 1, layers);
+    }
+
+    #[test]
+    fn empty_small_and_out_of_budget_atlases_are_bounded() {
+        assert_eq!(layout(&[], 2048, 1).unwrap(), (8, 1));
+        assert_eq!(layout(&[[64, 32]], 2048, 1).unwrap(), (80, 1));
+        assert_eq!(layout(&[[2048, 2048]], 2048, 1).unwrap(), (2048, 1));
+        assert_eq!(layout(&[[2048, 2048]; 48], 8192, 256).unwrap(), (2048, 48));
+        assert!(layout(&[[2048, 2048]; 2], 8192, 1).is_err());
+        assert!(layout(&[[2048, 2048]; 49], 8192, 256).is_err());
+        assert!(layout(&[[0, 1]], 2048, 1).is_err());
+        assert!(layout(&[[u32::MAX, 1]], 8192, 256).is_err());
+    }
 }

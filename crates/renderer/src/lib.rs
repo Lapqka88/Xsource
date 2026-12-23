@@ -569,6 +569,12 @@ impl Renderer {
         self.targets.output_size
     }
 
+    /// Width, height and layer count of the shared color and normal atlas.
+    pub fn atlas_size(&self) -> Option<[u32; 3]> {
+        let size = self.scene.as_ref()?.atlas.texture().size();
+        Some([size.width, size.height, size.depth_or_array_layers])
+    }
+
     pub fn upload(&mut self, s: &Scene) -> Result<()> {
         s.validate()?;
         let d = &self.device;

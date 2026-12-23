@@ -32,6 +32,9 @@ pub(super) fn run(args: &Args, scene: &Scene) -> Result<()> {
     renderer.resize_scaled(args.size, args.options.upscale);
     let time = Instant::now();
     renderer.upload(scene)?;
+    if let Some([width, height, layers]) = renderer.atlas_size() {
+        println!("Атлас материалов: {width}x{height} × {layers}");
+    }
     let mut stats = renderer.draw(scene, &scene.camera, args.options);
     d.poll(wgpu::PollType::wait_indefinitely())?;
     println!(
