@@ -3,8 +3,10 @@
 mod geology;
 mod ground;
 mod scene;
+mod sea;
 pub use ground::{CELL, Footprint, Ground, HEIGHT, WIDTH, beach_height};
 pub use scene::{beach, daylight, ground_from_scene, is_beach};
+pub use sea::{FLOW_HEIGHT, FLOW_STEP, FLOW_WIDTH, Sea, WaterSample};
 
 pub const SAND: u32 = 20;
 pub const STONE: u32 = 21;

@@ -217,7 +217,12 @@ impl Simulation {
     pub(super) fn update_props(&mut self, scene: &mut Scene, dt: f32) {
         self.contacts.clear();
         if let Some(coast) = self.coast.as_mut() {
+            let start = Instant::now();
             coast.sync_bed(&mut self.rigids);
+            self.clock.stats.ground_ms += start.elapsed().as_secs_f64() * 1000.;
+            let start = Instant::now();
+            coast.couple_water(&self.props, &mut self.rigids, dt);
+            self.clock.stats.water_ms += start.elapsed().as_secs_f64() * 1000.;
         }
         if self.props.is_empty() {
             self.update_beach(dt);
@@ -243,7 +248,11 @@ impl Simulation {
             self.collect_contacts();
         }
         for p in &self.props {
-            let b = &self.rigids.world.bodies[p.handle];
+            let b = &mut self.rigids.world.bodies[p.handle];
+            if self.coast.is_some() {
+                b.reset_forces(false);
+                b.reset_torques(false);
+            }
             if !b.is_enabled() {
                 continue;
             }
@@ -282,26 +291,28 @@ impl Simulation {
             let other = (second.user_data as usize).checked_sub(1);
             for manifold in pair.solver_manifolds() {
                 let data = &manifold.data;
-                let Some(contact) = data.solver_contacts.first() else {
-                    continue;
-                };
-                let impulse: f32 = manifold.points.iter().map(|pt| pt.data.impulse).sum();
-                if impulse <= 0. {
-                    continue;
+                // Only points selected for this solve transferred momentum.
+                // Unselected manifold points can retain an earlier warm start.
+                for contact in data.solver_contacts.iter() {
+                    let id = contact.contact_indices()[0] as usize;
+                    let impulse = manifold.points[id].data.impulse;
+                    if impulse <= 0. {
+                        continue;
+                    }
+                    self.clock.stats.contacts += 1;
+                    if self.contacts.len() >= MAX_CONTACT_EVENTS {
+                        continue;
+                    }
+                    let (p, q) = data.solver_contact_world_points(contact, &world.bodies);
+                    let normal = data.normal * sign;
+                    self.contacts.push(ContactEvent {
+                        entity,
+                        other,
+                        point_hu: to_hammer((p + q) * 0.5),
+                        normal,
+                        impulse_ns: normal * impulse,
+                    });
                 }
-                self.clock.stats.contacts += 1;
-                if self.contacts.len() >= MAX_CONTACT_EVENTS {
-                    continue;
-                }
-                let (p, q) = data.solver_contact_world_points(contact, &world.bodies);
-                let normal = data.normal * sign;
-                self.contacts.push(ContactEvent {
-                    entity,
-                    other,
-                    point_hu: to_hammer((p + q) * 0.5),
-                    normal,
-                    impulse_ns: normal * impulse,
-                });
             }
         }
     }

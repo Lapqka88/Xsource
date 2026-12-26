@@ -1,5 +1,6 @@
 //! Sand is shared by the player controller, Rapier, the water solver and the GPU.
 mod bed_contact;
+mod water;
 use super::{
     Simulation, materials,
     rigid::RigidWorld,
@@ -14,6 +15,7 @@ use rapier3d::{
     prelude::*,
 };
 use std::time::Instant;
+pub use water::Immersion;
 
 const TILE: usize = 64;
 const COLS: usize = (WIDTH - 1) / TILE;
@@ -72,6 +74,8 @@ impl Loading {
 #[derive(Clone, Debug)]
 pub struct Coast {
     pub ground: Ground,
+    pub water: crate::coast::Sea,
+    pub immersion: Vec<Immersion>,
     pub ground_id: usize,
     tiles: Vec<ColliderHandle>,
     stride_m: f32,
@@ -83,6 +87,7 @@ pub struct Coast {
 impl Coast {
     pub(super) fn new(ground_id: usize, scene: &crate::Scene, rigids: &mut RigidWorld) -> Self {
         let ground = crate::coast::ground_from_scene(scene);
+        rigids.world.integration_parameters.max_ccd_substeps = 2;
         rigids
             .world
             .narrow_phase
@@ -111,6 +116,8 @@ impl Coast {
             );
         }
         Self {
+            water: crate::coast::Sea::new(&ground, 0., true),
+            immersion: Vec::new(),
             ground,
             ground_id,
             tiles,
@@ -126,15 +133,37 @@ impl Coast {
         self.ground.take_changes(|x, y, n| {
             let x0 = x.saturating_sub(1) / TILE;
             let y0 = y.saturating_sub(1) / TILE;
-            for ty in y0..=((y + n) / TILE).min(ROWS - 1) {
-                for tx in x0..=((x + n) / TILE).min(COLS - 1) {
+            for ty in y0..=((y + n - 1) / TILE).min(ROWS - 1) {
+                for tx in x0..=((x + n - 1) / TILE).min(COLS - 1) {
                     dirty[ty * COLS + tx] = true;
                 }
             }
         });
         for (t, &changed) in dirty.iter().enumerate() {
             if changed {
-                rigids.world.colliders[self.tiles[t]].set_shape(field(t, &self.ground));
+                let tile = &mut rigids.world.colliders[self.tiles[t]];
+                let x0 = t % COLS * TILE;
+                let y1 = (t / COLS + 1) * TILE;
+                // Sediment is exchanged in micrometres. Accumulate sub-mm
+                // changes against the last collider to avoid waking an island
+                // or rebuilding its manifolds for roundoff alone.
+                if let Some(old) = tile.shape().as_heightfield() {
+                    let z = old.heights();
+                    let mut diff = 0_f32;
+                    for y in 0..=TILE {
+                        let start = (y1 - y) * WIDTH + x0;
+                        for x in 0..=TILE {
+                            diff = diff.max((z[(y, x)] - self.ground.heights()[start + x]).abs());
+                        }
+                        if diff >= 0.0007 {
+                            break;
+                        }
+                    }
+                    if diff < 0.0007 {
+                        continue;
+                    }
+                }
+                tile.set_shape(field(t, &self.ground));
             }
         }
     }
@@ -255,5 +284,8 @@ impl Simulation {
         }
         coast.ground.settle();
         self.clock.stats.ground_ms += start.elapsed().as_secs_f64() * 1000.;
+        let start = Instant::now();
+        coast.water.step(&mut coast.ground, dt);
+        self.clock.stats.water_ms += start.elapsed().as_secs_f64() * 1000.;
     }
 }

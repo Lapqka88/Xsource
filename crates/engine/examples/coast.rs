@@ -49,10 +49,17 @@ fn main() -> anyhow::Result<()> {
         sim.body_states().count()
     );
     let mut measurements = vec![];
-    let mut totals = [0_f64; 7];
+    let mut totals = [0_f64; 8];
+    let mut wettest = 0_f32;
+    let surge = args.iter().any(|a| a == "--surge");
     for i in 0..ticks + warmup {
+        if i == warmup && surge {
+            sim.coast.as_mut().unwrap().water.trigger_surge();
+        }
         sim.step(&mut scene, input, FIXED_STEP);
         let s = sim.frame_stats();
+        let water = &sim.coast.as_ref().unwrap().water;
+        wettest = wettest.max(water.sample(xsource::Vec2::new(-4.3, -4.05)).depth);
         if args.iter().any(|a| a == "--trace") && (i < 2 || (i + 1) % 15 == 0) {
             let coast = sim.coast.as_ref().unwrap();
             let mut rows: Vec<_> = sim.body_states().collect();
@@ -112,13 +119,23 @@ fn main() -> anyhow::Result<()> {
                 s.ccd_ms,
                 s.ground_ms,
                 s.broad_phase_ms,
+                s.water_ms,
             ]) {
                 *dst += sample / ticks as f64;
             }
         }
     }
     measurements.sort_by(f64::total_cmp);
-    let [full, body, narrow, solver, ccd, bed, broad] = totals;
+    let [full, body, narrow, solver, ccd, bed, broad, water_ms] = totals;
+    let sea = &sim.coast.as_ref().unwrap().water;
+    println!(
+        "water_ms={water_ms:.4} wettest_start_m={wettest:.3} water_m3={:.3} infiltration_m3={:.4} exchange_m3={:.4} residual_l={:.5} sediment_l={:.3}",
+        sea.water_m3(),
+        sea.infiltration_m3(),
+        sea.ocean_exchange_m3(),
+        sea.mass_error_m3() * 1000.,
+        sea.suspended_m3() * 1000.
+    );
     let centile = |p: usize| measurements[(measurements.len() - 1) * p / 100];
     println!(
         "CPU ms/tick mean={full:.4} p50={:.4} p95={:.4} p99={:.4} max={:.4} rigid={body:.4} broad={broad:.4} narrow={narrow:.4} solver={solver:.4} ccd={ccd:.4} sand={bed:.4}",

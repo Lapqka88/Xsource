@@ -26,7 +26,7 @@ struct Scenery {
 
 /// Material lookup indexed by entity, outside the mutable solver.
 #[derive(Clone, Default)]
-struct Surfaces(Vec<Option<&'static PhysicalMaterial>>);
+struct Surfaces(Vec<Option<&'static PhysicalMaterial>>, Vec<f32>);
 
 impl PhysicsHooks for Surfaces {
     fn modify_solver_contacts(&self, ctx: &mut ContactModificationContext) {
@@ -46,13 +46,14 @@ impl PhysicsHooks for Surfaces {
         let coeff = |h: ColliderHandle| {
             let id = (ctx.colliders[h].user_data as usize).checked_sub(1)?;
             let mat = self.0.get(id).copied().flatten()?;
+            let wet = self.1.get(id).copied().unwrap_or_default();
             Some((
-                if slip.length_squared() < 0.04 * 0.04 {
+                (if slip.length_squared() < 0.04 * 0.04 {
                     mat.static_friction
                 } else {
                     mat.dynamic_friction
-                },
-                mat.restitution,
+                }) * (1. - 0.33 * wet),
+                mat.restitution * (1. - 0.57 * wet),
             ))
         };
         let (friction, restitution) = match (coeff(ctx.collider1), coeff(ctx.collider2)) {
@@ -125,6 +126,13 @@ fn collider(shape: Geometry, entity: usize, mat: Option<&PhysicalMaterial>) -> C
 }
 
 impl RigidWorld {
+    pub(super) fn set_wetness(&mut self, entity: usize, wet: f32) {
+        if self.surfaces.1.len() <= entity {
+            self.surfaces.1.resize(entity + 1, 0.);
+        }
+        self.surfaces.1[entity] = wet.clamp(0., 1.);
+    }
+
     pub(super) fn set_material(
         &mut self,
         entity: usize,

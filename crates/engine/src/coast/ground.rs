@@ -139,6 +139,41 @@ impl Ground {
         delta * AREA as f64 + self.removed - self.deposited
     }
 
+    pub fn net_transfer_m3(&self) -> f64 {
+        self.removed - self.deposited
+    }
+
+    // Four sand samples per water column. Return the actual mean thickness
+    // exchanged; local and ledger updates use the same rounded height change.
+    pub(super) fn exchange_layer(&mut self, j: usize, amount: f32) -> f32 {
+        let mut delta = 0.;
+        for i in [j, j + 1, j + WIDTH, j + WIDTH + 1] {
+            let before = self.z[i];
+            let dz = amount.clamp(
+                (self.initial[i] - before - 1.25).min(0.),
+                (self.initial[i] - before + 2.).max(0.),
+            );
+            self.z[i] += dz;
+            let moved = self.z[i] - before;
+            if moved.abs() > 0. {
+                let t = (i / WIDTH / TILE) * COLS + i % WIDTH / TILE;
+                self.dirty[t] = true;
+                self.active[t] = self.active[t].max(2);
+                delta += moved;
+            }
+        }
+        if delta != 0. {
+            self.epoch += 1;
+            let v = delta as f64 * AREA as f64;
+            if v < 0. {
+                self.removed -= v;
+            } else {
+                self.deposited += v;
+            }
+        }
+        delta * 0.25
+    }
+
     pub(crate) fn take_changes(&mut self, mut visit: impl FnMut(usize, usize, usize)) {
         for (i, d) in self.dirty.iter_mut().enumerate() {
             if std::mem::take(d) {
@@ -259,11 +294,16 @@ impl Ground {
         };
         let mut removed = 0.;
         let mut rim_area = 0.;
+        let mut edges = Vec::new();
         for i in Self::region(center, reach) {
             let r2 = kernel(i).length_squared();
             if r2 >= 1. {
                 if r2 < 2.38 {
-                    rim_area += rim(i);
+                    let w = rim(i);
+                    if w > 0. {
+                        edges.push((i, w));
+                        rim_area += w;
+                    }
                 }
                 continue;
             }
@@ -280,11 +320,8 @@ impl Ground {
         }
         if removed > 0. {
             if rim_area > 0.0001 {
-                for i in Self::region(center, reach) {
-                    if kernel(i).length_squared() < 1. {
-                        continue;
-                    }
-                    let dh = removed / rim_area * rim(i);
+                for (i, w) in edges {
+                    let dh = removed / rim_area * w;
                     if dh > 0. {
                         self.z[i] += dh;
                         self.touch(i, dh);

@@ -5,7 +5,7 @@ mod cinematic;
 mod clock;
 mod coast;
 pub use clock::{FIXED_STEP, MAX_CATCH_UP, StepStats, TICK_HZ};
-pub use coast::Coast;
+pub use coast::{Coast, Immersion};
 mod colliders;
 pub use colliders::ColliderKind;
 pub(crate) mod collision;
@@ -1404,17 +1404,26 @@ impl Simulation {
         } else {
             self.walk_speed
         };
-        let target_xy = wish.truncate() * max_speed;
-        let accel = if self.grounded { 16.0 } else { 4.5 };
+        let mut target_xy = wish.truncate() * max_speed;
+        let swimming = self.move_in_surf(input, &mut target_xy, dt);
+        let accel = if swimming {
+            4.0
+        } else if self.grounded {
+            16.0
+        } else {
+            4.5
+        };
         let blend = (accel * dt).clamp(0.0, 1.0);
         self.player_vel.x += (target_xy.x - self.player_vel.x) * blend;
         self.player_vel.y += (target_xy.y - self.player_vel.y) * blend;
 
-        if self.grounded && want_jump {
+        if !swimming && self.grounded && want_jump {
             self.player_vel.z = self.jump_speed;
             self.grounded = false;
         }
-        self.player_vel.z = (self.player_vel.z - self.gravity * dt).max(-1650.);
+        if !swimming {
+            self.player_vel.z = (self.player_vel.z - self.gravity * dt).max(-1650.);
+        }
 
         self.move_horizontal(scene, Vec3::X * (self.player_vel.x * dt), height);
         self.move_horizontal(scene, Vec3::Y * (self.player_vel.y * dt), height);

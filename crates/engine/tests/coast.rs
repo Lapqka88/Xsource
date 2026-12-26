@@ -60,7 +60,11 @@ fn rigid_load_dents_sand_and_another_body_uses_the_new_support() {
     let b = sim.body_state(rock).unwrap();
     let center = b.center_m.truncate();
     let height = coast.ground.elevation(center);
-    assert!((0.7..1.3).contains(&(impulse / (3. * 9.81 * b.mass_kg))));
+    assert!(
+        (0.7..1.3).contains(&(impulse / (3. * 9.81 * b.mass_kg))),
+        "J={impulse} {b:?} {:?}",
+        coast.immersion[rock]
+    );
     assert!(height < beach_height(center) - 0.115);
     assert!((b.center_m.z - height - 0.51).abs() < 0.07);
     assert!(coast.ground.volume_error().abs() < 0.0001);
@@ -137,4 +141,78 @@ fn thin_shells_remain_above_moving_berms_on_the_full_beach() {
         }
     }
     assert!(sim.coast.as_ref().unwrap().ground.volume_error().abs() < 0.00005);
+}
+
+#[test]
+fn displacing_water_lifts_wood_but_stone_sinks() {
+    let mut scene = empty_beach();
+    let wood = ball(&mut scene, Vec2::new(-1., 5.6), 0.17, -0.46);
+    let rock = ball(&mut scene, Vec2::new(1., 5.6), 0.17, -0.46);
+    scene.entities[wood]
+        .properties
+        .iter_mut()
+        .find(|p| p.0 == "xsource_material")
+        .unwrap()
+        .1 = "wood".to_string();
+    let mut sim = Simulation::start(&scene);
+    for i in 0..96 {
+        sim.step(&mut scene, Default::default(), FIXED_STEP);
+        if i == 4 {
+            assert!(sim.body_state(wood).unwrap().velocity_mps.z > 0.1);
+            assert!(sim.body_state(rock).unwrap().velocity_mps.z < -0.1);
+        }
+    }
+    let a = sim.body_state(wood).unwrap();
+    let b = sim.body_state(rock).unwrap();
+    let coast = sim.coast.as_ref().unwrap();
+    assert!(
+        a.center_m.z > -0.32 && b.center_m.z < -0.74,
+        "wood {a:?} stone {b:?}"
+    );
+    assert!(coast.immersion[wood].wet > 0.9 && coast.immersion[rock].wet > 0.9);
+    assert!(coast.water.mass_error_m3().abs() < 0.0005);
+}
+
+#[test]
+fn camera_can_cross_the_free_surface_in_both_directions() {
+    let mut scene = empty_beach();
+    scene.entities[1].pos = to_hammer(Vec3::new(0., 7.5, -1.27));
+    let mut sim = Simulation::start(&scene);
+    let mut eye = Vec3::ZERO;
+    for tick in 0..170 {
+        sim.step(
+            &mut scene,
+            PlayerInput {
+                crouch: tick < 76,
+                jump: tick >= 76,
+                ..Default::default()
+            },
+            FIXED_STEP,
+        );
+        let camera = to_meters(sim.camera(65.).pos);
+        eye = camera;
+        if tick == 70 {
+            assert!(
+                eye.z
+                    < sim
+                        .coast
+                        .as_ref()
+                        .unwrap()
+                        .water
+                        .sample(eye.truncate())
+                        .surface
+                        - 0.24
+            );
+        }
+    }
+    assert!(
+        eye.z
+            > sim
+                .coast
+                .as_ref()
+                .unwrap()
+                .water
+                .sample(eye.truncate())
+                .surface
+    );
 }

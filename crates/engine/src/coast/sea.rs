@@ -1,0 +1,606 @@
+//! Conservative local-inertia shallow water on staggered faces.
+//! The seaward boundary is the only external connection. Its integrated
+//! discharge is recorded separately from sand infiltration and solid volume.
+use super::{CELL, EXTENT, Ground, HEIGHT, WIDTH, interpolate};
+use crate::{Vec2, Vec3};
+const W: usize = (WIDTH - 1) / 2 + 1;
+const H: usize = (HEIGHT - 1) / 2 + 1;
+const N: usize = W * H;
+pub const FLOW_WIDTH: usize = W;
+pub const FLOW_HEIGHT: usize = H;
+pub const FLOW_STEP: f32 = CELL * 2.;
+const DX: f32 = FLOW_STEP;
+const AREA: f32 = DX * DX;
+const GRAVITY: f32 = 9.81;
+const EPS: f32 = 1.0e-5;
+const SOAK: f32 = 0.0035;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WaterSample {
+    pub surface: f32,
+    pub depth: f32,
+    pub velocity: Vec2,
+    pub foam: f32,
+    pub sediment: f32,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub(super) struct Column {
+    pub depth: f32,
+    pub bed: f32,
+    pub foam: f32,
+    pub sediment: f32,
+}
+impl Column {
+    #[inline]
+    fn level(self) -> f32 {
+        self.bed + self.depth
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Sea {
+    pub(super) cells: Vec<Column>,
+    /// Discharge per width (m²/s) to the positive neighbour, at faces.
+    pub(super) q: Vec<Vec2>,
+    trial: Vec<Vec2>,
+    tracers: Vec<Vec2>,
+    transport: Vec<Vec2>,
+    limiter: Vec<f32>,
+    pub(super) cover: Vec<f32>,
+    pub(super) time: f32,
+    pub(super) surge_start: Option<f32>,
+    pub(super) open: bool,
+    pub(super) datum: f32,
+    pub(super) initial: f64,
+    pub(super) exchange: f64,
+    pub(super) absorbed: f64,
+    pub(super) supplied: f64,
+    pub(super) evaporation: f64,
+    pub(super) sand_out: f64,
+    pub(super) max_depth: f32,
+    pub(super) tick: u64,
+}
+
+impl Sea {
+    pub fn new(ground: &Ground, level: f32, open: bool) -> Self {
+        let datum = if level.is_finite() {
+            level.clamp(-4., 2.)
+        } else {
+            0.
+        };
+        let cells: Vec<_> = (0..N)
+            .map(|i| {
+                let p = Self::bed_index(i);
+                let bed = ground.z[p];
+                let depth = (datum - bed).max(0.);
+                Column {
+                    depth,
+                    bed,
+                    ..Column::default()
+                }
+            })
+            .collect();
+        let initial = cells.iter().map(|c| c.depth as f64).sum::<f64>() * AREA as f64;
+        let max_depth = cells.iter().map(|c| c.depth).fold(0., f32::max);
+        Self {
+            cells,
+            q: vec![Vec2::ZERO; N],
+            trial: vec![Vec2::ZERO; N],
+            tracers: vec![Vec2::ZERO; N],
+            transport: vec![Vec2::ZERO; W],
+            limiter: vec![1.; N],
+            cover: vec![0.; N],
+            time: 0.,
+            surge_start: None,
+            open,
+            datum,
+            initial,
+            exchange: 0.,
+            absorbed: 0.,
+            supplied: 0.,
+            evaporation: 0.,
+            sand_out: 0.,
+            max_depth,
+            tick: 0,
+        }
+    }
+
+    pub fn water_m3(&self) -> f64 {
+        self.cells.iter().map(|c| c.depth as f64).sum::<f64>() * AREA as f64
+    }
+
+    pub fn mass_error_m3(&self) -> f64 {
+        self.water_m3() + self.absorbed - self.initial - self.exchange - self.supplied
+    }
+
+    pub fn ocean_exchange_m3(&self) -> f64 {
+        self.exchange
+    }
+    pub fn infiltration_m3(&self) -> f64 {
+        self.absorbed
+    }
+    pub fn evaporation_m3(&self) -> f64 {
+        self.evaporation
+    }
+    pub fn sediment_out_m3(&self) -> f64 {
+        self.sand_out
+    }
+    pub fn suspended_m3(&self) -> f64 {
+        self.cells.iter().map(|c| c.sediment as f64).sum::<f64>() * AREA as f64
+    }
+    pub fn age(&self) -> f32 {
+        self.time
+    }
+    pub fn peak_depth(&self) -> f32 {
+        self.max_depth
+    }
+
+    pub fn trigger_surge(&mut self) -> bool {
+        if !self.open || self.surge_start.is_some() {
+            return false;
+        }
+        self.surge_start = Some(self.time);
+        true
+    }
+
+    pub fn surge_time(&self) -> Option<f32> {
+        self.surge_start.map(|s| self.time - s)
+    }
+
+    fn bed_index(i: usize) -> usize {
+        (i / W) * 2 * WIDTH + (i % W) * 2
+    }
+
+    pub fn point(i: usize) -> Vec2 {
+        Vec2::new((i % W) as f32, (i / W) as f32) * DX - EXTENT
+    }
+
+    pub fn sample(&self, p: Vec2) -> WaterSample {
+        if !Ground::contains(p) {
+            return WaterSample {
+                surface: self.datum,
+                depth: (self.datum - super::beach_height(p)).max(0.),
+                ..Default::default()
+            };
+        }
+        let at = |get: fn(&Self, usize) -> f32| interpolate(p, W, H, DX, |i| get(self, i));
+        let depth = at(|s, i| s.cells[i].depth);
+        WaterSample {
+            surface: at(|s, i| s.cells[i].level()),
+            depth,
+            velocity: Vec2::new(at(|s, i| s.velocity(i).x), at(|s, i| s.velocity(i).y)),
+            foam: at(|s, i| s.cells[i].foam),
+            sediment: at(|s, i| s.cells[i].sediment) / depth.max(0.005),
+        }
+    }
+
+    #[inline]
+    fn velocity(&self, i: usize) -> Vec2 {
+        let l = if i.is_multiple_of(W) {
+            0.
+        } else {
+            self.q[i - 1].x
+        };
+        let b = if i < W { 0. } else { self.q[i - W].y };
+        let h = self.cells[i].depth;
+        (self.q[i] + Vec2::new(l, b)) * (0.5 / h.max(0.018))
+    }
+
+    /// Data for the renderer in row-major order. Surface and depth are
+    /// metres, velocities in m/s. Dry cells still carry a valid bed level.
+    pub fn sample_at(&self, i: usize) -> WaterSample {
+        let c = self.cells[i];
+        WaterSample {
+            surface: c.level(),
+            depth: c.depth,
+            velocity: self.velocity(i),
+            foam: c.foam,
+            sediment: c.sediment / c.depth.max(0.005),
+        }
+    }
+
+    pub fn add_water(&mut self, p: Vec2, volume_m3: f32) -> f32 {
+        if !Ground::contains(p) || !volume_m3.is_finite() {
+            return 0.;
+        }
+        let v = ((p + EXTENT) / DX).round().as_uvec2();
+        let i = (v.y as usize).min(H - 1) * W + (v.x as usize).min(W - 1);
+        let c = &mut self.cells[i];
+        let before = c.depth;
+        c.depth = (before + volume_m3 / AREA).clamp(0., before.max(6.));
+        let moved = (c.depth - before) * AREA;
+        self.supplied += moved as f64;
+        self.max_depth = self.max_depth.max(c.depth);
+        moved
+    }
+
+    fn circle(p: Vec2, radius: f32) -> impl Iterator<Item = (usize, Vec2)> {
+        let g = (p + EXTENT) / DX;
+        let r = Vec2::splat(radius / DX);
+        let lo = (g - r).max(Vec2::ZERO).as_uvec2();
+        let hi = (g + r)
+            .min(Vec2::new((W - 1) as f32, (H - 1) as f32))
+            .as_uvec2();
+        (lo.y as usize..=hi.y as usize).flat_map(move |y| {
+            (lo.x as usize..=hi.x as usize).map(move |x| {
+                let i = y * W + x;
+                (i, Self::point(i) - p)
+            })
+        })
+    }
+
+    /// The topography changes, the stored liquid volume does not. Water is
+    /// accelerated by the resulting pressure gradient on the next step.
+    pub fn clear_obstacles(&mut self) {
+        self.cover.fill(0.);
+    }
+
+    pub(crate) fn set_initial_cover(&mut self, ground: &Ground) {
+        if self.tick != 0 || self.supplied != 0. {
+            return;
+        }
+        self.max_depth = 0.;
+        for (i, c) in self.cells.iter_mut().enumerate() {
+            c.bed = ground.z[Self::bed_index(i)] + self.cover[i];
+            c.depth = (self.datum - c.bed).max(0.);
+            self.max_depth = self.max_depth.max(c.depth);
+        }
+        self.initial = self.water_m3();
+    }
+
+    pub fn obstacle(&mut self, ground: &Ground, center: Vec3, radii: Vec3, axis: Vec2) {
+        if !center.is_finite() || !radii.is_finite() || radii.min_element() <= 0. {
+            return;
+        }
+        let radius = radii.truncate().max_element().clamp(DX, 2.4);
+        let axis = axis.try_normalize().unwrap_or(Vec2::X);
+        for (i, d) in Self::circle(center.truncate(), radius) {
+            let u = Vec2::new(d.dot(axis), axis.perp_dot(d)) / radii.truncate();
+            let f = 1. - u.length_squared();
+            if f <= 0. {
+                continue;
+            }
+            let dz = radii.z * f.sqrt();
+            let bed = ground.z[Self::bed_index(i)];
+            let bot = center.z - dz;
+            let top = center.z + dz;
+            let occupied = if bot < bed + 0.052 {
+                top - bed
+            } else {
+                // A suspended object only displaces its immersed fraction.
+                (top.min(self.cells[i].level()) - bot).min(self.cells[i].depth + 0.5)
+            };
+            self.cover[i] = self.cover[i].max(occupied.min(3.));
+        }
+    }
+
+    /// Exchange horizontal momentum and inject the outward rim of an impact.
+    /// No height is added for a splash.
+    pub fn disturb(&mut self, p: Vec2, radius: f32, impulse: Vec2, outward: f32) {
+        if !Ground::contains(p)
+            || !radius.is_finite()
+            || !impulse.is_finite()
+            || !outward.is_finite()
+        {
+            return;
+        }
+        let r = radius.clamp(1.7 * DX, 2.);
+        let weight = |d: Vec2| (1. - d.length_squared() / (r * r)).max(0.);
+        let sum: f32 = Self::circle(p, r)
+            .map(|(i, d)| weight(d) * self.cells[i].depth.min(0.25))
+            .sum();
+        if sum < 0.0001 {
+            return;
+        }
+        for (i, d) in Self::circle(p, r) {
+            let h = self.cells[i].depth;
+            if h < EPS {
+                continue;
+            }
+            let w = weight(d);
+            let current = impulse * (h.min(0.25) / (sum * 1000. * AREA));
+            let kick = d * (outward.clamp(-6., 6.) * h.min(0.8) / r);
+            let dv = (current + kick) * w;
+            self.q[i] = (self.q[i] + dv).clamp_length_max(6.5 * h);
+            let c = &mut self.cells[i];
+            c.foam = (c.foam + dv.length() * 0.32 / h.max(0.06)).min(1.);
+        }
+    }
+
+    /// Inflow is prescribed only at the seaward face. The outgoing
+    /// characteristic is free to leave, even while another wave comes in.
+    fn incident(&self, x: f32) -> f32 {
+        let t = self.time;
+        let swell = 0.103 * (t * 1.63 + x * 0.089).sin()
+            + 0.042 * (t * 2.85 - x * 0.21 + 1.79).sin()
+            + 0.025 * (t * 0.73 + x * 0.33 + 0.9).sin();
+        let Some(s) = self.surge_time() else {
+            return swell;
+        };
+        let t = s - 0.027 * x;
+        let pulse = |center: f32, width: f32| {
+            ((1. - ((t - center) / width).abs()).max(0.) * std::f32::consts::FRAC_PI_2)
+                .sin()
+                .powi(2)
+        };
+        swell - 0.32 * pulse(1., 0.87) + 2.05 * pulse(3.78, 1.64) + 0.51 * pulse(5.10, 1.95)
+            - 0.25 * pulse(8.7, 2.35)
+    }
+
+    pub fn step(&mut self, ground: &mut Ground, dt: f32) {
+        if !dt.is_finite() || dt <= 0. {
+            return;
+        }
+        let dt = dt.min(0.05);
+        self.time += dt;
+        self.tick += 1;
+        if self.surge_time().is_some_and(|t| t > 12.) {
+            self.surge_start = None;
+        }
+        for (i, c) in self.cells.iter_mut().enumerate() {
+            c.bed = ground.z[Self::bed_index(i)] + self.cover[i];
+        }
+        let count =
+            ((dt * (GRAVITY * self.max_depth).sqrt() / (0.61 * DX)).ceil() as usize).clamp(1, 12);
+        for _ in 0..count {
+            self.flow(dt / count as f32);
+        }
+        self.wash(ground, dt);
+        if self.tick.is_multiple_of(6) {
+            self.erode(ground, 6. * dt);
+        }
+    }
+
+    fn flow(&mut self, dt: f32) {
+        let k = dt / DX;
+        let gk = k * GRAVITY;
+        let rate = |a: Column, b: Column, q: f32, left: f32, right: f32| {
+            let h = (a.level().max(b.level()) - a.bed.max(b.bed)).max(0.);
+            if h < EPS {
+                return 0.;
+            }
+            let damp = dt * (0.035 + 0.014 * q.abs() / (h * h + 0.0001));
+            let value = (0.91 * q + 0.045 * (left + right) + gk * h * (a.level() - b.level()))
+                / (1. + damp);
+            value.clamp(-7.5 * h, 7.5 * h)
+        };
+        let mut maximum = 0_f32;
+        // Face fluxes use one shared time level. First limit the sum of all
+        // four outflows by the donor volume, then update both sides identically.
+        for y in 0..H {
+            let mut left = 0_f32;
+            for x in 0..W {
+                let i = y * W + x;
+                let c = self.cells[i];
+                self.tracers[i] = Vec2::new(c.sediment / c.depth.max(EPS), c.foam);
+                let q = self.q[i];
+                let old_left = if x == 0 { 0. } else { self.q[i - 1].x };
+                let old_below = if y == 0 { 0. } else { self.q[i - W].y };
+                let below = if y == 0 { 0. } else { self.trial[i - W].y };
+                let right = if x + 1 == W {
+                    0.
+                } else {
+                    rate(c, self.cells[i + 1], q.x, old_left, self.q[i + 1].x)
+                };
+                let above = if y + 1 < H {
+                    rate(c, self.cells[i + W], q.y, old_below, self.q[i + W].y)
+                } else if self.open {
+                    let wave = self.incident(x as f32 * DX - EXTENT.x);
+                    let speed = (GRAVITY * c.depth.max(0.05)).sqrt();
+                    (speed * (c.level() - self.datum - 2. * wave)).clamp(-25., 25.)
+                } else {
+                    0.
+                };
+                let need = k * (right.max(0.) + above.max(0.) - below.min(0.) - left.min(0.));
+                self.limiter[i] = if need > c.depth { c.depth / need } else { 1. };
+                self.trial[i] = Vec2::new(right, above);
+                left = right;
+            }
+        }
+        self.transport.fill(Vec2::ZERO);
+        for y in 0..H {
+            let mut left = 0_f32;
+            let mut last = Vec2::ZERO;
+            for x in 0..W {
+                let i = y * W + x;
+                let q = self.trial[i];
+                let below = if y == 0 { 0. } else { self.q[i - W].y };
+                let right = q.x
+                    * if q.x >= 0. {
+                        self.limiter[i]
+                    } else {
+                        self.limiter[i + 1]
+                    };
+                let above = q.y
+                    * if q.y >= 0. {
+                        self.limiter[i]
+                    } else if y + 1 < H {
+                        self.limiter[i + W]
+                    } else {
+                        1.
+                    };
+                // Donor-cell transport. The liquid and its suspended grains
+                // cross the very same limited face, once in each ledger.
+                let fx = if right >= 0. {
+                    self.tracers[i]
+                } else {
+                    self.tracers[i + 1]
+                } * right;
+                let fy = if above >= 0. {
+                    self.tracers[i]
+                } else if y + 1 < H {
+                    self.tracers[i + W]
+                } else {
+                    Vec2::ZERO
+                } * above;
+                if y + 1 == H {
+                    self.exchange -= f64::from(above * k) * f64::from(AREA);
+                    self.sand_out += f64::from(fy.x * k) * f64::from(AREA);
+                }
+                let c = &mut self.cells[i];
+                let dye = (self.transport[x] + last - fx - fy) * k;
+                self.transport[x] = fy;
+                last = fx;
+                c.sediment = (c.sediment + dye.x).max(0.);
+                let bubbles = c.foam * c.depth + dye.y;
+                let dh = k * (below + left - right - above);
+                c.depth = (c.depth + dh).max(0.);
+                maximum = maximum.max(c.depth);
+                if c.depth > 0.001 {
+                    c.foam = (bubbles / c.depth).clamp(0., 1.);
+                }
+                c.foam = (c.foam + dh.max(0.) * 0.33 / c.depth.max(0.04)).min(1.);
+                self.q[i] = Vec2::new(right, above);
+                left = right;
+            }
+        }
+        self.max_depth = maximum;
+    }
+
+    fn erode(&mut self, ground: &mut Ground, dt: f32) {
+        for i in W..N - W {
+            if i % W == 0 || i % W == W - 1 {
+                continue;
+            }
+            let j = Self::bed_index(i);
+            let c = &mut self.cells[i];
+            if c.depth < 0.002 && c.sediment == 0. {
+                continue;
+            }
+            let speed = self.q[i].length() / c.depth.max(0.016);
+            let loose = ground.skin[j].churn;
+            let shear = ((speed - 0.47).max(0.) * 0.76).min(1.7);
+            let shallow = (1. - c.depth / 0.75).clamp(0., 1.);
+            let capacity = 0.009 * shear * shallow * c.depth.min(0.17) * (0.12 + loose);
+            let v = if c.depth < 0.002 {
+                c.sediment
+            } else if c.sediment > capacity {
+                (c.sediment - capacity) * (dt * 1.05).min(1.)
+            } else {
+                (c.sediment - capacity) * (dt * 0.59).min(1.)
+            };
+            if v.abs() > 0.000002 {
+                let moved = ground.exchange_layer(j, v);
+                c.sediment = (c.sediment - moved).max(0.);
+            }
+        }
+    }
+
+    fn wash(&mut self, ground: &mut Ground, dt: f32) {
+        let mut absorbed = 0_f64;
+        let mut evaporation = 0_f64;
+        for i in 0..N {
+            let c = &mut self.cells[i];
+            let speed = self.q[i].length() / c.depth.max(0.02);
+            c.foam *= (1. - dt * if c.depth < 0.002 { 2.1 } else { 0.86 }).max(0.);
+            if c.depth > 0.001 && c.depth < 0.38 {
+                c.foam =
+                    (c.foam + dt * (speed - 0.22).max(0.) * (1. - c.depth / 0.38) * 1.72).min(1.);
+            }
+            if i >= N - W || (i + 1).is_multiple_of(W) {
+                continue;
+            }
+            let j = Self::bed_index(i);
+            let mut film = 0.;
+            for k in [j, j + 1, j + WIDTH, j + WIDTH + 1] {
+                let s = &mut ground.skin[k];
+                if c.depth > 0.00002 {
+                    let gain = ((1. - s.wet) * dt * 6.8)
+                        .min((c.depth - film) * 4. / SOAK)
+                        .max(0.);
+                    s.wet += gain;
+                    film += gain * SOAK * 0.25;
+                    s.churn *= 1. - dt * (speed * 0.79).min(2.);
+                } else {
+                    let dry = s.wet.min(dt * 0.006);
+                    s.wet -= dry;
+                    evaporation += f64::from(dry * SOAK * 0.25);
+                }
+            }
+            c.depth = (c.depth - film).max(0.);
+            absorbed += f64::from(film);
+        }
+        self.absorbed += absorbed * AREA as f64;
+        self.evaporation += evaporation * AREA as f64;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const DT: f32 = 1. / 60.;
+
+    #[test]
+    fn lake_at_rest_and_moving_obstruction_conserve_water() {
+        let mut sand = Ground::default();
+        let mut sea = Sea::new(&sand, 0., false);
+        let total = sea.water_m3();
+        for _ in 0..50 {
+            sea.step(&mut sand, DT);
+        }
+        let max = sea.q.iter().map(|q| q.length()).fold(0., f32::max);
+        assert!(max < 0.0001, "{max}");
+        let p = Vec2::new(0.5, 4.8);
+        for i in 0..90 {
+            if i < 38 {
+                sea.clear_obstacles();
+                sea.obstacle(&sand, p.extend(-0.4), Vec3::splat(0.61), Vec2::X);
+            } else {
+                sea.clear_obstacles();
+            }
+            sea.step(&mut sand, DT);
+            if i == 10 {
+                assert!(sea.sample(p + Vec2::X * 0.68).velocity.length() > 0.05);
+            }
+        }
+        eprintln!("total={total} delta={}", sea.mass_error_m3());
+        assert!(
+            sea.cells
+                .iter()
+                .all(|c| c.depth.is_finite() && c.depth >= 0.)
+        );
+        assert!(sea.mass_error_m3().abs() < total * 0.000002);
+    }
+
+    #[test]
+    fn deep_surge_reaches_dry_sand_then_recedes() {
+        let mut sand = Ground::default();
+        let mut sea = Sea::new(&sand, 0., true);
+        let beach = Vec2::new(1.7, -4.7);
+        assert!(sea.sample(beach).depth == 0.);
+        let mut peak = 0_f32;
+        assert!(sea.trigger_surge());
+        assert!(!sea.trigger_surge());
+        for i in 0..970 {
+            sea.step(&mut sand, DT);
+            peak = peak.max(sea.sample(beach).depth);
+            if i % 120 == 0 {
+                eprintln!(
+                    "t={:.1} z={:.3} velocity={:.2} top={:.2} volume={:.1} exchange={:.1} err={:.7}",
+                    sea.time,
+                    sea.sample(beach).depth,
+                    sea.sample(beach).velocity.length(),
+                    sea.max_depth,
+                    sea.water_m3(),
+                    sea.exchange,
+                    sea.mass_error_m3()
+                );
+            }
+        }
+        assert!(peak > 0.38, "peak {peak}");
+        assert!(sea.sample(beach).depth < peak * 0.25);
+        assert!(sand.wetness(beach) > 0.57);
+        assert!(sea.q.iter().all(|q| q.is_finite()));
+        assert!(sea.cells.iter().all(|c| c.depth >= 0. && c.depth < 8.));
+        assert!(sea.mass_error_m3().abs() < 0.001);
+        let sand_mass = sea.suspended_m3() + sea.sediment_out_m3() - sand.net_transfer_m3();
+        eprintln!(
+            "sand delta={sand_mass} suspended={} discharged={}",
+            sea.suspended_m3(),
+            sea.sediment_out_m3()
+        );
+        assert!(sea.suspended_m3() + sea.sediment_out_m3() > 1e-5);
+        assert!(sand_mass.abs() < 0.00001);
+    }
+}

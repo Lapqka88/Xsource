@@ -24,10 +24,13 @@ cargo run --release --locked -p xsource --example inspect -- examples/test_chamb
 
 ```sh
 cargo run --release --locked -p xsource --example coast -- --ticks 1800 --warmup 120
+cargo run --release --locked -p xsource --example coast -- --surge --ticks 1000 --warmup 120
 cargo run --release --locked -p xsource --example coast -- --save beach.xscene
 ```
 
 Для нового файла укажите свободное имя с расширением `.xscene`. После записи пример перечитывает копию и проверяет признак берега и число треугольников. Вариант `--trace` печатает положение, массу, скорость и высоту над песком для самых быстрых тел. В тесте `thin_shells_remain_above_moving_berms_on_the_full_beach` проверяются все динамические тела сцены на каждом из первых 150 шагов. Погрешность по высоте центра ограничена 3,5 см ниже поверхности.
+
+Флаг `--surge` запускает волну после прогрева. Сравните `wettest_start_m` с глубиной в начале, `residual_l` с общим объёмом и расходом. Для проверки замкнутого водоёма и отдельного наката запустите `cargo test --release --locked -p xsource --lib coast::sea -- --nocapture`. В отчёте высота над дном дана в метрах, остаток баланса в м³.
 
 ## Сборка целиком
 
