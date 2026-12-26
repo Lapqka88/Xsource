@@ -1,5 +1,7 @@
 //! Sand is shared by the player controller, Rapier, the water solver and the GPU.
 mod bed_contact;
+mod grains;
+pub use grains::{Coating, Grains, Packet};
 mod hand;
 pub use hand::{CoastInput, Hand, Touch};
 mod walk;
@@ -78,6 +80,7 @@ impl Loading {
 pub struct Coast {
     pub ground: Ground,
     pub hand: Hand,
+    pub grains: Grains,
     pub take: Option<crate::coast::Take>,
     pub water: crate::coast::Sea,
     pub immersion: Vec<Immersion>,
@@ -126,6 +129,7 @@ impl Coast {
             ground,
             ground_id,
             hand: Hand::default(),
+            grains: Grains::default(),
             take: None,
             tiles,
             stride_m: 0.,

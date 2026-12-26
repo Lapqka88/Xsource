@@ -403,7 +403,7 @@ fn pipeline(
     use_depth: bool,
 ) -> RenderPipeline {
     let is_blend = fs == Some("fs_blend");
-    let bias = if vs == "vs_shadow" {
+    let bias = if matches!(vs, "vs_shadow" | "grain_shadow") {
         wgpu::DepthBiasState {
             constant: 2,
             slope_scale: 2.,
@@ -434,7 +434,11 @@ fn pipeline(
             module: shader,
             entry_point: Some(vs),
             compilation_options: Default::default(),
-            buffers: if use_depth && !matches!(vs, "wave_vertex" | "sea_quad" | "spray_vertex") {
+            buffers: if use_depth
+                && !matches!(
+                    vs,
+                    "wave_vertex" | "sea_quad" | "spray_vertex" | "grain_vertex" | "grain_shadow"
+                ) {
                 &geometry::LAYOUTS
             } else {
                 &[]

@@ -130,7 +130,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --coast  [--take lift|roll]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --coast  [--take lift|roll|pour|coat]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);

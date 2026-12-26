@@ -1,5 +1,6 @@
 //! Dedicated forward passes for the moving strand. Keep the opaque buffers
 //! intact while sampling their refraction and reflection on a displaced grid.
+mod particles;
 use super::{
     Buffer, Camera, DEPTH, Device, Format, HDR, MOTION, Mat4, Options, Queue, RenderPipeline,
     RenderScene, Res, Stats, Targets, TextureView, Vec3, color_clear, depth, geometry, pipeline,
@@ -21,7 +22,9 @@ const SHADER: &str = concat!(
     "\n",
     include_str!("coast.wgsl"),
     "\n",
-    include_str!("water.wgsl")
+    include_str!("water.wgsl"),
+    "\n",
+    include_str!("grains.wgsl")
 );
 
 pub(super) fn light_matrix(camera: &Camera, sun: Vec3) -> Mat4 {
@@ -49,6 +52,7 @@ pub(super) struct Shore {
     stamp: Option<(u64, u64, usize)>,
     opaque: Option<([u32; 2], TextureView, TextureView)>,
     grid: Buffer,
+    grains: particles::Granules,
 }
 
 pub(super) struct Frame<'a> {
@@ -101,7 +105,7 @@ impl Shore {
         let grid = geometry::buffer(d, "Surf grid", wgpu::BufferUsages::INDEX, &indices);
         let ground = ground_from_scene(s);
         let water = Sea::new(&ground, 0., true);
-        let data = vec![[0.; 4]; HEADER + LIMIT * 3];
+        let data = vec![[0.; 4]; particles::END];
         let field = geometry::buffer(
             d,
             "Shore SI fields",
@@ -120,6 +124,7 @@ impl Shore {
             stamp: None,
             opaque: None,
             grid,
+            grains: particles::Granules::new(d, &module),
         }
     }
 
@@ -163,6 +168,14 @@ impl Shore {
             }
             self.data[offset + 2] = e.scale.extend(0.).to_array();
             offset += 3;
+        }
+        let end = self.grains.update(frame, &mut self.data);
+        if end > particles::BASE {
+            q.write_buffer(
+                &self.field,
+                (particles::BASE * 16) as u64,
+                bytemuck::cast_slice(&self.data[particles::BASE..end]),
+            );
         }
         q.write_buffer(
             &self.field,
@@ -230,6 +243,8 @@ impl Shore {
             p.set_pipeline(&self.shadow);
             p.set_bind_group(0, &bind, &[]);
             geometry.draw(&mut p, geometry::Layer::Shadow);
+            self.grains
+                .draw(&mut p, &group(self.grains.bind(true), &[0, 1]), true);
         }
         {
             let bind = group(&self.bed, &[0, 1, 2, 3]);
@@ -242,6 +257,11 @@ impl Shore {
             p.set_pipeline(&self.bed);
             p.set_bind_group(0, &bind, &[]);
             geometry.draw(&mut p, geometry::Layer::World);
+            self.grains.draw(
+                &mut p,
+                &group(self.grains.bind(false), &[0, 1, 2, 3]),
+                false,
+            );
         }
         let back = group(&self.sky, &[0, 1, 4, 5]);
         let water = group(&self.surf, &[0, 1, 2, 3, 4, 5, 6]);

@@ -336,3 +336,95 @@ fn camera_can_cross_the_free_surface_in_both_directions() {
                 .surface
     );
 }
+
+fn check_loose_volume(sim: &Simulation, tick: usize) {
+    let c = sim.coast.as_ref().unwrap();
+    let g = &c.grains;
+    let earth = c.ground.net_transfer_m3();
+    let carried = g.inventory_m3() + c.water.suspended_m3() + c.water.sediment_out_m3();
+    assert!(
+        g.residual_m3().abs() < 2e-7,
+        "tick {tick}, grain residual {}",
+        g.residual_m3()
+    );
+    assert!(
+        (earth - carried).abs() < 2e-6,
+        "tick {tick}, ground {earth}, carried {carried}"
+    );
+}
+
+#[test]
+fn pour_moves_a_finite_load_from_a_hole_to_a_mound() {
+    let mut scene = xsource::coast::beach();
+    let mut sim = Simulation::start(&scene);
+    sim.coast.as_mut().unwrap().take = Some(xsource::coast::Take::Pour);
+    let mut pit = Vec2::ZERO;
+    let mut pile = Vec2::ZERO;
+    for tick in 0..310 {
+        sim.step(&mut scene, PlayerInput::default(), FIXED_STEP);
+        let c = sim.coast.as_ref().unwrap();
+        if tick == 30 {
+            pit = c.hand.focus.unwrap().point.truncate();
+        }
+        if tick == 72 {
+            assert!((c.grains.hand_m3 - 0.0037).abs() < 1e-6);
+        }
+        if tick == 143 {
+            pile = c.hand.focus.unwrap().point.truncate();
+            assert!(c.grains.hand_m3 > 0. && !c.grains.falling.is_empty());
+        }
+        if tick % 20 == 0 {
+            check_loose_volume(&sim, tick);
+        }
+    }
+    let c = sim.coast.as_ref().unwrap();
+    assert!(pit.distance(pile) > 0.52);
+    assert!(c.ground.elevation(pit) < beach_height(pit) - 0.036);
+    assert!(
+        c.ground.elevation(pile) > beach_height(pile) + 0.041,
+        "pile={pile:?} gain={}",
+        c.ground.elevation(pile) - beach_height(pile)
+    );
+    assert!(c.grains.falling.is_empty() && c.grains.hand_m3 == 0.);
+    assert!(c.grains.returned_m3 > 0.0034);
+    check_loose_volume(&sim, 310);
+}
+
+#[test]
+fn grains_settle_on_the_moving_stone_then_the_incoming_surge_carries_them() {
+    let mut scene = xsource::coast::beach();
+    let mut sim = Simulation::start(&scene);
+    let coast = sim.coast.as_mut().unwrap();
+    coast.take = Some(xsource::coast::Take::Coat);
+    assert!(coast.water.trigger_surge());
+    let mut caught = 0.;
+    let mut target = 0;
+    for tick in 0..440 {
+        sim.step(&mut scene, PlayerInput::default(), FIXED_STEP);
+        let coast = sim.coast.as_ref().unwrap();
+        let g = &coast.grains;
+        if tick == 128 {
+            target = coast.hand.focus.unwrap().entity;
+            assert_ne!(target, coast.ground_id);
+        }
+        if tick == 263 {
+            caught = g
+                .coats
+                .iter()
+                .filter(|s| s.entity == target)
+                .map(|s| f64::from(s.volume_m3))
+                .sum::<f64>();
+            assert!(caught > 0.00055 && caught < g.dug_m3, "caught {caught}");
+            assert!(g.washed_m3 < 0.00004);
+        }
+        if tick % 20 == 0 {
+            check_loose_volume(&sim, tick);
+        }
+    }
+    let c = sim.coast.as_ref().unwrap();
+    assert!(c.grains.washed_m3 > caught * 0.9);
+    assert!(c.grains.suspended_m3 > caught * 0.8);
+    assert!(c.grains.inventory_m3() < 0.00005);
+    assert!(c.water.mass_error_m3().abs() < 0.001);
+    check_loose_volume(&sim, 440);
+}

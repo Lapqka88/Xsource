@@ -207,6 +207,27 @@ impl Sea {
         self.cover[i]
     }
 
+    /// Inject grains into a wet part of the near-surface current (m³).
+    /// At a partly emerged stone the nearest column can be dry, so choose
+    /// the nearest actual water within one small splash rather than the bed.
+    pub(crate) fn suspend(&mut self, p: Vec2, volume_m3: f32) -> f32 {
+        if volume_m3 <= 0. || !volume_m3.is_finite() || !Ground::contains(p) {
+            return 0.;
+        }
+        let Some((i, _)) = Self::circle(p, 0.23)
+            .filter(|(i, d)| self.cells[*i].depth > 0.001 && d.length_squared() <= 0.23 * 0.23)
+            .min_by(|(_, a), (_, b)| a.length_squared().total_cmp(&b.length_squared()))
+        else {
+            return 0.;
+        };
+        let c = &mut self.cells[i];
+        let before = c.sediment;
+        // Limit the solids concentration. Excess remains a clump and sinks.
+        let room = (c.depth * 0.24 - before).max(0.);
+        c.sediment += (volume_m3 / AREA).min(room);
+        (c.sediment - before) * AREA
+    }
+
     pub fn add_water(&mut self, p: Vec2, volume_m3: f32) -> f32 {
         if !Ground::contains(p) || !volume_m3.is_finite() {
             return 0.;

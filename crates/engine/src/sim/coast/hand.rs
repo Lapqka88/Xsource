@@ -12,6 +12,7 @@ const PULL_N: f32 = 590.;
 #[derive(Clone, Copy, Default, Debug)]
 pub struct CoastInput {
     pub grab: bool,
+    pub scoop: bool,
     pub release: bool,
     pub throw: bool,
     pub tap: bool,
@@ -28,6 +29,7 @@ pub struct CoastInput {
 impl CoastInput {
     pub(in crate::sim) fn latch(&mut self, other: Self) {
         self.grab |= other.grab;
+        self.scoop |= other.scoop;
         self.release |= other.release;
         self.throw |= other.throw;
         self.tap |= other.tap;
@@ -44,6 +46,7 @@ impl CoastInput {
     pub(in crate::sim) fn held(self) -> Self {
         Self {
             press: self.press,
+            scoop: self.scoop,
             scrape: self.scrape,
             push: self.push,
             spin: self.spin,
@@ -212,6 +215,10 @@ impl Simulation {
                 "Обычный захват"
             });
         }
+        if coast.work_sand(camera, to_meters(self.player_vel), input) {
+            return;
+        }
+        let hand = &mut coast.hand;
         let mut launch = None;
         if let Some(id) = held {
             hand.lifting = hand.strong || hand.weight_kg <= LIFT_KG;

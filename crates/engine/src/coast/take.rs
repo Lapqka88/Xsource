@@ -6,6 +6,8 @@ use crate::sim::{CoastInput, PlayerInput};
 pub enum Take {
     Lift,
     Roll,
+    Pour,
+    Coat,
 }
 
 impl std::str::FromStr for Take {
@@ -14,7 +16,11 @@ impl std::str::FromStr for Take {
         match name {
             "lift" => Ok(Self::Lift),
             "roll" => Ok(Self::Roll),
-            _ => Err(format!("Неизвестный опыт «{name}». Доступны lift, roll")),
+            "pour" => Ok(Self::Pour),
+            "coat" => Ok(Self::Coat),
+            _ => Err(format!(
+                "Неизвестный опыт «{name}». Доступны lift, roll, pour, coat"
+            )),
         }
     }
 }
@@ -35,11 +41,27 @@ impl Take {
         match self {
             Self::Lift => 380,
             Self::Roll => 394,
+            Self::Pour | Self::Coat => 253,
         }
     }
 
     pub fn input(self, t: u64) -> PlayerInput {
         match self {
+            Self::Pour | Self::Coat => {
+                let stone = self == Self::Coat;
+                let end = if stone { 60.9 } else { -8. };
+                let dip = if stone { 34.9 } else { 49. };
+                PlayerInput {
+                    yaw: curve(t, &[(0, -46.), (55, -46.), (113, end), (225, end)]),
+                    pitch: curve(t, &[(0, 40.), (22, 51.), (55, 51.), (113, dip)]),
+                    coast: CoastInput {
+                        scoop: (26..49).contains(&t),
+                        press: (122..216).contains(&t),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            }
             Self::Lift => PlayerInput {
                 yaw: curve(
                     t,

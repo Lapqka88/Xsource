@@ -18,6 +18,7 @@ pub fn read_actions(i: &egui::InputState, input: &mut xsource::sim::PlayerInput)
     };
     input.coast = xsource::sim::CoastInput {
         grab: i.pointer.primary_pressed(),
+        scoop: i.key_down(Key::B),
         release: i.pointer.primary_released(),
         throw: pressed(Key::Q),
         tap: i.pointer.secondary_pressed(),
@@ -85,8 +86,13 @@ pub fn draw_play_hud(
                         Some(format!("{}    {:.2} кг", entity.name, body.mass_kg))
                     })
                     .unwrap_or_else(|| "Берег".to_owned());
+                let info = if coast.grains.hand_m3 > 0. {
+                    format!("Песок в руке    {:.2} л", coast.grains.hand_m3 * 1000.)
+                } else {
+                    info
+                };
                 let text = format!(
-                    "{info}    ·    Захват {mode}\nЛКМ удерживать     E взять или отпустить     G усилить\nКолесо дистанция     СКМ толкать     R вращать     Q бросить\nПКМ ударить     X прижать     L свет     T волна     H скрыть"
+                    "{info}    ·    Захват {mode}\nЛКМ удерживать     E взять или отпустить     G усилить\nКолесо дистанция     СКМ толкать     R вращать     Q бросить\nB зачерпнуть     ПКМ сыпать или ударить     X прижать\nL свет     T волна     H скрыть"
                 );
                 draw_badge_centered(
                     painter,

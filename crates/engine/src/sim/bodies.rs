@@ -227,6 +227,7 @@ impl Simulation {
 
     pub(super) fn update_props(&mut self, scene: &mut Scene, dt: f32) {
         self.contacts.clear();
+        self.update_grains(scene, dt);
         if let Some(coast) = self.coast.as_mut() {
             let start = Instant::now();
             coast.sync_bed(&mut self.rigids);

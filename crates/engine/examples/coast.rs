@@ -65,6 +65,21 @@ fn main() -> anyhow::Result<()> {
         let s = sim.frame_stats();
         if take.is_some() && (i % 15 == 0 || i + 1 == ticks + warmup) {
             let h = &sim.coast.as_ref().unwrap().hand;
+            let g = &sim.coast.as_ref().unwrap().grains;
+            if g.dug_m3 > 0. {
+                println!(
+                    "balance {} hand={:.3} l packets={} coat_count={} stuck={:.4} l washed={:.4} l deposited={:.3} l into_water={:.3} l residual={:.3} ml",
+                    i,
+                    g.hand_m3 * 1000.,
+                    g.falling.len(),
+                    g.coats.len(),
+                    g.stuck_m3 * 1e3,
+                    g.washed_m3 * 1e3,
+                    g.returned_m3 * 1e3,
+                    g.suspended_m3 * 1e3,
+                    g.residual_m3() * 1e6
+                );
+            }
             let c = sim.body_state(2).unwrap();
             let center = xsource::Vec2::new(-0.74, -3.22);
             let dent =
