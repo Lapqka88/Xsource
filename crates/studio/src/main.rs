@@ -32,6 +32,7 @@ pub(crate) struct Args {
     pub options: Options,
     pub camera: Option<[f32; 5]>,
     pub coast: bool,
+    pub take: Option<xsource::coast::Take>,
     pub at: f32,
     pub sun: Option<f32>,
     pub surge: bool,
@@ -55,6 +56,7 @@ fn main() -> Result<()> {
             "--mount" => a.mounts.push(value()?.into()),
             "--play" => a.play = true,
             "--coast" => a.coast = true,
+            "--take" => a.take = Some(value()?.parse().map_err(anyhow::Error::msg)?),
             "--at" => a.at = finite_value(&value()?)?.clamp(0., 900.),
             "--sun" => a.sun = Some(finite_value(&value()?)?),
             "--surge" => a.surge = true,
@@ -118,7 +120,7 @@ fn main() -> Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --coast  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs hierarchy,object,profiler\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
+                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --coast  [--take lift|roll]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs hierarchy,object,profiler\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
@@ -163,6 +165,12 @@ fn main() -> Result<()> {
     } else {
         xsource::demo()
     };
+    if a.take.is_some() {
+        ensure!(a.coast, "Для воспроизведения опыта добавьте --coast");
+        if a.render.is_none() && a.frames == 0 {
+            a.play = true;
+        }
+    }
     if a.at > 0. || a.surge || a.sun.is_some() {
         ensure!(
             xsource::coast::is_beach(&scene),

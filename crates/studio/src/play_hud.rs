@@ -11,6 +11,25 @@ pub fn read_actions(i: &egui::InputState, input: &mut xsource::sim::PlayerInput)
     use egui::Key;
     input.primary_action = i.pointer.primary_pressed() || i.pointer.primary_down();
     input.reload = i.key_pressed(Key::R);
+    let pressed = |key| {
+        i.events
+            .iter()
+            .any(|e| matches!(e,egui::Event::Key{key:k,pressed:true,repeat:false,..} if *k==key))
+    };
+    input.coast = xsource::sim::CoastInput {
+        grab: i.pointer.primary_pressed(),
+        release: i.pointer.primary_released(),
+        throw: pressed(Key::Q),
+        tap: i.pointer.secondary_pressed(),
+        press: i.pointer.secondary_down(),
+        scrape: i.key_down(Key::X),
+        spin: i.key_down(Key::R),
+        push: i.pointer.middle_down(),
+        strong: pressed(Key::G),
+        surge: pressed(Key::T),
+        light: pressed(Key::L),
+        help: pressed(Key::H),
+    };
     for (slot, key) in [
         Key::Num1,
         Key::Num2,
@@ -49,8 +68,40 @@ pub fn draw_play_hud(
     show_subtitles: bool,
 ) {
     let c = rect.center();
-    if sim.is_some_and(|s| s.coast.is_some()) {
+    if let Some(coast) = sim.and_then(|s| s.coast.as_ref()) {
+        let hand = &coast.hand;
         if !paused {
+            if hand.help {
+                let mode = if hand.strong {
+                    "усиленный"
+                } else {
+                    "обычный"
+                };
+                let target = hand.grip.or_else(|| hand.focus.map(|p| p.entity));
+                let info = target
+                    .and_then(|id| {
+                        let entity = scene.entities.get(id)?;
+                        let body = sim?.body_state(id)?;
+                        Some(format!("{}    {:.2} кг", entity.name, body.mass_kg))
+                    })
+                    .unwrap_or_else(|| "Берег".to_owned());
+                let text = format!(
+                    "{info}    ·    Захват {mode}\nЛКМ удерживать     E взять или отпустить     G усилить\nКолесо дистанция     СКМ толкать     R вращать     Q бросить\nПКМ ударить     X прижать     L свет     T волна     H скрыть"
+                );
+                draw_badge_centered(
+                    painter,
+                    Pos2::new(c.x, rect.bottom() - 62.),
+                    &text,
+                    BORDER_HUD,
+                );
+            } else if let Some(note) = hand.message() {
+                draw_badge_centered(
+                    painter,
+                    Pos2::new(c.x, rect.bottom() - 46.),
+                    note,
+                    BORDER_HUD,
+                );
+            }
             painter.circle_filled(c, 2.4, Color32::from_black_alpha(127));
             painter.circle_stroke(c, 2.4, Stroke::new(0.82, Color32::from_white_alpha(149)));
         }

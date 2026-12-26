@@ -69,7 +69,7 @@ impl Sea {
         } else {
             0.
         };
-        let cells: Vec<_> = (0..N)
+        let mut cells: Vec<_> = (0..N)
             .map(|i| {
                 let p = Self::bed_index(i);
                 let bed = ground.z[p];
@@ -81,6 +81,9 @@ impl Sea {
                 }
             })
             .collect();
+        if open {
+            Self::connect_to_sea(&mut cells);
+        }
         let initial = cells.iter().map(|c| c.depth as f64).sum::<f64>() * AREA as f64;
         let max_depth = cells.iter().map(|c| c.depth).fold(0., f32::max);
         Self {
@@ -240,6 +243,37 @@ impl Sea {
         self.cover.fill(0.);
     }
 
+    // At start only the shoreline communicating with the offshore boundary
+    // is flooded. Once the simulation runs, isolated puddles keep their water.
+    fn connect_to_sea(cells: &mut [Column]) {
+        let mut seen = vec![false; N];
+        let mut stack = Vec::new();
+        for i in N - W..N {
+            if cells[i].depth > 0. {
+                stack.push(i);
+                seen[i] = true;
+            }
+        }
+        while let Some(i) = stack.pop() {
+            for j in [
+                if i % W > 0 { i - 1 } else { i },
+                if i % W + 1 < W { i + 1 } else { i },
+                if i >= W { i - W } else { i },
+                if i + W < N { i + W } else { i },
+            ] {
+                if !seen[j] && cells[j].depth > 0. {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+        for (c, wet) in cells.iter_mut().zip(seen) {
+            if !wet {
+                c.depth = 0.;
+            }
+        }
+    }
+
     pub(crate) fn set_initial_cover(&mut self, ground: &Ground) {
         if self.tick != 0 || self.supplied != 0. {
             return;
@@ -249,6 +283,9 @@ impl Sea {
             c.bed = ground.z[Self::bed_index(i)] + self.cover[i];
             c.depth = (self.datum - c.bed).max(0.);
             self.max_depth = self.max_depth.max(c.depth);
+        }
+        if self.open {
+            Self::connect_to_sea(&mut self.cells);
         }
         self.initial = self.water_m3();
     }
@@ -534,6 +571,24 @@ impl Sea {
 mod tests {
     use super::*;
     const DT: f32 = 1. / 60.;
+
+    #[test]
+    fn an_isolated_dry_hole_does_not_invent_water_at_startup() {
+        let mut g = Ground::default();
+        let p = Vec2::new(0., -3.);
+        for _ in 0..9 {
+            g.transfer(p, 0.42, -0.032);
+        }
+        assert!(g.elevation(p) < -0.18);
+        let mut s = Sea::new(&g, 0., true);
+        assert!(s.sample(p).depth < 0.001);
+        s.set_initial_cover(&g);
+        assert!(s.sample(p).depth < 0.001);
+        assert!(s.add_water(p, 0.001) > 0.);
+        s.step(&mut g, DT);
+        assert!(s.sample(p).depth > 0.);
+        assert!(s.mass_error_m3().abs() < 1e-5);
+    }
 
     #[test]
     fn lake_at_rest_and_moving_obstruction_conserve_water() {

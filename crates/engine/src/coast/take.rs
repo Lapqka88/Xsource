@@ -1,0 +1,105 @@
+//! Camera and button recordings for reproducible visual checks. These only
+//! return ordinary first-person inputs. No entity IDs, pose edits or stamps.
+use crate::sim::{CoastInput, PlayerInput};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Take {
+    Lift,
+    Roll,
+}
+
+impl std::str::FromStr for Take {
+    type Err = String;
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name {
+            "lift" => Ok(Self::Lift),
+            "roll" => Ok(Self::Roll),
+            _ => Err(format!("Неизвестный опыт «{name}». Доступны lift, roll")),
+        }
+    }
+}
+
+fn curve(t: u64, path: &[(u64, f32)]) -> f32 {
+    for pair in path.windows(2) {
+        let [(a, x), (b, y)] = [pair[0], pair[1]];
+        if t <= b {
+            let u = t.saturating_sub(a) as f32 / (b - a) as f32;
+            return x + (y - x) * u * u * (3. - 2. * u);
+        }
+    }
+    path.last().unwrap().1
+}
+
+impl Take {
+    pub fn ticks(self) -> u64 {
+        match self {
+            Self::Lift => 380,
+            Self::Roll => 394,
+        }
+    }
+
+    pub fn input(self, t: u64) -> PlayerInput {
+        match self {
+            Self::Lift => PlayerInput {
+                yaw: curve(
+                    t,
+                    &[
+                        (0, 31.5),
+                        (30, 12.9),
+                        (92, 12.9),
+                        (169, 94.),
+                        (193, 94.),
+                        (266, 12.9),
+                    ],
+                ),
+                pitch: curve(
+                    t,
+                    &[
+                        (0, 14.5),
+                        (30, 23.),
+                        (61, 23.),
+                        (101, -3.),
+                        (166, 4.),
+                        (211, 28.),
+                        (266, 31.),
+                        (321, 43.),
+                    ],
+                ),
+                interact: t == 34 || t == 181,
+                forward: if (270..305).contains(&t) { 1. } else { 0. },
+                coast: CoastInput {
+                    strong: t == 61,
+                    spin: (108..150).contains(&t),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Self::Roll => PlayerInput {
+                yaw: curve(
+                    t,
+                    &[(0, 12.9), (73, 12.9), (184, -47.), (230, -51.), (288, -11.)],
+                ),
+                pitch: curve(
+                    t,
+                    &[
+                        (0, 23.),
+                        (32, 23.),
+                        (91, 36.),
+                        (186, 38.),
+                        (220, 3.),
+                        (274, 28.),
+                        (320, 42.),
+                    ],
+                ),
+                interact: t == 24 || t == 235,
+                forward: if (286..315).contains(&t) { 1. } else { 0. },
+                coast: CoastInput {
+                    strong: t == 24,
+                    spin: (68..194).contains(&t),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        }
+    }
+}

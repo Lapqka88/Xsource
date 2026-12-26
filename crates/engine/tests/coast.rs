@@ -174,6 +174,126 @@ fn displacing_water_lifts_wood_but_stone_sinks() {
 }
 
 #[test]
+fn ordinary_grip_leaves_heavy_rock_supported_then_strong_grip_lifts_and_spins_it() {
+    let mut scene = empty_beach();
+    let p = Vec2::new(-1., -4.);
+    let id = ball(&mut scene, p, 0.44, beach_height(p) + 0.448);
+    let mut sim = Simulation::start(&scene);
+    let mut camera = sim.camera(65.);
+    camera.look_at(scene.entities[id].pos);
+    let mut input = PlayerInput {
+        interact: true,
+        yaw: camera.yaw,
+        pitch: camera.pitch,
+        ..Default::default()
+    };
+    sim.step(&mut scene, input, FIXED_STEP * 0.25);
+    input.interact = false;
+    sim.step(&mut scene, input, FIXED_STEP * 0.75);
+    assert_eq!(sim.coast.as_ref().unwrap().hand.grip, Some(id));
+    assert_eq!(sim.held_prop, None);
+    input.pitch = -6.;
+    for _ in 0..55 {
+        sim.step(&mut scene, input, FIXED_STEP);
+    }
+    let before = sim.body_state(id).unwrap();
+    assert!(
+        before.mass_kg > 100. && before.center_m.z < 1.,
+        "{before:?}"
+    );
+    input.coast.strong = true;
+    input.coast.spin = true;
+    sim.step(&mut scene, input, FIXED_STEP * 4.);
+    assert!(sim.coast.as_ref().unwrap().hand.strong);
+    input.coast.strong = false;
+    for _ in 0..46 {
+        sim.step(&mut scene, input, FIXED_STEP);
+    }
+    let high = sim.body_state(id).unwrap();
+    assert_eq!(sim.held_prop, Some(id));
+    assert!(
+        high.center_m.z > before.center_m.z + 0.93 && high.angular_velocity_rad_s.length() > 2.4,
+        "{high:?}"
+    );
+    input.interact = true;
+    sim.step(&mut scene, input, FIXED_STEP);
+    assert_eq!(sim.held_prop, None);
+    let free = sim.body_state(id).unwrap();
+    assert!(free.velocity_mps.z < -0.08 && free.angular_velocity_rad_s.length() > 2.);
+    assert!(sim.coast.as_ref().unwrap().ground.elevation(p) < beach_height(p) - 0.073);
+}
+
+#[test]
+fn coast_ray_stops_at_sand_and_release_preserves_throw_momentum() {
+    let mut scene = empty_beach();
+    let p = Vec2::new(-1.65, -4.);
+    let id = ball(&mut scene, p, 0.069, beach_height(p) + 0.07);
+    let mut sim = Simulation::start(&scene);
+    let mut camera = sim.camera(65.);
+    camera.look_at(scene.entities[id].pos);
+    let view = to_meters(camera.pos);
+    let first = sim.touch_coast(view, camera.forward(), 3., None).unwrap();
+    assert_eq!(first.entity, id);
+    let second = sim
+        .touch_coast(view, camera.forward(), 3., Some(id))
+        .unwrap();
+    assert_eq!(second.entity, 0);
+    assert!(second.distance > first.distance);
+    let mut input = PlayerInput {
+        yaw: camera.yaw,
+        pitch: camera.pitch,
+        primary_action: true,
+        ..Default::default()
+    };
+    input.coast.grab = true;
+    sim.step(&mut scene, input, FIXED_STEP);
+    input.coast.grab = false;
+    input.pitch = 0.;
+    for _ in 0..32 {
+        sim.step(&mut scene, input, FIXED_STEP);
+    }
+    assert_eq!(sim.held_prop, Some(id));
+    input.coast.throw = true;
+    sim.step(&mut scene, input, FIXED_STEP);
+    assert_eq!(sim.held_prop, None);
+    assert!(sim.body_state(id).unwrap().velocity_mps.x > 7.);
+}
+
+#[test]
+fn lift_uses_the_same_commands_with_multiple_ticks_per_frame() {
+    let mut scene = xsource::coast::beach();
+    let mut sim = Simulation::start(&scene);
+    let at = Vec2::new(-0.74, -3.22);
+    let id = scene
+        .entities
+        .iter()
+        .position(|e| e.name == "Валун 01")
+        .unwrap();
+    let z = sim.body_state(id).unwrap().center_m.z;
+    sim.coast.as_mut().unwrap().take = Some(xsource::coast::Take::Lift);
+    let mut observed = Vec::new();
+    for frame in 0..110 {
+        sim.step_with_observer(&mut scene, PlayerInput::default(), 3. * FIXED_STEP, |p| {
+            observed.push(p)
+        });
+        if frame == 36 {
+            assert_eq!(sim.held_prop, Some(id));
+            assert!(sim.body_state(id).unwrap().center_m.z > z + 1.);
+        }
+    }
+    assert_eq!(observed.len(), 330);
+    assert_eq!(observed.iter().filter(|p| p.coast.strong).count(), 1);
+    assert_eq!(observed.iter().filter(|p| p.interact).count(), 2);
+    assert_eq!(sim.held_prop, None);
+    assert!(sim.body_state(id).unwrap().center_m.truncate().distance(at) > 2.);
+    let c = sim.coast.as_ref().unwrap();
+    assert!(c.ground.elevation(at) < beach_height(at) - 0.25);
+    assert!(c.water.sample(at).depth < 0.0001);
+    assert!(c.ground.volume_error().abs() < 0.0001);
+    assert!(to_meters(sim.player_pos.x) > -3.4);
+}
+
+#[test]
 fn camera_can_cross_the_free_surface_in_both_directions() {
     let mut scene = empty_beach();
     scene.entities[1].pos = to_hammer(Vec3::new(0., 7.5, -1.27));

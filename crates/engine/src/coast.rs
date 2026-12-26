@@ -6,9 +6,11 @@ mod imprint;
 pub(crate) use imprint::Imprint;
 mod scene;
 mod sea;
+mod take;
 pub use ground::{CELL, Footprint, Ground, HEIGHT, WIDTH, beach_height};
 pub use scene::{beach, daylight, ground_from_scene, is_beach};
 pub use sea::{FLOW_HEIGHT, FLOW_STEP, FLOW_WIDTH, Sea, WaterSample};
+pub use take::Take;
 
 pub const SAND: u32 = 20;
 pub const STONE: u32 = 21;

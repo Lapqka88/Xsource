@@ -65,7 +65,14 @@ impl GrabSettings {
         }
     }
 
-    fn force(self, error_m: Vec3, relative_mps: Vec3, mass: f32, gravity: Vec3, dt: f32) -> Vec3 {
+    pub(super) fn force(
+        self,
+        error_m: Vec3,
+        relative_mps: Vec3,
+        mass: f32,
+        gravity: Vec3,
+        dt: f32,
+    ) -> Vec3 {
         let w = std::f32::consts::TAU * self.frequency_hz;
         let damping = 2. * self.damping_ratio * w;
         let acceleration = (error_m * (w * w) + relative_mps * (damping + dt * w * w))
@@ -184,6 +191,10 @@ impl Simulation {
     }
 
     fn solve_grab(&mut self) {
+        if self.coast.is_some() {
+            self.solve_coast_hand();
+            return;
+        }
         let Some(id) = self.held_prop else { return };
         let Some(i) = self.body_index(id) else {
             self.held_prop = None;

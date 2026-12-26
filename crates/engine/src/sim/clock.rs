@@ -49,6 +49,7 @@ impl Clock {
         let p = &mut self.pending;
         p.toggle_noclip ^= input.toggle_noclip;
         p.interact |= input.interact;
+        p.coast.latch(input.coast);
         p.jump |= input.jump;
         p.primary_action |= input.primary_action;
         p.reload |= input.reload;
@@ -174,6 +175,7 @@ impl Simulation {
             } else {
                 PlayerInput {
                     interact: false,
+                    coast: input.coast.held(),
                     toggle_noclip: false,
                     reload: false,
                     slot: 0,
@@ -182,6 +184,16 @@ impl Simulation {
                     pitch: self.pitch,
                     ..input
                 }
+            };
+            let tick = if let Some(take) = self.coast.as_ref().and_then(|c| c.take)
+                && self.clock.ticks < take.ticks()
+            {
+                let cmd = take.input(self.clock.ticks);
+                self.yaw = cmd.yaw;
+                self.pitch = cmd.pitch;
+                cmd
+            } else {
+                tick
             };
             on_tick(tick);
             self.clock.previous_eye = Some(self.player_pos + Vec3::Z * self.eye_height);

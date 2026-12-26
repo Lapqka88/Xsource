@@ -5,7 +5,7 @@ mod cinematic;
 mod clock;
 mod coast;
 pub use clock::{FIXED_STEP, MAX_CATCH_UP, StepStats, TICK_HZ};
-pub use coast::{Coast, Immersion};
+pub use coast::{Coast, CoastInput, Hand, Immersion, Touch};
 mod colliders;
 pub use colliders::ColliderKind;
 pub(crate) use colliders::weathered_hull;
@@ -62,6 +62,7 @@ const MAX_IO_PASSES: usize = 16;
 
 #[derive(Default, Clone, Copy, Debug)]
 pub struct PlayerInput {
+    pub coast: CoastInput,
     pub forward: f32,
     pub right: f32,
     pub jump: bool,
@@ -958,18 +959,22 @@ impl Simulation {
             self.player_vel = Vec3::ZERO;
             self.grounded = false;
         }
-        if input.interact {
-            self.handle_interact(scene);
-        }
-        let mut fire = input;
-        if frozen || self.held_prop.is_some() {
-            fire.primary_action = false;
-        }
-        if input.primary_action && self.held_prop.is_some() {
-            self.throw_held_prop(scene);
-        }
+        if self.coast.is_some() {
+            self.coast_controls(scene, input);
+        } else {
+            if input.interact {
+                self.handle_interact(scene);
+            }
+            let mut fire = input;
+            if frozen || self.held_prop.is_some() {
+                fire.primary_action = false;
+            }
+            if input.primary_action && self.held_prop.is_some() {
+                self.throw_held_prop(scene);
+            }
 
-        self.update_weapon(scene, fire, FIXED_STEP);
+            self.update_weapon(scene, fire, FIXED_STEP);
+        }
         self.substep(scene, input, FIXED_STEP);
 
         let target_eye = if self.crouching {
@@ -1426,11 +1431,14 @@ impl Simulation {
             self.player_vel.z = (self.player_vel.z - self.gravity * dt).max(-1650.);
         }
 
-        self.move_horizontal(scene, Vec3::X * (self.player_vel.x * dt), height);
-        self.move_horizontal(scene, Vec3::Y * (self.player_vel.y * dt), height);
         let falling = -self.player_vel.z;
-        self.move_vertical(scene, self.player_vel.z * dt, height);
-        self.stand_on_beach(dt);
+        if self.coast.is_some() {
+            self.coast_stride(height, dt);
+        } else {
+            self.move_horizontal(scene, Vec3::X * (self.player_vel.x * dt), height);
+            self.move_horizontal(scene, Vec3::Y * (self.player_vel.y * dt), height);
+            self.move_vertical(scene, self.player_vel.z * dt, height);
+        }
         if self.grounded && falling > 630. {
             self.inventory
                 .damage(&mut self.health, (falling - 630.) * 0.16);
@@ -3505,6 +3513,10 @@ impl Simulation {
     }
 
     fn update_prompt(&mut self, scene: &Scene) {
+        if self.coast.is_some() {
+            self.prompt = None;
+            return;
+        }
         if let Some(held_id) = self.held_prop {
             let name = scene
                 .entities

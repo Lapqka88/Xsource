@@ -38,6 +38,11 @@ fn main() -> anyhow::Result<()> {
     }
     let start = Instant::now();
     let mut sim = Simulation::start(&scene);
+    let take = option("--take")
+        .map(str::parse::<coast::Take>)
+        .transpose()
+        .map_err(anyhow::Error::msg)?;
+    sim.coast.as_mut().unwrap().take = take;
     let input = PlayerInput {
         yaw: sim.yaw,
         pitch: sim.pitch,
@@ -58,6 +63,26 @@ fn main() -> anyhow::Result<()> {
         }
         sim.step(&mut scene, input, FIXED_STEP);
         let s = sim.frame_stats();
+        if take.is_some() && (i % 15 == 0 || i + 1 == ticks + warmup) {
+            let h = &sim.coast.as_ref().unwrap().hand;
+            let c = sim.body_state(2).unwrap();
+            let center = xsource::Vec2::new(-0.74, -3.22);
+            let dent =
+                coast::beach_height(center) - sim.coast.as_ref().unwrap().ground.elevation(center);
+            println!(
+                "t={} focus={:?} hold={:?} kg={:.2} rock={:.3?} v={:.1} dent={:.3} camera={:.1?} yaw={:.1} pitch={:.1}",
+                i,
+                h.focus.map(|p| p.entity),
+                h.grip,
+                h.weight_kg,
+                c.center_m.to_array(),
+                c.velocity_mps.length(),
+                dent,
+                sim.camera(63.).pos.to_array(),
+                sim.yaw,
+                sim.pitch
+            );
+        }
         let water = &sim.coast.as_ref().unwrap().water;
         wettest = wettest.max(water.sample(xsource::Vec2::new(-4.3, -4.05)).depth);
         if args.iter().any(|a| a == "--trace") && (i < 2 || (i + 1) % 15 == 0) {

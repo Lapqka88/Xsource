@@ -8,7 +8,8 @@ pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
     let simulation = if xsource::coast::is_beach(scene) {
         use xsource::sim::{FIXED_STEP, PlayerInput, Simulation};
         let mut sim = Simulation::start(scene);
-        let input = PlayerInput {
+        sim.coast.as_mut().unwrap().take = args.take;
+        let mut input = PlayerInput {
             yaw: sim.yaw,
             pitch: sim.pitch,
             ..Default::default()
@@ -18,6 +19,11 @@ pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
         }
         for _ in 0..(args.at / FIXED_STEP).round() as u32 {
             sim.step(scene, input, FIXED_STEP);
+            input.yaw = sim.yaw;
+            input.pitch = sim.pitch;
+        }
+        if args.take.is_some() && args.camera.is_none() {
+            scene.camera = sim.camera(scene.camera.fov);
         }
         Some(sim)
     } else {

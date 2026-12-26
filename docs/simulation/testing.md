@@ -32,6 +32,16 @@ cargo run --release --locked -p xsource --example coast -- --save beach.xscene
 
 Флаг `--surge` запускает волну после прогрева. Сравните `wettest_start_m` с глубиной в начале, `residual_l` с общим объёмом и расходом. Для проверки замкнутого водоёма и отдельного наката запустите `cargo test --release --locked -p xsource --lib coast::sea -- --nocapture`. В отчёте высота над дном дана в метрах, остаток баланса в м³.
 
+## Повтор ввода
+
+```sh
+cargo run --release --locked -p xsource --example coast -- --take lift --warmup 0 --ticks 350
+cargo run --release --locked --bin xsource -- --coast --take lift --at 5.5 --upscale native --render imprint.png
+cargo run --release --locked --bin xsource-player -- --coast --take roll
+```
+
+В `coast/take.rs` хранятся углы камеры, оси ходьбы и кнопки. Объекты выбираются обычным лучом, положение камня и глубина следа вычисляются при каждом запуске. Сравните результаты запуска с шагом в один и три тика. Для съёмки сбоку дополнительно укажите `--camera -102 -156 69 22 42` в Studio. Отдельно запустите `--coast` без повтора и отпустите камень в другом месте.
+
 ## Сборка целиком
 
 ```sh

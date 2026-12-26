@@ -29,6 +29,7 @@ use xsource_renderer::{Options, Renderer, Stats, UpscaleMode};
 #[derive(Clone)]
 struct Args {
     coast: bool,
+    take: Option<xsource::coast::Take>,
     surge: bool,
     sun: Option<f32>,
     target: Option<PathBuf>,
@@ -51,6 +52,7 @@ impl Default for Args {
     fn default() -> Self {
         Self {
             coast: false,
+            take: None,
             surge: false,
             sun: None,
             target: None,
@@ -81,6 +83,7 @@ fn parse_args() -> Result<Args> {
         };
         match arg.as_str() {
             "--coast" => a.coast = true,
+            "--take" => a.take = Some(value()?.parse().map_err(anyhow::Error::msg)?),
             "--surge" => a.surge = true,
             "--sun" => {
                 let v: f32 = value()?.parse()?;
@@ -127,7 +130,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --coast  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --coast  [--take lift|roll]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -394,10 +397,11 @@ impl PlayerApp {
 
         let original = scene.clone();
         let mut sim = prepare(&mut scene, &settings, None);
-        if args.surge
-            && let Some(coast) = sim.coast.as_mut()
-        {
-            coast.water.trigger_surge();
+        if let Some(coast) = sim.coast.as_mut() {
+            coast.take = args.take;
+            if args.surge {
+                coast.water.trigger_surge();
+            }
         }
         if args.skip_intro && sim.in_cutscene_camera() {
             sim.skip_cinematic(&mut scene);
@@ -868,6 +872,14 @@ impl eframe::App for PlayerApp {
 fn main() -> Result<()> {
     let args = parse_args()?;
     let (project, mut scene, level_idx, mounted_maps) = discover_initial(&args)?;
+    ensure!(
+        args.take.is_none() || args.coast,
+        "Для воспроизведения опыта добавьте --coast"
+    );
+    ensure!(
+        (!args.surge && args.sun.is_none()) || xsource::coast::is_beach(&scene),
+        "Для --sun и --surge нужна сцена берега"
+    );
     if let Some(angle) = args.sun {
         xsource::coast::daylight(&mut scene, angle);
     }

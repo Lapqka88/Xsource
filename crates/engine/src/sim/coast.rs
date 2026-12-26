@@ -1,5 +1,8 @@
 //! Sand is shared by the player controller, Rapier, the water solver and the GPU.
 mod bed_contact;
+mod hand;
+pub use hand::{CoastInput, Hand, Touch};
+mod walk;
 mod water;
 use super::{
     Simulation, materials,
@@ -74,6 +77,8 @@ impl Loading {
 #[derive(Clone, Debug)]
 pub struct Coast {
     pub ground: Ground,
+    pub hand: Hand,
+    pub take: Option<crate::coast::Take>,
     pub water: crate::coast::Sea,
     pub immersion: Vec<Immersion>,
     pub ground_id: usize,
@@ -120,6 +125,8 @@ impl Coast {
             immersion: Vec::new(),
             ground,
             ground_id,
+            hand: Hand::default(),
+            take: None,
             tiles,
             stride_m: 0.,
             left: false,
