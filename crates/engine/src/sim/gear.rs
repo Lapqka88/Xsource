@@ -340,7 +340,8 @@ impl Simulation {
             .find(|p| p.entity == id && !p.motion_disabled)
         {
             body.asleep = false;
-            body.vel += dir * (damage * 90. / body.mass.max(1.)).min(480.);
+            body.velocity_mps +=
+                super::units::to_meters(dir * (damage * 90. / body.mass_kg.max(1.)).min(480.));
         }
         let e = &scene.entities[id];
         let class = e.property("classname").unwrap_or("");

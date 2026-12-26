@@ -118,7 +118,8 @@ impl Simulation {
                 {
                     body.entity = index;
                     body.previous_pos = item.pos;
-                    body.vel = Vec3::ZERO;
+                    body.velocity_mps = Vec3::ZERO;
+                    body.support = None;
                     self.props.push(body);
                 }
                 scene.entities.push(item);

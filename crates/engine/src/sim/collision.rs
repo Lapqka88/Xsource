@@ -7,6 +7,12 @@ enum Shape {
     Triangle(usize, usize),
     Entity(usize),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ContactTarget {
+    Hull,
+    Entity(usize),
+}
 #[derive(Clone, Copy, Debug)]
 struct Item {
     bounds: Bounds,
@@ -125,10 +131,64 @@ impl CollisionIndex {
         }
     }
     pub fn player(&self, scene: &Scene, b: Bounds, a: Option<usize>, other: Option<usize>) -> bool {
-        self.overlap(scene, b, a, other, true)
+        self.overlap(scene, b, a, other, true).is_some()
     }
     pub fn body(&self, scene: &Scene, b: Bounds, a: Option<usize>, other: Option<usize>) -> bool {
-        self.overlap(scene, b, a, other, false)
+        self.overlap(scene, b, a, other, false).is_some()
+    }
+
+    pub(super) fn player_obstacle(
+        &self,
+        scene: &Scene,
+        b: Bounds,
+        ignore: Option<usize>,
+    ) -> Option<usize> {
+        match self.overlap(scene, b, ignore, None, true)? {
+            ContactTarget::Entity(id) => Some(id),
+            ContactTarget::Hull => None,
+        }
+    }
+
+    pub(super) fn supports(&self, scene: &Scene, id: usize, probe: Bounds) -> bool {
+        scene.entities.get(id).is_some_and(|e| {
+            e.solid && (e.kind == Kind::World || entity_intersects(scene, id, probe))
+        })
+    }
+
+    /// Axis-aligned motion has an exact swept box. Search prefixes of that
+    /// box, never just the destination, even for paper-thin world triangles.
+    pub(super) fn sweep_axis(
+        &self,
+        scene: &Scene,
+        bounds: Bounds,
+        id: usize,
+        axis: usize,
+        delta: f32,
+    ) -> (f32, Option<ContactTarget>) {
+        let query = |distance: f32| {
+            let mut swept = bounds;
+            swept.min[axis] += distance.min(0.);
+            swept.max[axis] += distance.max(0.);
+            self.overlap(scene, swept, Some(id), None, false)
+        };
+        let Some(mut contact) = query(delta) else {
+            return (delta, None);
+        };
+        let mut free = 0.;
+        let mut blocked = delta;
+        for _ in 0..16 {
+            if (blocked - free).abs() <= 0.003 {
+                break;
+            }
+            let mid = (free + blocked) * 0.5;
+            if let Some(hit) = query(mid) {
+                contact = hit;
+                blocked = mid;
+            } else {
+                free = mid;
+            }
+        }
+        (free, Some(contact))
     }
     /// World solids block sight, interaction and footsteps. Invisible
     /// player clips and liquids are deliberately excluded from this query.
@@ -224,7 +284,7 @@ impl CollisionIndex {
         a: Option<usize>,
         other: Option<usize>,
         is_player: bool,
-    ) -> bool {
+    ) -> Option<ContactTarget> {
         let include = |id: usize| {
             Some(id) != a
                 && Some(id) != other
@@ -254,7 +314,10 @@ impl CollisionIndex {
                     Shape::Entity(e) => include(e) && entity_intersects(scene, e, b),
                 };
                 if hit {
-                    return true;
+                    return Some(match item.shape {
+                        Shape::Hull(_) => ContactTarget::Hull,
+                        Shape::Triangle(e, _) | Shape::Entity(e) => ContactTarget::Entity(e),
+                    });
                 }
             }
             i += 1;
@@ -263,7 +326,8 @@ impl CollisionIndex {
             .iter()
             .copied()
             .chain(self.initial_count..scene.entities.len())
-            .any(|id| include(id) && entity_intersects(scene, id, b))
+            .find(|&id| include(id) && entity_intersects(scene, id, b))
+            .map(ContactTarget::Entity)
     }
 }
 

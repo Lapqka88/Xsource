@@ -1,6 +1,7 @@
 use xsource::{
     Entity, Scene, Vec3,
     sim::{
+        FIXED_STEP, PlayerInput, Simulation,
         materials::{BodySettings, MATERIALS, MassSource, lookup},
         units::{to_hammer, to_meters},
     },
@@ -15,6 +16,119 @@ fn body(scene: &mut Scene, pos: Vec3, edge: f32, material: &str) -> usize {
         .push(("xsource_material".into(), material.into()));
     scene.entities.push(e);
     id
+}
+
+fn run(sim: &mut Simulation, scene: &mut Scene, ticks: usize) {
+    for _ in 0..ticks {
+        sim.step(scene, PlayerInput::default(), FIXED_STEP);
+        assert!(
+            sim.body_states()
+                .all(|b| b.kinetic_energy_j().is_finite()
+                    && scene.entities[b.entity].pos.is_finite())
+        );
+    }
+}
+
+#[test]
+fn narrow_wall_stops_fast_body_and_rejects_bad_impulses() {
+    let mut scene = Scene::empty_level();
+    let id = body(&mut scene, Vec3::Z * 40., 4., "wood");
+    scene.entities.push(Entity::block(
+        "Foil",
+        Vec3::new(8., 0., 40.),
+        Vec3::new(0.25, 100., 80.),
+        0,
+    ));
+    let mut sim = Simulation::start(&scene);
+    let mass = sim.body_state(id).unwrap().mass_kg;
+    for invalid in [f32::NAN, f32::INFINITY, 1000.] {
+        assert!(!sim.apply_impulse(id, Vec3::X * invalid));
+    }
+    assert_eq!(sim.body_state(id).unwrap().velocity_mps, Vec3::ZERO);
+    assert!(sim.apply_impulse(id, Vec3::X * (mass * 50.)));
+    run(&mut sim, &mut scene, 1);
+    assert!(scene.entities[id].pos.x < 6.1);
+    run(&mut sim, &mut scene, 20);
+    assert!(scene.entities[id].pos.x < 6.1);
+}
+
+#[test]
+fn contact_transfers_momentum_once_without_adding_kinetic_energy() {
+    let mut scene = Scene::empty_level();
+    let left = body(&mut scene, Vec3::Z * 80., 8., "rubber");
+    let right = body(&mut scene, Vec3::new(10., 0., 80.), 8., "wood");
+    let mut sim = Simulation::start(&scene);
+    let first = sim.body_state(left).unwrap();
+    let initial_momentum = 4. * first.mass_kg;
+    assert!(sim.apply_impulse(left, Vec3::X * initial_momentum));
+    let energy_before = sim.body_state(left).unwrap().kinetic_energy_j();
+    run(&mut sim, &mut scene, 5);
+    let a = sim.body_state(left).unwrap();
+    let b = sim.body_state(right).unwrap();
+    assert!(b.velocity_mps.x > 0.1);
+    let momentum = a.velocity_mps.x * a.mass_kg + b.velocity_mps.x * b.mass_kg;
+    assert!((momentum - initial_momentum).abs() < 0.001 * initial_momentum);
+    let horizontal =
+        0.5 * (a.mass_kg * a.velocity_mps.x.powi(2) + b.mass_kg * b.velocity_mps.x.powi(2));
+    assert!(horizontal <= energy_before * 1.001);
+}
+
+#[test]
+fn sleep_ends_when_support_is_removed() {
+    let mut scene = Scene::empty_level();
+    let id = body(&mut scene, Vec3::new(0., 0., 36.), 8., "wood");
+    let pedestal = scene.entities.len();
+    scene.entities.push(Entity::block(
+        "Platform",
+        Vec3::Z * 12.,
+        Vec3::splat(24.),
+        0,
+    ));
+    let mut sim = Simulation::start(&scene);
+    run(&mut sim, &mut scene, 240);
+    assert!(sim.body_state(id).unwrap().asleep);
+    assert!((scene.entities[id].pos.z - 28.).abs() < 0.2);
+    scene.entities[pedestal].solid = false;
+    run(&mut sim, &mut scene, 60);
+    assert!((scene.entities[id].pos.z - 4.).abs() < 0.2);
+}
+
+#[test]
+fn contact_surface_affects_braking_distance() {
+    let distance = |ground: &str| {
+        let mut scene = Scene::empty_level();
+        scene.entities[0]
+            .properties
+            .push(("xsource_material".into(), ground.into()));
+        let id = body(&mut scene, Vec3::new(0., 0., 8.), 16., "wood");
+        let mut sim = Simulation::start(&scene);
+        let mass = sim.body_state(id).unwrap().mass_kg;
+        assert!(sim.apply_impulse(id, Vec3::X * (mass * 2.)));
+        run(&mut sim, &mut scene, 180);
+        scene.entities[id].pos.x
+    };
+    assert!(distance("ice") > distance("concrete") * 2.);
+}
+
+#[test]
+fn grip_cannot_teleport_or_lift_more_than_its_force_limit() {
+    let mut scene = Scene::empty_level();
+    let start = Vec3::new(-104., 0., 65.);
+    let id = body(&mut scene, start, 8., "wood");
+    scene.entities[id]
+        .properties
+        .push(("xsource_grab_n".into(), "1".into()));
+    let mut sim = Simulation::start(&scene);
+    sim.step(
+        &mut scene,
+        PlayerInput {
+            interact: true,
+            ..Default::default()
+        },
+        FIXED_STEP,
+    );
+    assert!(sim.held_prop.is_none());
+    assert!(scene.entities[id].pos.distance(start) < 1.);
 }
 
 #[test]

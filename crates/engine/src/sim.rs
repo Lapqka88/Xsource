@@ -1,4 +1,6 @@
 //! Headless first-person play simulation, Source 1 Entity I/O runtime and prop physics.
+mod bodies;
+pub use bodies::{BodyState, ContactEvent, GrabSettings};
 mod cinematic;
 mod clock;
 pub use clock::{FIXED_STEP, MAX_CATCH_UP, StepStats, TICK_HZ};
@@ -261,8 +263,11 @@ struct SparkState {
 struct PropBody {
     entity: usize,
     previous_pos: Vec3,
-    vel: Vec3,
-    mass: f32,
+    material: Option<&'static materials::PhysicalMaterial>,
+    velocity_mps: Vec3,
+    mass_kg: f32,
+    support: Option<usize>,
+    grab: GrabSettings,
     asleep: bool,
     motion_disabled: bool,
     half_extents: Vec3,
@@ -428,6 +433,7 @@ pub struct Simulation {
     parents: Vec<ParentLink>,
     triggers: Vec<TriggerState>,
     props: Vec<PropBody>,
+    contacts: Vec<ContactEvent>,
     sparks: Vec<SparkState>,
     anims: Vec<AnimEntityState>,
     choreos: Vec<ChoreoRuntime>,
@@ -621,27 +627,20 @@ impl Simulation {
                         is_breakable: true,
                     });
                 }
-                "prop_physics" | "prop_physics_multiplayer" | "prop_physics_override" => {
-                    if e.mesh.is_some() {
+                _ if materials::is_body(e) => {
+                    if let Some(settings) = materials::BodySettings::from_entity(scene, entity) {
                         let b = scene.bounds(e);
                         let raw_half = b.size() * 0.5;
                         let half_extents = raw_half.max(Vec3::splat(2.0));
                         let center_offset = b.center() - e.pos;
-                        let vol_est =
-                            ((raw_half.x * 2.0) * (raw_half.y * 2.0) * (raw_half.z * 2.0) / 4096.0)
-                                .clamp(0.5, 250.0);
-                        let base_mass = e
-                            .property("massoverride")
-                            .or_else(|| e.property("xsource_phy_mass"))
-                            .and_then(|s| s.trim().parse::<f32>().ok())
-                            .filter(|v| v.is_finite() && *v > 0.0)
-                            .unwrap_or(vol_est);
-                        let scale = prop_f32(e, "massScale", 1.0).clamp(0.05, 100.0);
                         props.push(PropBody {
                             entity,
                             previous_pos: e.pos,
-                            vel: Vec3::ZERO,
-                            mass: (base_mass * scale).clamp(0.05, 50_000.0),
+                            material: settings.material,
+                            velocity_mps: Vec3::ZERO,
+                            mass_kg: settings.mass_kg,
+                            support: None,
+                            grab: GrabSettings::from_entity(e),
                             asleep: flags & 1 != 0,
                             motion_disabled: flags & 8 != 0,
                             half_extents,
@@ -785,6 +784,7 @@ impl Simulation {
             parents: Vec::new(),
             triggers,
             props,
+            contacts: Vec::new(),
             sparks,
             anims: Vec::new(),
             choreos,
@@ -1346,7 +1346,6 @@ impl Simulation {
             self.player_vel = wish * speed;
             self.player_pos += self.player_vel * dt;
             self.grounded = false;
-            self.update_held_prop(scene);
             self.update_props(scene, dt);
             self.update_view_camera(scene);
             self.dispatch_ready_events(scene);
@@ -1414,7 +1413,6 @@ impl Simulation {
     }
 
     fn post_movement(&mut self, scene: &mut Scene, height: f32, dt: f32) {
-        self.update_held_prop(scene);
         self.update_props(scene, dt);
         self.collect_items(scene);
         self.update_triggers(scene, height, dt);
@@ -1492,6 +1490,7 @@ impl Simulation {
             }
         }
         self.player_pos += delta * lo;
+        self.push_body(scene, player_bounds(next, height), delta);
         if delta.x.abs() > 0.0 {
             self.player_vel.x = 0.0;
         }
@@ -1919,167 +1918,6 @@ impl Simulation {
         self.view_cam = Some(cam);
     }
 
-    fn update_held_prop(&mut self, scene: &mut Scene) {
-        let Some(held_id) = self.held_prop else {
-            return;
-        };
-        let Some(p_idx) = self.props.iter().position(|p| p.entity == held_id) else {
-            self.held_prop = None;
-            return;
-        };
-        if self.killed.contains(&held_id) {
-            self.held_prop = None;
-            return;
-        }
-        let eye = self.player_pos + Vec3::Z * self.eye_height;
-        let dir = rotation(Vec3::new(self.pitch, self.yaw, 0.0)) * Vec3::X;
-        let half = self.props[p_idx].half_extents;
-        let offset = self.props[p_idx].center_offset;
-
-        let mut best_dist = PROP_HOLD_DIST;
-        for step in (1..=8).rev() {
-            let d = PROP_HOLD_DIST * (step as f32 / 8.0);
-            let center = eye + dir * d;
-            let b = Bounds {
-                min: center - half,
-                max: center + half,
-            };
-            if !self.collision.body(scene, b, Some(held_id), None) {
-                best_dist = d;
-                break;
-            }
-            best_dist = d;
-        }
-        let target_pos = eye + dir * best_dist - offset;
-        if let Some(e) = scene.entities.get_mut(held_id) {
-            e.pos = e.pos.lerp(target_pos, 0.55);
-        }
-        self.props[p_idx].vel = Vec3::ZERO;
-        self.props[p_idx].asleep = false;
-    }
-
-    fn update_props(&mut self, scene: &mut Scene, dt: f32) {
-        let pbox = player_bounds(self.player_pos, self.height());
-        let prop_count = self.props.len();
-        for idx in 0..prop_count {
-            let entity_id = self.props[idx].entity;
-            if self.held_prop == Some(entity_id)
-                || self.props[idx].motion_disabled
-                || self.killed.contains(&entity_id)
-            {
-                continue;
-            }
-            let Some(e_cur) = scene.entities.get(entity_id).cloned() else {
-                continue;
-            };
-            let half = self.props[idx].half_extents;
-            let offset = self.props[idx].center_offset;
-            let b_cur = Bounds {
-                min: e_cur.pos + offset - half,
-                max: e_cur.pos + offset + half,
-            };
-
-            // Gentle push from moving player on light props.
-            if self.props[idx].mass <= 60.0
-                && self.player_vel.truncate().length_squared() > 25.0
-                && aabb_intersects(pbox, b_cur)
-            {
-                let push = (b_cur.center() - pbox.center())
-                    .truncate()
-                    .normalize_or_zero();
-                let speed = self.player_vel.truncate().length().min(200.0);
-                let factor = (12.0 / self.props[idx].mass.sqrt().max(1.0)).clamp(0.15, 2.0);
-                self.props[idx].vel.x += push.x * speed * factor * dt * 6.0;
-                self.props[idx].vel.y += push.y * speed * factor * dt * 6.0;
-                self.props[idx].asleep = false;
-            }
-
-            if self.props[idx].asleep {
-                continue;
-            }
-
-            self.props[idx].vel.z -= self.gravity * dt;
-            let mut pos = e_cur.pos;
-            let mut vel = self.props[idx].vel;
-            let mut on_ground = false;
-
-            // X sweep
-            let dx = vel.x * dt;
-            if dx.abs() > 1e-6 {
-                let test = Bounds {
-                    min: pos + Vec3::X * dx + offset - half,
-                    max: pos + Vec3::X * dx + offset + half,
-                };
-                if !self.collision.body(scene, test, Some(entity_id), None) {
-                    pos.x += dx;
-                } else {
-                    vel.x = -vel.x * 0.28;
-                }
-            }
-            // Y sweep
-            let dy = vel.y * dt;
-            if dy.abs() > 1e-6 {
-                let test = Bounds {
-                    min: pos + Vec3::Y * dy + offset - half,
-                    max: pos + Vec3::Y * dy + offset + half,
-                };
-                if !self.collision.body(scene, test, Some(entity_id), None) {
-                    pos.y += dy;
-                } else {
-                    vel.y = -vel.y * 0.28;
-                }
-            }
-            // Z sweep
-            let dz = vel.z * dt;
-            if dz.abs() > 1e-6 {
-                let test = Bounds {
-                    min: pos + Vec3::Z * dz + offset - half,
-                    max: pos + Vec3::Z * dz + offset + half,
-                };
-                if !self.collision.body(scene, test, Some(entity_id), None) {
-                    pos.z += dz;
-                } else {
-                    if dz < 0.0 {
-                        on_ground = true;
-                        let mut lo = 0.0_f32;
-                        let mut hi = 1.0_f32;
-                        for _ in 0..6 {
-                            let mid = (lo + hi) * 0.5;
-                            let tb = Bounds {
-                                min: pos + Vec3::Z * (dz * mid) + offset - half,
-                                max: pos + Vec3::Z * (dz * mid) + offset + half,
-                            };
-                            if self.collision.body(scene, tb, Some(entity_id), None) {
-                                hi = mid;
-                            } else {
-                                lo = mid;
-                            }
-                        }
-                        pos.z += dz * lo;
-                        vel.z = if vel.z.abs() > 60.0 {
-                            -vel.z * 0.28
-                        } else {
-                            0.0
-                        };
-                        vel.x *= (1.0 - 6.0 * dt).clamp(0.0, 1.0);
-                        vel.y *= (1.0 - 6.0 * dt).clamp(0.0, 1.0);
-                    } else {
-                        vel.z = -vel.z * 0.28;
-                    }
-                }
-            }
-
-            self.props[idx].vel = vel;
-            if on_ground && vel.length_squared() < 16.0 {
-                self.props[idx].vel = Vec3::ZERO;
-                self.props[idx].asleep = true;
-            }
-            if let Some(e_mut) = scene.entities.get_mut(entity_id) {
-                e_mut.pos = pos;
-            }
-        }
-    }
-
     fn update_triggers(&mut self, scene: &mut Scene, height: f32, dt: f32) {
         let pbox = player_bounds(self.player_pos, height);
         let eye = self.player_pos + Vec3::Z * self.eye_height;
@@ -2275,8 +2113,12 @@ impl Simulation {
                                 .map(|a| rotation(a) * Vec3::X)
                                 .unwrap_or(Vec3::X);
                             let speed = prop_f32(e, "speed", 100.0);
-                            p.vel += push_dir * (speed * dt * 4.0);
-                            p.asleep = false;
+                            if !p.motion_disabled {
+                                p.velocity_mps += units::to_meters(
+                                    push_dir * (speed.clamp(-10000., 10000.) * dt * 4.0),
+                                );
+                                p.asleep = false;
+                            }
                         }
                     }
                 }
@@ -2333,7 +2175,8 @@ impl Simulation {
                 }
                 if let Some(p) = self.props.iter_mut().find(|p| p.entity == pid) {
                     p.previous_pos = pos;
-                    p.vel = Vec3::ZERO;
+                    p.velocity_mps = Vec3::ZERO;
+                    p.refresh_bounds(scene);
                     p.asleep = false;
                 }
             } else {
@@ -2715,12 +2558,19 @@ impl Simulation {
                 "wake" => p.asleep = false,
                 "sleep" => {
                     p.asleep = true;
-                    p.vel = Vec3::ZERO;
+                    p.support = None;
+                    p.velocity_mps = Vec3::ZERO;
                 }
-                "enablemotion" => p.motion_disabled = false,
+                "enablemotion" => {
+                    p.motion_disabled = false;
+                    p.asleep = false;
+                }
                 "disablemotion" => {
                     p.motion_disabled = true;
-                    p.vel = Vec3::ZERO;
+                    p.velocity_mps = Vec3::ZERO;
+                    if self.held_prop == Some(id) {
+                        self.held_prop = None;
+                    }
                 }
                 "break" => {
                     self.killed.insert(id);
@@ -2873,7 +2723,8 @@ impl Simulation {
                             }
                             if let Some(p) = self.props.iter_mut().find(|p| p.entity == did) {
                                 p.previous_pos = pos;
-                                p.vel = Vec3::ZERO;
+                                p.velocity_mps = Vec3::ZERO;
+                                p.refresh_bounds(scene);
                                 p.asleep = false;
                             }
                         }
@@ -3520,9 +3371,8 @@ impl Simulation {
                 let Some(p) = self.props.get_mut(idx) else {
                     return;
                 };
-                if p.mass <= PROP_MAX_PICKUP_MASS && !p.motion_disabled {
+                if p.mass_kg <= p.grab.max_mass_kg && !p.motion_disabled {
                     p.asleep = false;
-                    p.vel = Vec3::ZERO;
                     let eid = p.entity;
                     self.held_prop = Some(eid);
                     self.io
@@ -3540,8 +3390,8 @@ impl Simulation {
             return;
         };
         let dir = rotation(Vec3::new(self.pitch, self.yaw, 0.0)) * Vec3::X;
-        let speed = (520.0 / p.mass.sqrt().max(0.75)).clamp(180.0, 900.0);
-        p.vel = dir * speed + self.player_vel * 0.5;
+        let speed = (520.0 / p.mass_kg.sqrt().max(0.75)).clamp(180.0, 900.0);
+        p.velocity_mps = units::to_meters(dir * speed + self.player_vel * 0.5);
         p.asleep = false;
     }
 
@@ -3616,7 +3466,9 @@ impl Simulation {
             );
         }
         for (idx, p) in self.props.iter().enumerate() {
-            if self.killed.contains(&p.entity) || p.motion_disabled || p.mass > PROP_MAX_PICKUP_MASS
+            if self.killed.contains(&p.entity)
+                || p.motion_disabled
+                || p.mass_kg > p.grab.max_mass_kg
             {
                 continue;
             }
