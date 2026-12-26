@@ -25,6 +25,12 @@ cargo run --release --locked --bin xsource
 | «Док 07» с меню паузы | `cargo run --release --locked --bin xsource-player -- --paused` |
 | Отчёт по VMF без окна и GPU | `cargo run --release --locked -p xsource --example inspect -- examples/test_chamber.vmf` |
 
+## Физика и берег
+
+Studio и Player используют общий шаг 60 Гц и пространственную динамику предметов. В [руководстве по материалам](docs/simulation/materials.md) показано, как задать форму, массу, трение и захват. Для [опытов с песком](docs/simulation/coast.md) установленные игры не нужны.
+
+[Журнал реализации](docs/simulation/progress.md) · [Устройство](docs/simulation/architecture.md) · [Результаты замеров](docs/simulation/benchmarks.md) · [Ограничения](docs/simulation/known_issues.md)
+
 ## Карта из локальной игры
 
 Укажите каталог, в котором лежат `gameinfo.txt` и `maps`. В примере для PowerShell замените значение `$game` своим путём.
@@ -54,6 +60,7 @@ cargo run --release --locked --bin xsource-player -- "$game" --level d1_trainsta
 
 | Область | Что можно сделать |
 | --- | --- |
+| Физика | Проверить вращение от удара, сцепление с опорой, оседание стопки, перенос и уплотнение песка на автономном полигоне. |
 | Редактор | Выбрать и переместить объекты, настроить свет, материалы и связи Entity I/O, сохранить копию в `.xscene`. В профайлере доступны время кадра и журнал событий. |
 | Проекты | Создать `xproject.json` из шаблона, импортировать выбранные карты, собрать каталог с Player и собственными уровнями. |
 | Импорт | Читать VMF и VBSP 19–21, искать ресурсы в каталогах, VPK и GMA, собирать модели MDL/VVD/VTX и материалы VMT/VTF. |
