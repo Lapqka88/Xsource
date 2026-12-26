@@ -271,7 +271,10 @@ impl Simulation {
                 continue;
             };
             let center = centroid.lerp(support, 0.08);
-            coast.ground.compress(
+            let shape = collider.shape().as_convex_polyhedron().and_then(|hull| {
+                crate::coast::Imprint::from_hull(&coast.ground, hull, *collider.position())
+            });
+            coast.ground.press(
                 Footprint {
                     center,
                     axis,
@@ -280,6 +283,7 @@ impl Simulation {
                     slip: b.linvel().truncate(),
                 },
                 dt,
+                shape.as_ref(),
             );
         }
         coast.ground.settle();

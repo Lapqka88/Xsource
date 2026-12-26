@@ -8,6 +8,7 @@ pub use clock::{FIXED_STEP, MAX_CATCH_UP, StepStats, TICK_HZ};
 pub use coast::{Coast, Immersion};
 mod colliders;
 pub use colliders::ColliderKind;
+pub(crate) use colliders::weathered_hull;
 pub(crate) mod collision;
 pub use cinematic::SecondaryView;
 mod direction;

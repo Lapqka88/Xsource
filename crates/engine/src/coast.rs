@@ -2,6 +2,8 @@
 //! Only the boundary with Scene and the camera uses Hammer units.
 mod geology;
 mod ground;
+mod imprint;
+pub(crate) use imprint::Imprint;
 mod scene;
 mod sea;
 pub use ground::{CELL, Footprint, Ground, HEIGHT, WIDTH, beach_height};

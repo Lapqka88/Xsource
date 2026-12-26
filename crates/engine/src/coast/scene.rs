@@ -44,17 +44,27 @@ pub fn ground_from_scene(s: &Scene) -> Ground {
         let r = to_meters(mesh.bounds.size() * e.scale.abs()) * 0.5;
         let p = to_meters(e.pos.truncate());
         let force = 9.81 * 2520. * 4.4 * r.element_product();
-        stamps.push(Footprint {
-            center: p,
-            axis: (rotation(e.angles) * Vec3::X).truncate(),
-            radii: r.truncate() * 0.98,
-            impulse: force * FIXED_STEP,
-            slip: Vec2::ZERO,
+        let profile = crate::sim::weathered_hull(mesh, e).and_then(|shape| {
+            super::Imprint::from_hull(
+                &ground,
+                shape.as_convex_polyhedron()?,
+                rapier3d::prelude::Pose::from_parts(p.extend(0.), rotation(e.angles)),
+            )
         });
+        stamps.push((
+            Footprint {
+                center: p,
+                axis: (rotation(e.angles) * Vec3::X).truncate(),
+                radii: r.truncate() * 0.98,
+                impulse: force * FIXED_STEP,
+                slip: Vec2::ZERO,
+            },
+            profile,
+        ));
     }
     for _ in 0..14 {
-        for &c in &stamps {
-            ground.compress(c, FIXED_STEP);
+        for (c, shape) in &stamps {
+            ground.press(*c, FIXED_STEP, shape.as_ref());
         }
         ground.settle();
     }
@@ -136,7 +146,7 @@ fn rest_height(s: &Scene, e: &Entity, bed: &Ground) -> f32 {
 pub fn beach() -> Scene {
     let mut s = Scene::new("Берег • Отлив");
     let mut random = Stream(0x54a84de);
-    daylight(&mut s, 7.6);
+    daylight(&mut s, 4.7);
     s.materials = [
         ("Песок · кварц", 0xe7b379, super::SAND),
         ("Гранит · дымчатый", 0x91857e, super::STONE),
@@ -182,10 +192,10 @@ pub fn beach() -> Scene {
         (-3.17, -2.02, 0.62, 0.48, 0.41, 77., 2),
         (-2.39, -3.46, 0.25, 0.22, 0.16, 25., 1),
         (-3.32, -3.11, 0.17, 0.11, 0.105, 16., 2),
-        (0.82, -0.46, 1.65, 1.27, 1.37, 63., 3),
+        (0.82, -0.32, 1.51, 1.21, 0.94, 63., 3),
         (-0.17, 0.51, 0.68, 0.74, 0.50, -5., 1),
         (1.97, -0.20, 0.43, 0.36, 0.44, 12., 2),
-        (-2.99, 1.38, 1.29, 1.03, 0.95, 22., 1),
+        (-2.99, 1.38, 1.29, 1.03, 0.63, 22., 1),
         (-3.88, 1.46, 0.64, 0.50, 0.40, 57., 2),
         (-5.77, -0.77, 1.75, 1.71, 1.25, 27., 3),
         (-7.18, -0.95, 0.88, 0.82, 0.94, 15., 1),
@@ -193,7 +203,7 @@ pub fn beach() -> Scene {
         (4.39, -3.06, 1.73, 1.45, 0.91, 22., 2),
         (5.86, -2.49, 1.65, 1.13, 1.41, 79., 1),
         (4.92, 1.12, 1.15, 0.82, 0.79, 72., 2),
-        (6.34, 1.83, 1.98, 1.36, 1.29, 35., 3),
+        (6.34, 1.83, 1.79, 1.34, 0.93, 35., 3),
         (-0.81, 4.51, 1.29, 0.78, 1.01, 72., 1),
         (2.03, 5.69, 1.41, 1.32, 1.22, -14., 3),
     ];
@@ -334,7 +344,7 @@ pub fn beach() -> Scene {
         let x = if i % 2 == 0 { 1. } else { -1. } * random.range(11.9, 53.);
         let y = random.range(-9., 4.);
         let p = Vec2::new(x, y);
-        let r = random.range(0.49, 2.83);
+        let r = random.range(0.21, 1.53);
         let mut e = Entity::new(
             "Дальний риф",
             Kind::Prop,

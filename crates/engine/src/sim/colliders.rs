@@ -103,7 +103,7 @@ fn convex(points: &[Vec3]) -> Option<SharedShape> {
 
 /// Bound the cost of the convex contact proxy independently of the visible
 /// tessellation. Keep actual extreme points in a set of support directions.
-fn weathered_hull(mesh: &Mesh, e: &Entity) -> Option<SharedShape> {
+pub(crate) fn weathered_hull(mesh: &Mesh, e: &Entity) -> Option<SharedShape> {
     if mesh.vertices.len() > 65536 {
         return None;
     }

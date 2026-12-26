@@ -47,18 +47,48 @@ fn rounded(p: Vec3, k: f32) -> Vec3 {
 }
 
 /// Six tangent patches with a single position and derivative function across
-/// seams. Broad mineral layers and two fault families also modulate shading.
+/// seams. Fracture planes, weathering and exfoliation vary by outcrop.
+fn bevel(a: f32, b: f32, r: f32) -> f32 {
+    let t = (1. - (a - b).abs() / r).max(0.);
+    a.min(b) - r * t * t * 0.25
+}
+
 pub(super) fn stone(size: Vec3, seed: u32, steps: usize, material: u32) -> Mesh {
     let mut random = Stream(seed);
     let origin = Vec3::new(random.unit(), random.unit(), random.unit()) * 39.;
     let family = Vec3::new(random.range(-0.4, 0.3), random.range(-0.34, 0.53), 1.).normalize();
     let cross = Vec3::new(1., random.range(-1., 1.), random.range(-0.5, 0.5)).normalize();
     let skew = random.range(-0.26, 0.16);
-    let exponent = random.range(2.48, 4.2);
+    let exponent = random.range(2.01, 4.3);
+    let fractured = match (seed ^ (seed >> 8)) % 8 {
+        0 | 1 | 3 => 0,
+        2 | 4 | 7 => 1,
+        5 => 2,
+        _ => 3,
+    };
+    let flake = random.range(0.33, 0.77);
+    let crack_depth = random.range(0.023, 0.079);
+    let erosion = random.range(0.32, 1.08);
+    let dip = random.range(-0.15, 0.14);
+    let planes: [(Vec3, f32); 9] = std::array::from_fn(|_| {
+        let d = Vec3::new(
+            random.range(-1., 1.),
+            random.range(-1., 1.),
+            random.range(-1., 1.),
+        )
+        .normalize_or_zero();
+        (d, random.range(0.81, 1.14))
+    });
     let color = random.unit();
     let dimensions = to_hammer(size * 0.5);
     let sample = |q: Vec3| {
-        let p = rounded(q, exponent);
+        let mut p = rounded(q, exponent);
+        // Intersect a rounded core with a different set of bevels on each side.
+        let mut radius = 1.;
+        for &(normal, offset) in &planes {
+            radius = bevel(radius, offset / p.dot(normal).max(0.01), 0.096);
+        }
+        p *= radius;
         let a = origin + Vec3::new(p.x, p.y, p.z * 1.35);
         let n0 = value(a * 1.21);
         let n1 = value(a * 2.83);
@@ -66,24 +96,32 @@ pub(super) fn stone(size: Vec3, seed: u32, steps: usize, material: u32) -> Mesh 
         let n3 = value(a * 13.4);
         let n4 = value(a * 29.57);
         let wrinkle = n1 * 0.052 + n2 * 0.026 + n3 * 0.013 + n4 * 0.006;
-        let h = p.dot(family) + skew + wrinkle;
-        let seam = (h + (n0 * 0.105))
-            .abs()
-            .min((p.dot(cross) + color * 0.87 - 0.21 + wrinkle * 0.61).abs());
-        let d = seam.min((h - 0.54 + 0.07 * n1).abs() * 1.28);
-        let trench = (1. - d * 21.).max(0.);
-        let weather = (1. - d * 4.3).max(0.);
-        let strike = n0 * 0.115 + n1 * 0.054 + n2 * 0.032 + n3 * 0.018 + n4 * 0.008;
-        let edge = Vec3::new(0.66, -0.41, 0.77).dot(p).abs();
-        let chip = (edge - 0.96 - 0.042 * n1).max(0.);
-        let r = 1. + strike - trench * trench * 0.044 - weather * weather * 0.028 - 0.43 * chip;
+        let h = p.dot(family) + skew + wrinkle + 0.052 * n0;
+        let primary = if seed.is_multiple_of(3) {
+            h.abs()
+        } else {
+            (p.dot(cross) + color * 0.87 - 0.21 + wrinkle * 0.82 + n0 * 0.06).abs()
+        };
+        let mut d = if fractured == 0 { 1. } else { primary };
+        if fractured >= 2 {
+            d = d.min((h - flake + 0.07 * n1).abs() * 1.34);
+        }
+        if fractured >= 3 {
+            d = d.min((p.dot(cross) - 0.25 + wrinkle).abs());
+        }
+        let trench = (1. - d * 32.).max(0.);
+        let weather = (1. - d * 6.3).max(0.);
+        let strike = n0 * 0.092 + n1 * 0.039 + erosion * (n2 * 0.023 + n3 * 0.011 + n4 * 0.005);
+        let chip = (n0 * 0.54 + n1 * 0.43 + n2 * 0.33 + n3 * 0.19 + n4 * 0.13 - 0.42).max(0.);
+        let r =
+            1. + strike - trench * trench * crack_depth - weather * weather * 0.026 - 0.089 * chip;
         let mut v = p * r;
-        v.x += p.z * skew * 0.48 + p.y * p.y * 0.053;
-        v.z += p.y * skew * 0.27;
+        v.x += p.z * skew * 0.58 + p.y * p.y * dip;
+        v.z += p.y * skew * 0.39 + dip * p.x;
         (
             v * dimensions,
             Vec2::new(
-                (trench * 0.84 + weather * 0.23 + chip * 0.52).min(1.),
+                (trench * 1.28 + weather * 0.31 + chip * 0.79).min(1.),
                 color,
             ),
         )

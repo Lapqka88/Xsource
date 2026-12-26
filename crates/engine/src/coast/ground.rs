@@ -17,7 +17,8 @@ pub fn beach_height(p: Vec2) -> f32 {
         + ((0.79 * y).sin() + 0.25 * x + 0.92 * y).cos() * 0.046;
     let slope = -0.116 * y - 0.30 * (y - 2.6).max(0.) + 0.16 * (-y - 6.).max(0.);
     let ridge = (x * 8. + y * 34. + 2.4 * (x * 1.6 + y).sin() + (x * 3. - y * 6.).cos()).sin();
-    slope + bars + 0.005 * ridge * ((-y + 1.) * 0.55).clamp(0., 1.)
+    let exposure = (-y * 0.53 - 0.82 + 0.38 * (0.6 * x + 1.42 * y).sin()).clamp(0., 1.);
+    slope + bars + 0.0016 * ridge * exposure
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -247,6 +248,15 @@ impl Ground {
     /// Pressure-limited sinkage. Use an elliptical paraboloid for the underside
     /// of the contact patch. The static bearing curve bounds repeated stamping.
     pub fn compress(&mut self, contact: Footprint, dt: f32) -> f32 {
+        self.press(contact, dt, None)
+    }
+
+    pub(crate) fn press(
+        &mut self,
+        contact: Footprint,
+        dt: f32,
+        imprint: Option<&super::Imprint>,
+    ) -> f32 {
         let Footprint {
             center,
             axis,
@@ -266,14 +276,17 @@ impl Ground {
         }
         let size = radii.clamp(Vec2::splat(CELL * 1.2), Vec2::splat(1.7));
         let major = size.max_element();
-        let reach = major * 1.54;
+        let moving = (slip.length() * 1.4).min(1.);
+        let spread = 1.18 - moving * 0.68;
+        let reach = major * (1. + spread);
         let axis = axis.try_normalize().unwrap_or(Vec2::X);
         let pressure = impulse / (dt * std::f32::consts::PI * size.x * size.y);
         let wet = self.wetness(center);
         // Capillary cohesion peaks in damp sand and falls at full saturation.
         let bearing = 4400. + 6500. * (4. * wet * (1. - wet));
         let scale = (size.x * size.y).sqrt();
-        let depth = (scale * 0.70).min(0.80) * pressure / (bearing + pressure);
+        let yield_depth = if imprint.is_some() { 0.58 } else { 0.70 };
+        let depth = (scale * yield_depth).min(0.80) * pressure / (bearing + pressure);
         if depth < 0.00025 {
             return 0.;
         }
@@ -289,7 +302,8 @@ impl Ground {
             let flank = side
                 .dot((Self::point(i) - center).normalize_or_zero())
                 .abs();
-            let f = (1. - ((d - 1.23) / 0.31).powi(2)).max(0.);
+            // Slow loading spreads material further than a moving cutting edge.
+            let f = (1. - ((d - 1. - 0.41 * spread) / (0.59 * spread)).powi(2)).max(0.);
             f * f * (1. + speed.min(4.) * flank * flank)
         };
         let mut removed = 0.;
@@ -297,8 +311,13 @@ impl Ground {
         let mut edges = Vec::new();
         for i in Self::region(center, reach) {
             let r2 = kernel(i).length_squared();
-            if r2 >= 1. {
-                if r2 < 2.38 {
+            let target = match imprint {
+                Some(profile) => profile.level(i) - depth,
+                None if r2 < 1. => self.initial[i] - depth * (1. - r2),
+                None => f32::INFINITY,
+            };
+            if !target.is_finite() || target > self.initial[i] + 0.012 {
+                if r2 < (1. + spread).powi(2) {
                     let w = rim(i);
                     if w > 0. {
                         edges.push((i, w));
@@ -307,7 +326,6 @@ impl Ground {
                 }
                 continue;
             }
-            let target = self.initial[i] - depth * (1. - r2);
             let dz = ((self.z[i] - target) * relax).min(0.075);
             if dz < 0.00008 {
                 continue;
