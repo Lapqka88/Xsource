@@ -17,6 +17,8 @@ pub fn read_actions(i: &egui::InputState, input: &mut xsource::sim::PlayerInput)
             .any(|e| matches!(e,egui::Event::Key{key:k,pressed:true,repeat:false,..} if *k==key))
     };
     input.coast = xsource::sim::CoastInput {
+        game: pressed(Key::F2),
+        mark: pressed(Key::F3),
         grab: i.pointer.primary_pressed(),
         scoop: i.key_down(Key::B),
         release: i.pointer.primary_released(),
@@ -72,6 +74,9 @@ pub fn draw_play_hud(
     if let Some(coast) = sim.and_then(|s| s.coast.as_ref()) {
         let hand = &coast.hand;
         if !paused {
+            if let Some(s) = sim {
+                draw_beach_trials(painter, rect, scene, s);
+            }
             if hand.help {
                 let mode = if hand.strong {
                     "усиленный"
@@ -92,11 +97,11 @@ pub fn draw_play_hud(
                     info
                 };
                 let text = format!(
-                    "{info}    ·    Захват {mode}\nЛКМ удерживать     E взять или отпустить     G усилить\nКолесо дистанция     СКМ толкать     R вращать     Q бросить\nB зачерпнуть     ПКМ сыпать или ударить     X прижать\nL свет     T волна     H скрыть"
+                    "{info}    ·    Захват {mode}\nЛКМ удерживать     E взять или отпустить     G усилить\nКолесо дистанция     СКМ толкать     R вращать     Q бросить\nB зачерпнуть     ПКМ сыпать или ударить     X прижать\nL свет     T волна     F2 испытания     H скрыть"
                 );
                 draw_badge_centered(
                     painter,
-                    Pos2::new(c.x, rect.bottom() - 62.),
+                    Pos2::new(c.x, rect.bottom() - 72.),
                     &text,
                     BORDER_HUD,
                 );
@@ -512,4 +517,127 @@ pub fn draw_badge_centered(painter: &Painter, center: Pos2, text: &str, border: 
     }
     glass::badge(painter, bg, border);
     painter.galley(bg.min + egui::vec2(9.0, 5.0), galley, TEXT_PRIMARY);
+}
+
+fn draw_beach_trials(p: &Painter, view: Rect, scene: &Scene, sim: &Simulation) {
+    use xsource::sim::{BeachGame, units::to_hammer};
+    let Some(c) = sim.coast.as_ref() else {
+        return;
+    };
+    let t = &c.trials;
+    let yellow = Color32::from_rgb(255, 215, 132);
+    let ok = Color32::from_rgb(146, 245, 206);
+    let (label, value, hint, action, success) = match t.mode {
+        BeachGame::Free => return,
+        BeachGame::Aim => {
+            let title = if t.in_flight() {
+                "В полёте"
+            } else {
+                match t.landed {
+                    Some(true) => "Попадание!",
+                    Some(false) => "Мимо",
+                    None => "В цель",
+                }
+            };
+            (
+                title,
+                format!("{} из {}     Серия  {}", t.hits, t.attempts, t.streak),
+                if c.hand.grip.is_none() {
+                    "E  взять гальку     Q  бросить"
+                } else {
+                    "Цельтесь чуть выше кольца     Q  бросить"
+                },
+                "F3  выбрать камень",
+                t.landed == Some(true),
+            )
+        }
+        BeachGame::Distance => (
+            if t.landed == Some(true) {
+                "Новый рекорд!"
+            } else {
+                "Дальность"
+            },
+            format!("{:.2} м     Рекорд  {:.2} м", t.metres, t.best_m),
+            "E  взять    Q  бросить до первого касания",
+            "F3  сбросить рекорд",
+            t.landed == Some(true),
+        ),
+        BeachGame::Mound => (
+            if t.height_m >= 0.12 {
+                "Выше 12 см!"
+            } else {
+                "Насыпь до 12 см"
+            },
+            format!(
+                "{:.1} см     Рекорд  {:.1} см",
+                t.height_m * 100.,
+                t.best_height_m * 100.
+            ),
+            "B  взять песок    ПКМ  сыпать на метку",
+            "F3  выбрать место",
+            t.height_m >= 0.12,
+        ),
+    };
+    let tint = if success { ok } else { yellow };
+    let width = (view.width() - 28.).clamp(218., 307.);
+    let origin = view.left_top() + egui::vec2(16., 16.);
+    let r = Rect::from_min_size(origin, egui::vec2(width, 99.));
+    p.rect_filled(r, 13., Color32::from_rgba_unmultiplied(15, 23, 29, 203));
+    let line = |x: f32, y: f32, s: &str, size: f32, color: Color32| {
+        p.text(
+            origin + egui::vec2(x, y),
+            Align2::LEFT_CENTER,
+            s,
+            FontId::proportional(size),
+            color,
+        );
+    };
+    line(15., 18., label, 16., tint);
+    line(15., 41., &value, 15., Color32::WHITE);
+    let size = (width / 22.6).min(13.);
+    line(15., 64., hint, size, Color32::from_rgb(230, 235, 240));
+    line(
+        15.,
+        83.,
+        &format!("F2  сменить режим      {action}"),
+        size,
+        Color32::from_rgb(182, 197, 208),
+    );
+    if let Some(mark) = t.mark_m {
+        let camera = sim.render_camera(scene.camera.fov);
+        let clip = camera.matrix(view.aspect_ratio()) * to_hammer(mark).extend(1.);
+        let xy = egui::vec2(clip.x * view.width(), -clip.y * view.height())
+            * (0.5 / clip.w.abs().max(0.001));
+        let margin = egui::vec2(
+            (view.width() * 0.5 - 28.).max(1.),
+            (view.height() * 0.5 - 28.).max(1.),
+        );
+        let factor = (xy.x.abs() / margin.x).max(xy.y.abs() / margin.y);
+        let edge = clip.w <= 0. || factor > 1.;
+        let vector = if clip.w <= 0. {
+            egui::vec2(if xy.x >= 0. { margin.x } else { -margin.x }, 0.)
+        } else {
+            xy / factor.max(1.)
+        };
+        let at = view.center() + vector;
+        let outer = Stroke::new(4.1, Color32::from_black_alpha(138));
+        let inner = Stroke::new(1.66, tint);
+        if edge {
+            let d = vector.normalized();
+            for s in [outer, inner] {
+                for side in [-1., 1.] {
+                    p.line_segment([at - d * 7. + d.rot90() * side * 6., at + d * 3.], s);
+                }
+            }
+        } else {
+            for s in [outer, inner] {
+                p.circle_stroke(at, 15., s);
+                for axis in [egui::Vec2::X, egui::Vec2::Y] {
+                    for side in [-1., 1.] {
+                        p.line_segment([at + axis * side * 12., at + axis * side * 18.], s);
+                    }
+                }
+            }
+        }
+    }
 }

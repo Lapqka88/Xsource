@@ -478,3 +478,73 @@ fn wet_scoop_moves_pore_water_to_dry_sand_without_an_external_source() {
     assert!(c.ground.elevation(landing) > beach_height(landing) + 0.029);
     check_loose_volume(&sim, 146);
 }
+
+#[test]
+fn beach_trials_use_a_real_first_hit_and_switch_once_on_a_multi_tick_frame() {
+    use xsource::sim::BeachGame;
+    let mut scene = empty_beach();
+    let target_at = Vec2::new(0.7, -4.);
+    let target = ball(&mut scene, target_at, 0.61, beach_height(target_at) + 0.61);
+    let at = Vec2::new(-1.6, -4.);
+    let stone = ball(&mut scene, at, 0.056, beach_height(at) + 0.057);
+    let mut sim = Simulation::start(&scene);
+    let mut camera = sim.camera(63.);
+    camera.look_at(scene.entities[target].pos);
+    let mut cmd = PlayerInput {
+        yaw: camera.yaw,
+        pitch: camera.pitch,
+        ..Default::default()
+    };
+    cmd.coast.game = true;
+    sim.step(&mut scene, cmd, FIXED_STEP * 3.);
+    let t = &sim.coast.as_ref().unwrap().trials;
+    assert_eq!(t.mode, BeachGame::Aim);
+    assert_eq!(t.target, Some(target));
+    cmd.coast.game = false;
+    camera.look_at(scene.entities[stone].pos);
+    cmd.pitch = camera.pitch;
+    cmd.yaw = camera.yaw;
+    cmd.interact = true;
+    sim.step(&mut scene, cmd, FIXED_STEP);
+    cmd.interact = false;
+    assert_eq!(sim.held_prop, Some(stone));
+    camera.look_at(scene.entities[target].pos);
+    cmd.yaw = camera.yaw;
+    cmd.pitch = camera.pitch - 9.;
+    for _ in 0..45 {
+        sim.step(&mut scene, cmd, FIXED_STEP);
+    }
+    let mut snapshot = sim.clone();
+    let mut alternate = scene.clone();
+    cmd.coast.throw = true;
+    sim.step(&mut scene, cmd, FIXED_STEP);
+    assert!(sim.coast.as_ref().unwrap().trials.in_flight());
+    cmd.coast.throw = false;
+    for _ in 0..52 {
+        sim.step(&mut scene, cmd, FIXED_STEP);
+    }
+    let t = &sim.coast.as_ref().unwrap().trials;
+    assert_eq!((t.hits, t.attempts, t.streak), (1, 1, 1), "{t:?}");
+    snapshot.beach_game(&alternate, BeachGame::Distance, false);
+    for tick in 0..60 {
+        cmd.coast.throw = tick == 0;
+        snapshot.step(&mut alternate, cmd, FIXED_STEP);
+    }
+    let distance = &snapshot.coast.as_ref().unwrap().trials;
+    assert!(distance.best_m > 1.3 && (distance.best_m - t.metres).abs() < 0.03);
+    assert_eq!(distance.hits, 0);
+    snapshot.beach_game(&alternate, BeachGame::Mound, false);
+    let trial = &snapshot.coast.as_ref().unwrap().trials;
+    let goal = trial.mark_m.unwrap().truncate();
+    assert_eq!(trial.height_m, 0.);
+    snapshot
+        .coast
+        .as_mut()
+        .unwrap()
+        .ground
+        .transfer(goal, 0.16, 0.003);
+    snapshot.step(&mut alternate, cmd, FIXED_STEP);
+    assert!(snapshot.coast.as_ref().unwrap().trials.height_m > 0.025);
+    snapshot.beach_game(&alternate, BeachGame::Free, false);
+    assert!(snapshot.coast.as_ref().unwrap().trials.mark_m.is_none());
+}

@@ -6,7 +6,8 @@ mod clock;
 mod coast;
 pub use clock::{FIXED_STEP, MAX_CATCH_UP, StepStats, TICK_HZ};
 pub use coast::{
-    Coast, CoastInput, Coating, Grains, Hand, Immersion, MAX_WET_SAMPLES, Packet, Touch, WetMap,
+    BeachGame, BeachTrials, Coast, CoastInput, Coating, Grains, Hand, Immersion, MAX_WET_SAMPLES,
+    Packet, Touch, WetMap,
 };
 mod colliders;
 pub use colliders::ColliderKind;
@@ -962,6 +963,14 @@ impl Simulation {
             self.grounded = false;
         }
         if self.coast.is_some() {
+            if input.coast.game || input.coast.mark {
+                let mode = self.coast.as_ref().unwrap().trials.mode;
+                self.beach_game(
+                    scene,
+                    if input.coast.game { mode.next() } else { mode },
+                    input.coast.mark,
+                );
+            }
             self.coast_controls(scene, input);
         } else {
             if input.interact {
@@ -978,6 +987,7 @@ impl Simulation {
             self.update_weapon(scene, fire, FIXED_STEP);
         }
         self.substep(scene, input, FIXED_STEP);
+        self.update_trials(scene);
 
         let target_eye = if self.crouching {
             CROUCH_EYE

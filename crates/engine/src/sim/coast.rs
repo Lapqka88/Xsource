@@ -6,6 +6,8 @@ mod hand;
 pub use hand::{CoastInput, Hand, Touch};
 mod moisture;
 pub use moisture::{MAX_SAMPLES as MAX_WET_SAMPLES, WetMap};
+mod trials;
+pub use trials::{BeachGame, BeachTrials};
 mod walk;
 mod water;
 use super::{
@@ -82,6 +84,7 @@ impl Loading {
 pub struct Coast {
     pub ground: Ground,
     pub hand: Hand,
+    pub trials: BeachTrials,
     pub grains: Grains,
     pub take: Option<crate::coast::Take>,
     pub water: crate::coast::Sea,
@@ -135,6 +138,7 @@ impl Coast {
             ground,
             ground_id,
             hand: Hand::default(),
+            trials: BeachTrials::default(),
             grains: Grains::default(),
             take: None,
             tiles,

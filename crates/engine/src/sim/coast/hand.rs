@@ -11,6 +11,8 @@ const PULL_N: f32 = 590.;
 /// (press, roll etc.) are resampled on each simulation step.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct CoastInput {
+    pub game: bool,
+    pub mark: bool,
     pub grab: bool,
     pub scoop: bool,
     pub release: bool,
@@ -28,6 +30,8 @@ pub struct CoastInput {
 
 impl CoastInput {
     pub(in crate::sim) fn latch(&mut self, other: Self) {
+        self.game |= other.game;
+        self.mark |= other.mark;
         self.grab |= other.grab;
         self.scoop |= other.scoop;
         self.release |= other.release;
@@ -281,8 +285,14 @@ impl Simulation {
             hand.detach();
         }
         self.held_prop = hand.grip.filter(|_| hand.lifting && !hand.pushing);
-        if let Some((id, j)) = launch {
-            self.apply_impulse(id, j);
+        if let Some((id, j)) = launch
+            && self.apply_impulse(id, j)
+        {
+            self.coast
+                .as_mut()
+                .unwrap()
+                .trials
+                .cast(id, to_meters(scene.entities[id].pos.truncate()));
         }
     }
 
