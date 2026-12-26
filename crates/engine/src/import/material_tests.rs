@@ -18,6 +18,23 @@ fn vtf_pixel(rgba: [u8; 4]) -> Vec<u8> {
 }
 
 #[test]
+fn vmt_contact_surface_survives_without_model_physics() {
+    let mut fs = Content::default();
+    fs.add("materials/plate.vtf", vtf_pixel([255; 4]));
+    fs.add(
+        "materials/plate.vmt",
+        br#"LightmappedGeneric { "$basetexture" "plate" "$surfaceprop" "MetalPanel" }"#.to_vec(),
+    );
+    let scene = crate::import::open(fs, "materials/plate.vmt").unwrap();
+    assert_eq!(
+        crate::sim::materials::surface(&scene.entities[0])
+            .unwrap()
+            .key,
+        "steel"
+    );
+}
+
+#[test]
 fn water_and_vmt_patches_resolve_linear_vectors_and_report_bad_bumps() {
     let dir = std::env::temp_dir().join(format!("xsource-bumps-{}", std::process::id()));
     let mats = dir.join("materials");

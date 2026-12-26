@@ -199,6 +199,7 @@ fn iris_composite(white: Option<&Texture>, iris: &Texture) -> Texture {
 
 struct LoadedMaterial {
     material: Material,
+    surface_key: Option<&'static str>,
     size: [u32; 2],
     normal_error: Option<String>,
 }
@@ -207,6 +208,7 @@ fn load_material(fs: &Content, key: &str, limit: u32) -> Result<LoadedMaterial> 
     let mut mat = Material::new(key, 0xffffff);
     let params = parameters(fs, key, 0);
     let get = |s: &str| params.get(s).map(String::as_str).unwrap_or("");
+    let surface_key = crate::sim::materials::lookup(get("$surfaceprop")).map(|m| m.key);
     let enabled = |s: &str| matches!(get(s).trim(), "1" | "1.0" | "true");
     let mut normal_error = None;
     // Process water before its procedural colour path. Do not substitute
@@ -237,6 +239,7 @@ fn load_material(fs: &Content, key: &str, limit: u32) -> Result<LoadedMaterial> 
         mat.roughness = 0.14;
         return Ok(LoadedMaterial {
             material: mat,
+            surface_key,
             size: [512, 512],
             normal_error,
         });
@@ -263,6 +266,7 @@ fn load_material(fs: &Content, key: &str, limit: u32) -> Result<LoadedMaterial> 
         mat.roughness = 0.22;
         return Ok(LoadedMaterial {
             material: mat,
+            surface_key,
             size,
             normal_error,
         });
@@ -322,6 +326,7 @@ fn load_material(fs: &Content, key: &str, limit: u32) -> Result<LoadedMaterial> 
     mat.texture = Some(Arc::new(tex));
     Ok(LoadedMaterial {
         material: mat,
+        surface_key,
         size,
         normal_error,
     })
@@ -452,6 +457,7 @@ impl Builder {
         let mut order = (1..=n).collect::<Vec<_>>();
         order.sort_by(|&a, &b| scores[a].total_cmp(&scores[b]));
         let mut dims = vec![[256, 256]; n + 1];
+        let mut contacts = vec![None; n + 1];
         let fs = &self.fs;
         let mut misses = Vec::new();
         let mut used = 0usize;
@@ -500,6 +506,7 @@ impl Builder {
                 match result {
                     Ok(LoadedMaterial {
                         material: m,
+                        surface_key,
                         size: d,
                         normal_error,
                     }) => {
@@ -513,6 +520,7 @@ impl Builder {
                         normals += usize::from(m.detail.normal.is_some());
                         self.scene.materials[i] = m;
                         dims[i] = d;
+                        contacts[i] = surface_key;
                     }
                     Err(e) => misses.push(format!("{} — {e}", self.scene.materials[i].name)),
                 }
@@ -529,6 +537,28 @@ impl Builder {
             normals + normal_errors.len()
         ));
         self.scene.notes.extend(normal_errors.into_iter().take(6));
+        // A single entity-level surface is valid only on uniform geometry.
+        // Keep authored and PHY data separate so Studio overrides are reversible.
+        for e in &mut self.scene.entities {
+            let Some(mesh) = e.mesh.and_then(|id| self.scene.meshes.get(id)) else {
+                continue;
+            };
+            if e.property("xsource_vmt_surfaceprop").is_some() || e.kind == crate::Kind::Trigger {
+                continue;
+            }
+            let Some(index) = e
+                .material
+                .or_else(|| mesh.vertices.first().map(|v| v.material))
+            else {
+                continue;
+            };
+            if let Some(Some(key)) = contacts.get(index as usize)
+                && (e.material.is_some() || mesh.vertices.iter().all(|v| v.material == index))
+            {
+                e.properties
+                    .push(("xsource_vmt_surfaceprop".into(), (*key).into()));
+            }
+        }
         if pixel_uvs {
             for e in &self.scene.entities {
                 if matches!(

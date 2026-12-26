@@ -12,8 +12,10 @@ mod facial;
 mod gear;
 pub use equipment::HeldView;
 mod locomotion;
+pub mod materials;
 mod scripted;
 mod templates;
+pub mod units;
 use crate::{
     Bounds, Camera, Entity, Kind, Scene, Vec3,
     anim::{AnimPlayer, MotionLayer, skin_face},
