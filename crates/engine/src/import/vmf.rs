@@ -2,7 +2,7 @@ use super::{
     Builder, Kv, apply_brush_entity_flags, is_hidden_nonsolid_brush, is_ladder_brush, numbers,
     preserve_brush_pivot, skip_material, vector,
 };
-use crate::{Entity, Kind, Mesh, Vertex};
+use crate::{Bounds, Entity, Hull, Kind, Mesh, Vertex, Volume};
 use anyhow::{Context, Result, ensure};
 use glam::{DVec3, Vec2, Vec3};
 use vformats::{Limits, keyvalues};
@@ -169,6 +169,40 @@ fn displace(mesh: &mut Mesh, vertices: &[Vertex], disp: &Kv) -> Option<()> {
     Some(())
 }
 
+// A clip has no render triangles. Keep its actual half-spaces so a ramp
+// doesn't turn into an invisible rectangular wall. Never bake a submodel.
+fn tool_volume(planes: &[Plane], polygons: &[Vec<Vec3>]) -> Option<Hull> {
+    let classify = |p: &Plane| match p
+        .doc
+        .get_str("material")?
+        .replace('\\', "/")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "tools/toolsplayerclip" | "tools/toolsclip" => Some(Volume::PlayerClip),
+        "tools/toolsnodraw" => Some(Volume::Solid),
+        _ => None,
+    };
+    let kind = classify(planes.first()?)?;
+    if !planes.iter().all(|p| classify(p) == Some(kind)) {
+        return None;
+    }
+    let mut bounds = Bounds::default();
+    for &point in polygons.iter().flatten() {
+        // An open solid can retain vertices of the temporary clipping quad.
+        if !point.is_finite() || point.abs().max_element() > 32768. {
+            return None;
+        }
+        bounds.include(point);
+    }
+    (bounds.min.cmplt(bounds.max).all() && polygons.iter().filter(|p| p.len() >= 3).count() >= 4)
+        .then(|| Hull {
+            bounds,
+            kind,
+            planes: planes.iter().map(|p| p.n.extend(p.d)).collect(),
+        })
+}
+
 fn solid(b: &mut Builder, doc: &Kv, parent: Option<&Entity>) -> bool {
     let mut planes = doc.blocks("side").filter_map(plane).collect::<Vec<_>>();
     if !(4..=256).contains(&planes.len()) {
@@ -186,6 +220,15 @@ fn solid(b: &mut Builder, doc: &Kv, parent: Option<&Entity>) -> bool {
     }
     let mut mesh = Mesh::default();
     let has_disp = planes.iter().any(|p| p.doc.get("dispinfo").is_some());
+    if parent.is_none()
+        && !has_disp
+        && let Some(hull) = tool_volume(&planes, &polygons)
+    {
+        std::sync::Arc::make_mut(&mut b.scene.space)
+            .hulls
+            .push(hull);
+        return true;
+    }
     let mut invisible = true;
     for (side, points) in planes.iter().zip(polygons) {
         if points.len() < 3 {
@@ -307,7 +350,7 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
         .notes
         .push(format!("VMF  •  пропущено некорректных брашей: {skipped}"));
     ensure!(
-        b.scene.meshes.len() > 2 || !b.scene.entities.is_empty(),
+        b.scene.meshes.len() > 2 || !b.scene.entities.is_empty() || !b.scene.space.hulls.is_empty(),
         "В карте VMF нет доступных объектов"
     );
     Ok(())
@@ -316,6 +359,41 @@ pub(super) fn load(b: &mut Builder, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod terrain_tests {
     use super::*;
+
+    #[test]
+    fn tool_only_world_brush_keeps_its_sloped_collision_and_mask() {
+        use crate::{Volume, import, sim::Simulation};
+        for (name, kind) in [
+            ("TOOLS\\TOOLSPLAYERCLIP", Some(Volume::PlayerClip)),
+            ("tools/toolsnodraw", Some(Volume::Solid)),
+            ("tools/toolsskip", None),
+        ] {
+            let mut fs = import::Content::default();
+            let mut vmf = String::from("world { solid {");
+            for plane in [
+                "(0 0 0) (128 0 0) (128 128 0)",
+                "(0 128 128) (128 128 0) (128 0 0)",
+                "(0 0 0) (0 128 0) (0 128 128)",
+                "(0 0 0) (0 0 128) (128 0 0)",
+                "(0 128 0) (128 128 0) (0 128 128)",
+            ] {
+                vmf.push_str(&format!(
+                    r#" side {{ "plane" "{plane}" "material" "{name}" }}"#
+                ));
+            }
+            vmf.push_str(r#" } } entity { "classname" "info_player_start" "origin" "-100 0 0" }"#);
+            fs.add("clip.vmf", vmf.into_bytes());
+            let scene = import::open(fs, "clip.vmf").unwrap();
+            assert_eq!(scene.triangles(), 0);
+            assert_eq!(scene.space.hulls.first().map(|h| h.kind), kind);
+            let sim = Simulation::start(&scene);
+            assert_eq!(
+                sim.can_place_player(&scene, Vec3::new(32., 64., 64.), false),
+                kind.is_none()
+            );
+            assert!(sim.can_place_player(&scene, Vec3::new(100., 64., 64.), false));
+        }
+    }
 
     #[test]
     fn bsp_and_vmf_windings_keep_the_same_displacement_rows() {
