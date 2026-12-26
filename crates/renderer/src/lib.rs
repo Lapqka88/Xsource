@@ -25,11 +25,10 @@ struct RenderScene<'a> {
 impl RenderScene<'_> {
     fn transform(self, id: usize) -> Mat4 {
         let entity = &self.scene.entities[id];
-        let mut matrix = entity.transform();
-        if let Some(sim) = self.simulation {
-            matrix.w_axis = sim.render_position(id, entity.pos).extend(1.);
-        }
-        matrix
+        self.simulation.map_or_else(
+            || entity.transform(),
+            |sim| sim.render_transform(id, entity),
+        )
     }
 }
 

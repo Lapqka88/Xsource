@@ -13,6 +13,10 @@ pub struct StepStats {
     pub dropped_seconds: f64,
     pub simulation_ms: f64,
     pub bodies_ms: f64,
+    pub broad_phase_ms: f64,
+    pub narrow_phase_ms: f64,
+    pub solver_ms: f64,
+    pub ccd_ms: f64,
     pub active_bodies: usize,
     pub sleeping_bodies: usize,
     pub contacts: usize,
@@ -102,6 +106,20 @@ impl Simulation {
             .lerp(current, self.interpolation_alpha())
     }
 
+    pub fn render_transform(&self, entity: usize, current: &crate::Entity) -> crate::Mat4 {
+        let Ok(i) = self.props.binary_search_by_key(&entity, |body| body.entity) else {
+            return current.transform();
+        };
+        let p = &self.props[i];
+        let t = self.interpolation_alpha();
+        crate::Mat4::from_scale_rotation_translation(
+            current.scale,
+            p.previous_rotation
+                .slerp(crate::rotation(current.angles), t),
+            p.previous_pos.lerp(current.pos, t),
+        )
+    }
+
     pub fn step(&mut self, scene: &mut Scene, input: PlayerInput, dt: f32) {
         self.step_with_observer(scene, input, dt, |_| {});
     }
@@ -167,6 +185,7 @@ impl Simulation {
             self.clock.previous_eye = Some(self.player_pos + Vec3::Z * self.eye_height);
             for p in &mut self.props {
                 p.previous_pos = scene.entities[p.entity].pos;
+                p.previous_rotation = crate::rotation(scene.entities[p.entity].angles);
             }
             self.clock.ticks += 1;
             self.clock.stats.ticks += 1;
@@ -177,8 +196,9 @@ impl Simulation {
         }
         self.update_prompt(scene);
         for p in &self.props {
-            if !p.motion_disabled && !self.killed.contains(&p.entity) {
-                if p.asleep {
+            let body = &self.rigids.world.bodies[p.handle];
+            if body.is_enabled() && body.is_dynamic() && !self.killed.contains(&p.entity) {
+                if body.is_sleeping() {
                     self.clock.stats.sleeping_bodies += 1;
                 } else {
                     self.clock.stats.active_bodies += 1;

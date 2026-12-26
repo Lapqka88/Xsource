@@ -102,7 +102,9 @@ fn inspect(path: &Path, ticks: usize, verbose: bool, walk: bool) -> Result<()> {
             skinned
         );
     }
+    let start_simulation = Instant::now();
     let mut sim = Simulation::start(&scene);
+    let start_ms = start_simulation.elapsed().as_secs_f64() * 1000.;
     if verbose {
         let mut seen = std::collections::BTreeSet::new();
         for a in &sim.npcs.agents {
@@ -139,6 +141,10 @@ fn inspect(path: &Path, ticks: usize, verbose: bool, walk: bool) -> Result<()> {
     let begin = Instant::now();
     let mut grounded = 0;
     let mut max_tick = 0f32;
+    let mut physics_ms = Vec::new();
+    let mut contacts = 0usize;
+    let mut phases = [0.; 4];
+    let mut body_contacts = vec![0usize; scene.entities.len()];
     for t in 0..ticks {
         let input = PlayerInput {
             yaw: sim.yaw,
@@ -175,6 +181,33 @@ fn inspect(path: &Path, ticks: usize, verbose: bool, walk: bool) -> Result<()> {
             }
         }
         max_tick = max_tick.max(clock.elapsed().as_secs_f32() * 1000.);
+        physics_ms.push(sim.frame_stats().bodies_ms);
+        contacts += sim.frame_stats().contacts;
+        if verbose {
+            for hit in sim.contacts() {
+                for id in [Some(hit.entity), hit.other].into_iter().flatten() {
+                    if let Some(count) = body_contacts.get_mut(id) {
+                        *count += 1;
+                    }
+                }
+            }
+        }
+        let s = sim.frame_stats();
+        for (sum, ms) in
+            phases
+                .iter_mut()
+                .zip([s.broad_phase_ms, s.narrow_phase_ms, s.solver_ms, s.ccd_ms])
+        {
+            *sum += ms;
+        }
+        ensure!(
+            sim.body_states().all(|body| {
+                body.center_m.is_finite()
+                    && body.kinetic_energy_j().is_finite()
+                    && scene.entities[body.entity].angles.is_finite()
+            }),
+            "invalid body at tick {t}"
+        );
         let cam = sim.camera(65.);
         if verbose {
             let mut output = [0i16; 1470];
@@ -211,7 +244,38 @@ fn inspect(path: &Path, ticks: usize, verbose: bool, walk: bool) -> Result<()> {
         }
     }
     let mean = begin.elapsed().as_secs_f32() * 1000. / ticks.max(1) as f32;
+    if !physics_ms.is_empty() {
+        let [broad, narrow, solver, ccd] = phases.map(|ms| ms / physics_ms.len() as f64);
+        println!(
+            "PHASES {} | broad_ms={broad:.3} narrow_ms={narrow:.3} solver_ms={solver:.3} ccd_ms={ccd:.3}",
+            scene.name
+        );
+        physics_ms.sort_unstable_by(f64::total_cmp);
+        let percentile = |p: usize| physics_ms[(physics_ms.len() * p).div_ceil(100) - 1];
+        println!(
+            "PHYSICS {} | init_ms={start_ms:.1} bodies={} active={} contacts={contacts} avg_ms={:.3} p50={:.3} p95={:.3} p99={:.3}",
+            scene.name,
+            sim.body_states().count(),
+            sim.frame_stats().active_bodies,
+            physics_ms.iter().sum::<f64>() / physics_ms.len() as f64,
+            percentile(50),
+            percentile(95),
+            percentile(99)
+        );
+    }
     if verbose {
+        let mut hot: Vec<_> = body_contacts.iter().copied().enumerate().collect();
+        hot.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        for (i, n) in hot.into_iter().filter(|(_, n)| *n > 0).take(10) {
+            let e = &scene.entities[i];
+            let mesh = e.mesh.and_then(|m| scene.meshes.get(m));
+            println!(
+                "CONTACT #{i} n={n} shape={:?} tris={} name={}",
+                sim.body_state(i).map(|s| s.collider),
+                mesh.map_or(0, |m| m.indices.len() / 3),
+                e.property("model").unwrap_or(&e.name)
+            );
+        }
         let mut events = 0;
         let mut roles = std::collections::BTreeMap::<String, usize>::new();
         let mut speak = 0;

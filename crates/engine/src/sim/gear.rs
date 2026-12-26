@@ -334,14 +334,11 @@ impl Simulation {
             }
             return;
         }
-        if let Some(body) = self
-            .props
-            .iter_mut()
-            .find(|p| p.entity == id && !p.motion_disabled)
-        {
-            body.asleep = false;
-            body.velocity_mps +=
-                super::units::to_meters(dir * (damage * 90. / body.mass_kg.max(1.)).min(480.));
+        if let Some(body) = self.body_state(id) {
+            let impulse =
+                super::units::to_meters(dir * (damage * 90. / body.mass_kg.max(1.)).min(480.))
+                    * body.mass_kg;
+            self.apply_impulse_at(id, impulse, eye + dir * hit.distance);
         }
         let e = &scene.entities[id];
         let class = e.property("classname").unwrap_or("");

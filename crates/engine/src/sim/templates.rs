@@ -100,7 +100,7 @@ impl Simulation {
                 item.mesh = old.mesh;
                 *old = item;
                 if let Some(p) = self.props.iter_mut().find(|p| p.entity == *source_id) {
-                    p.previous_pos = old.pos;
+                    p.teleport(&mut self.rigids, old);
                 }
                 self.killed.remove(source_id);
                 *source_id
@@ -114,15 +114,12 @@ impl Simulation {
                 if gear::can_collect(&item) {
                     self.pickups.push(index);
                 }
-                if let Some(mut body) = self.props.iter().find(|p| p.entity == *source_id).cloned()
+                scene.entities.push(item);
+                if super::materials::is_body(source)
+                    && let Some(body) = self.rigids.spawn(scene, index)
                 {
-                    body.entity = index;
-                    body.previous_pos = item.pos;
-                    body.velocity_mps = Vec3::ZERO;
-                    body.support = None;
                     self.props.push(body);
                 }
-                scene.entities.push(item);
                 index
             };
             if crate::npc::is_npc_class(source.property("classname").unwrap_or("")) {

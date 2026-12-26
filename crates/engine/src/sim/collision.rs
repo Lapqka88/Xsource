@@ -149,47 +149,38 @@ impl CollisionIndex {
         }
     }
 
-    pub(super) fn supports(&self, scene: &Scene, id: usize, probe: Bounds) -> bool {
-        scene.entities.get(id).is_some_and(|e| {
-            e.solid && (e.kind == Kind::World || entity_intersects(scene, id, probe))
-        })
+    /// BSP world faces and brush volumes overlap. Drop only triangles
+    /// already covered by one solid hull, preserving displacements.
+    pub(super) fn covered(&self, scene: &Scene, solid_hulls: &[bool], tri: [Vec3; 3]) -> bool {
+        let middle = (tri[0] + tri[1] + tri[2]) / 3.;
+        let mut i = 0;
+        while let Some(node) = self.nodes.get(i) {
+            if middle.cmplt(node.bounds.min - Vec3::splat(0.03)).any()
+                || middle.cmpgt(node.bounds.max + Vec3::splat(0.03)).any()
+            {
+                i = node.skip;
+                continue;
+            }
+            for item in &self.items[node.begin..node.end] {
+                let Shape::Hull(index) = item.shape else {
+                    continue;
+                };
+                let h = &scene.space.hulls[index];
+                if solid_hulls[index]
+                    && tri.iter().all(|&p| {
+                        p.cmpge(h.bounds.min - Vec3::splat(0.03)).all()
+                            && p.cmple(h.bounds.max + Vec3::splat(0.03)).all()
+                            && h.planes.iter().all(|n| n.truncate().dot(p) <= n.w + 0.03)
+                    })
+                {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+        false
     }
 
-    /// Axis-aligned motion has an exact swept box. Search prefixes of that
-    /// box, never just the destination, even for paper-thin world triangles.
-    pub(super) fn sweep_axis(
-        &self,
-        scene: &Scene,
-        bounds: Bounds,
-        id: usize,
-        axis: usize,
-        delta: f32,
-    ) -> (f32, Option<ContactTarget>) {
-        let query = |distance: f32| {
-            let mut swept = bounds;
-            swept.min[axis] += distance.min(0.);
-            swept.max[axis] += distance.max(0.);
-            self.overlap(scene, swept, Some(id), None, false)
-        };
-        let Some(mut contact) = query(delta) else {
-            return (delta, None);
-        };
-        let mut free = 0.;
-        let mut blocked = delta;
-        for _ in 0..16 {
-            if (blocked - free).abs() <= 0.003 {
-                break;
-            }
-            let mid = (free + blocked) * 0.5;
-            if let Some(hit) = query(mid) {
-                contact = hit;
-                blocked = mid;
-            } else {
-                free = mid;
-            }
-        }
-        (free, Some(contact))
-    }
     /// World solids block sight, interaction and footsteps. Invisible
     /// player clips and liquids are deliberately excluded from this query.
     pub(crate) fn clear_path(

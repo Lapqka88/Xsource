@@ -1,6 +1,6 @@
 //! Art-directable contact coefficients, not measured engineering data.
 //! Static definitions are shared. Object mass and velocity belong to the body.
-use super::units::to_meters;
+use super::colliders;
 use crate::{Entity, Scene, io::prop_f32};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -127,10 +127,18 @@ pub fn is_body(e: &Entity) -> bool {
 impl BodySettings {
     pub fn from_entity(scene: &Scene, entity: usize) -> Option<Self> {
         let e = scene.entities.get(entity)?;
-        let mesh = scene.meshes.get(e.mesh?)?;
         if !is_body(e) {
             return None;
         }
+        let shape = colliders::dynamic(scene, e)?;
+        Self::from_shape(scene, e, &shape)
+    }
+
+    pub(super) fn from_shape(
+        scene: &Scene,
+        e: &Entity,
+        shape: &colliders::Geometry,
+    ) -> Option<Self> {
         let material = surface(e);
         let explicit = prop_f32(e, "massoverride", 0.);
         let phy = prop_f32(e, "xsource_phy_mass", 0.);
@@ -139,15 +147,8 @@ impl BodySettings {
         } else if phy > 0. {
             (phy, MassSource::Phy)
         } else if let Some(m) = material {
-            // Use an oriented local box. Rotating a crate must not increase its mass.
-            let size = to_meters(mesh.bounds.size() * e.scale.abs());
-            let fill = if e.mesh == Some(1) {
-                std::f32::consts::FRAC_PI_4
-            } else {
-                1.
-            };
             (
-                m.density_kg_m3 * size.element_product() * fill,
+                shape.shape.mass_properties(m.density_kg_m3).mass(),
                 MassSource::Density,
             )
         } else {

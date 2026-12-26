@@ -1,32 +1,39 @@
-//! Translational prop dynamics. Scene transforms and collision queries stay
-//! in HU. Integrate velocities, impulses and the grab constraint in SI.
+//! Control and observe the SI solver. Scene poses and target points are in HU.
 use super::{
-    PROP_HOLD_DIST, PROP_MAX_PICKUP_MASS, PropBody, Simulation,
-    collision::ContactTarget,
-    materials::{self, PhysicalMaterial},
-    prop_world_bounds,
+    ColliderKind, PROP_HOLD_DIST, PROP_MAX_PICKUP_MASS, PropBody, Simulation,
+    materials::PhysicalMaterial,
+    rigid::{self, RigidWorld},
     units::{to_hammer, to_meters},
 };
 use crate::{Bounds, Entity, Scene, Vec3, io::prop_f32, rotation};
+use glam::{EulerRot, Mat3};
+use rapier3d::prelude::*;
 use std::time::Instant;
 
-const SUBSTEPS: u32 = 2;
 const MAX_SPEED_MPS: f32 = 60.;
-const REST_SPEED_MPS: f32 = 0.06;
+const MAX_ANGULAR_SPEED: f32 = 100.;
 const MAX_CONTACT_EVENTS: usize = 4096;
 
 #[derive(Clone, Copy, Debug)]
 pub struct BodyState {
     pub entity: usize,
     pub material: Option<&'static PhysicalMaterial>,
+    pub collider: ColliderKind,
+    pub center_m: Vec3,
     pub velocity_mps: Vec3,
+    pub angular_velocity_rad_s: Vec3,
+    pub inertia_kg_m2: Mat3,
     pub mass_kg: f32,
     pub asleep: bool,
     pub motion_disabled: bool,
 }
 impl BodyState {
+    pub fn angular_momentum(self) -> Vec3 {
+        self.inertia_kg_m2 * self.angular_velocity_rad_s
+    }
     pub fn kinetic_energy_j(self) -> f32 {
-        0.5 * self.mass_kg * self.velocity_mps.length_squared()
+        0.5 * (self.mass_kg * self.velocity_mps.length_squared()
+            + self.angular_velocity_rad_s.dot(self.angular_momentum()))
     }
 }
 
@@ -34,9 +41,9 @@ impl BodyState {
 pub struct ContactEvent {
     pub entity: usize,
     pub other: Option<usize>,
-    /// Center of the contacting AABB face. Not a triangle manifold.
-    pub face_center_hu: Vec3,
+    pub point_hu: Vec3,
     pub normal: Vec3,
+    /// Resolved normal impulse applied to entity. Observation only.
     pub impulse_ns: Vec3,
 }
 
@@ -57,68 +64,64 @@ impl GrabSettings {
             damping_ratio: prop_f32(e, "xsource_grab_damping", 1.).clamp(0.2, 3.),
         }
     }
+
+    fn force(self, error_m: Vec3, relative_mps: Vec3, mass: f32, gravity: Vec3, dt: f32) -> Vec3 {
+        let w = std::f32::consts::TAU * self.frequency_hz;
+        let damping = 2. * self.damping_ratio * w;
+        let acceleration = (error_m * (w * w) + relative_mps * (damping + dt * w * w))
+            / (1. + dt * (damping + dt * w * w));
+        ((acceleration - gravity) * mass).clamp_length_max(self.max_force_n)
+    }
 }
 
 impl PropBody {
-    pub(super) fn refresh_bounds(&mut self, scene: &Scene) {
-        let e = &scene.entities[self.entity];
-        let b = scene.bounds(e);
-        self.half_extents = (b.size() * 0.5).max(Vec3::splat(2.));
-        self.center_offset = b.center() - e.pos;
-        self.support = None;
+    pub(super) fn teleport(&mut self, rigids: &mut RigidWorld, e: &Entity) {
+        self.previous_pos = e.pos;
+        self.previous_rotation = rotation(e.angles);
+        let b = &mut rigids.world.bodies[self.handle];
+        b.set_position(rigid::pose(e), true);
+        b.set_linvel(Vec3::ZERO, true);
+        b.set_angvel(Vec3::ZERO, true);
     }
 
-    fn state(&self) -> BodyState {
+    fn state(&self, b: &RigidBody) -> BodyState {
+        let r = Mat3::from_quat(*b.rotation());
+        let local = b
+            .mass_properties()
+            .local_mprops
+            .reconstruct_inertia_matrix();
         BodyState {
             entity: self.entity,
             material: self.material,
-            velocity_mps: self.velocity_mps,
+            collider: self.collider,
+            center_m: b.center_of_mass(),
+            velocity_mps: b.linvel(),
+            angular_velocity_rad_s: b.angvel(),
+            inertia_kg_m2: r * local * r.transpose(),
             mass_kg: self.mass_kg,
-            asleep: self.asleep,
-            motion_disabled: self.motion_disabled,
+            asleep: b.is_sleeping(),
+            motion_disabled: !b.is_dynamic() || !b.is_enabled(),
         }
-    }
-
-    fn grab_force(&self, error_m: Vec3, target_mps: Vec3, gravity: f32, dt: f32) -> Vec3 {
-        // Implicit damped spring with weight compensation and a force ceiling.
-        let w = std::f32::consts::TAU * self.grab.frequency_hz;
-        let damping = 2. * self.grab.damping_ratio * w;
-        let relative = target_mps - self.velocity_mps;
-        let acceleration = (error_m * (w * w) + relative * (damping + dt * w * w))
-            / (1. + dt * (damping + dt * w * w));
-        ((acceleration + Vec3::Z * gravity) * self.mass_kg).clamp_length_max(self.grab.max_force_n)
-    }
-}
-
-fn coefficients(a: Option<&PhysicalMaterial>, b: Option<&PhysicalMaterial>) -> (f32, f32, f32) {
-    match (a, b) {
-        (Some(a), Some(b)) => (
-            (a.static_friction * b.static_friction).sqrt(),
-            (a.dynamic_friction * b.dynamic_friction).sqrt(),
-            a.restitution.max(b.restitution),
-        ),
-        (Some(m), None) | (None, Some(m)) => (m.static_friction, m.dynamic_friction, m.restitution),
-        _ => (0.48, 0.32, 0.28),
     }
 }
 
 impl Simulation {
-    fn body_index(&self, entity: usize) -> Option<usize> {
+    pub(super) fn body_index(&self, entity: usize) -> Option<usize> {
         self.props
             .binary_search_by_key(&entity, |body| body.entity)
             .ok()
     }
 
     pub fn body_state(&self, entity: usize) -> Option<BodyState> {
-        let i = self.body_index(entity)?;
-        (!self.killed.contains(&entity)).then(|| self.props[i].state())
+        let p = &self.props[self.body_index(entity)?];
+        (!self.killed.contains(&entity)).then(|| p.state(&self.rigids.world.bodies[p.handle]))
     }
 
     pub fn body_states(&self) -> impl Iterator<Item = BodyState> + '_ {
         self.props
             .iter()
             .filter(|b| !self.killed.contains(&b.entity))
-            .map(PropBody::state)
+            .map(|p| p.state(&self.rigids.world.bodies[p.handle]))
     }
 
     /// Events for the last completed tick. Never apply them as forces again.
@@ -126,24 +129,38 @@ impl Simulation {
         &self.contacts
     }
 
-    /// Reject invalid or out-of-range commands atomically.
     pub fn apply_impulse(&mut self, entity: usize, impulse_ns: Vec3) -> bool {
+        self.impulse(entity, impulse_ns, None)
+    }
+
+    pub fn apply_impulse_at(&mut self, entity: usize, impulse_ns: Vec3, point_hu: Vec3) -> bool {
+        self.impulse(entity, impulse_ns, Some(to_meters(point_hu)))
+    }
+
+    fn impulse(&mut self, entity: usize, impulse_ns: Vec3, point_m: Option<Vec3>) -> bool {
         let Some(i) = self.body_index(entity) else {
             return false;
         };
-        let p = &mut self.props[i];
-        let next = p.velocity_mps + impulse_ns / p.mass_kg;
-        if p.motion_disabled
+        let p = &self.props[i];
+        let b = &self.rigids.world.bodies[p.handle];
+        let next = b.linvel() + impulse_ns / p.mass_kg;
+        if !b.is_dynamic()
+            || !b.is_enabled()
             || self.killed.contains(&entity)
             || !next.is_finite()
             || next.length_squared() > MAX_SPEED_MPS * MAX_SPEED_MPS
         {
             return false;
         }
+        let point = point_m.unwrap_or(b.center_of_mass());
+        let angular = b.angvel()
+            + b.mass_properties().effective_world_inv_inertia
+                * (point - b.center_of_mass()).cross(impulse_ns);
+        if !angular.is_finite() || angular.length_squared() > MAX_ANGULAR_SPEED.powi(2) {
+            return false;
+        }
         if impulse_ns != Vec3::ZERO {
-            p.velocity_mps = next;
-            p.asleep = false;
-            p.support = None;
+            self.rigids.world.bodies[p.handle].apply_impulse_at_point(impulse_ns, point, true);
         }
         true
     }
@@ -161,147 +178,126 @@ impl Simulation {
         let dir = delta.normalize_or_zero();
         let closing = (to_meters(self.player_vel) - body.velocity_mps).dot(dir);
         if closing > 0. {
-            // The character controller stops along this axis. Transfer only
-            // the normal impulse of an inelastic contact with a 75 kg driver.
             let j = closing / (1. / 75. + body.mass_kg.recip());
             self.apply_impulse(id, dir * j);
         }
     }
 
-    pub(super) fn update_props(&mut self, scene: &mut Scene, dt: f32) {
+    fn solve_grab(&mut self) {
+        let Some(id) = self.held_prop else { return };
+        let Some(i) = self.body_index(id) else {
+            self.held_prop = None;
+            return;
+        };
+        let p = &self.props[i];
+        let world = &mut self.rigids.world;
+        let b = &mut world.bodies[p.handle];
+        let eye = self.player_pos + Vec3::Z * self.eye_height;
+        let target = eye + rotation(Vec3::new(self.pitch, self.yaw, 0.)) * Vec3::X * PROP_HOLD_DIST;
+        let error = to_meters(target) - b.center_of_mass();
+        if self.killed.contains(&id)
+            || !b.is_dynamic()
+            || error.length_squared() > 25.
+            || p.mass_kg * world.gravity.length() > p.grab.max_force_n
+        {
+            self.held_prop = None;
+            return;
+        }
+        let h = world.integration_parameters.dt;
+        let force = p.grab.force(
+            error,
+            to_meters(self.player_vel) - b.linvel(),
+            p.mass_kg,
+            world.gravity,
+            h,
+        );
+        b.apply_impulse(force * h, true);
+    }
+
+    pub(super) fn update_props(&mut self, scene: &mut Scene, _dt: f32) {
         self.contacts.clear();
         if self.props.is_empty() {
             return;
         }
         let start = Instant::now();
-        let h = dt / SUBSTEPS as f32;
-        let gravity = to_meters(self.gravity);
-        let eye = self.player_pos + Vec3::Z * self.eye_height;
-        let target = eye + rotation(Vec3::new(self.pitch, self.yaw, 0.)) * Vec3::X * PROP_HOLD_DIST;
-        for _ in 0..SUBSTEPS {
-            // Integrate all external forces before resolving any pair.
-            for p in &mut self.props {
-                if p.motion_disabled || self.killed.contains(&p.entity) {
-                    continue;
-                }
-                let e = &scene.entities[p.entity];
-                if p.asleep {
-                    if p.support.is_none_or(|id| {
-                        let mut probe = prop_world_bounds(e, p);
-                        probe.min.z -= 0.05;
-                        self.collision.supports(scene, id, probe)
-                    }) {
-                        continue;
-                    }
-                    p.asleep = false;
-                }
-                p.support = None;
-                let mut acceleration = Vec3::NEG_Z * gravity;
-                if self.held_prop == Some(p.entity) {
-                    let error = to_meters(target - e.pos - p.center_offset);
-                    if error.length_squared() > 5. * 5. || p.mass_kg * gravity > p.grab.max_force_n
-                    {
-                        self.held_prop = None;
-                    } else {
-                        acceleration +=
-                            p.grab_force(error, to_meters(self.player_vel), gravity, h) / p.mass_kg;
-                    }
-                }
-                p.velocity_mps =
-                    (p.velocity_mps + acceleration * h).clamp_length_max(MAX_SPEED_MPS);
+        self.rigids.sync_scenery(scene);
+        for p in &self.props {
+            let b = &self.rigids.world.bodies[p.handle];
+            let enabled = !self.killed.contains(&p.entity) && !b.colliders().is_empty();
+            if b.is_enabled() != enabled {
+                self.rigids.world.bodies[p.handle].set_enabled(enabled);
             }
-            for i in 0..self.props.len() {
-                let p = &self.props[i];
-                let id = p.entity;
-                if p.asleep || p.motion_disabled || self.killed.contains(&id) {
-                    continue;
-                }
-                let mut grounded = false;
-                for axis in 0..3 {
-                    let p = &self.props[i];
-                    let delta = to_hammer(p.velocity_mps[axis] * h);
-                    if delta.abs() < 1e-6 {
-                        continue;
-                    }
-                    let bounds = prop_world_bounds(&scene.entities[id], p);
-                    let (travel, hit) = self.collision.sweep_axis(scene, bounds, id, axis, delta);
-                    scene.entities[id].pos[axis] += travel;
-                    if let Some(hit) = hit {
-                        let mut normal = Vec3::ZERO;
-                        normal[axis] = -delta.signum();
-                        self.contact(scene, i, hit, normal);
-                        grounded |= normal.z > 0.;
-                    }
-                }
-                let p = &mut self.props[i];
-                if grounded
-                    && self.held_prop != Some(id)
-                    && p.velocity_mps.length_squared() < REST_SPEED_MPS * REST_SPEED_MPS
-                {
-                    p.asleep = true;
-                    p.velocity_mps = Vec3::ZERO;
-                }
+        }
+        for step in 0..rigid::SUBSTEPS {
+            self.solve_grab();
+            self.rigids.substep(step);
+            let c = &self.rigids.world.physics_pipeline.counters;
+            self.clock.stats.broad_phase_ms += c.broad_phase_time_ms();
+            self.clock.stats.narrow_phase_ms += c.narrow_phase_time_ms();
+            self.clock.stats.solver_ms += c.solver_time_ms();
+            self.clock.stats.ccd_ms += c.ccd_time_ms();
+            self.collect_contacts();
+        }
+        for p in &self.props {
+            let b = &self.rigids.world.bodies[p.handle];
+            if !b.is_enabled() {
+                continue;
             }
+            let e = &mut scene.entities[p.entity];
+            e.pos = to_hammer(b.translation());
+            let (yaw, pitch, roll) = b.rotation().to_euler(EulerRot::ZYX);
+            e.angles = Vec3::new(pitch.to_degrees(), yaw.to_degrees(), roll.to_degrees());
         }
         self.clock.stats.bodies_ms += start.elapsed().as_secs_f64() * 1000.;
     }
 
-    fn contact(&mut self, scene: &Scene, i: usize, target: ContactTarget, normal: Vec3) {
-        let other = match target {
-            ContactTarget::Hull => None,
-            ContactTarget::Entity(id) => Some(id),
-        };
-        if normal.z > 0. {
-            self.props[i].support = other;
-        }
-        let b = other.and_then(|id| self.body_index(id));
-        let p = &self.props[i];
-        let partner = b.map(|j| &self.props[j]);
-        let relative = p.velocity_mps - partner.map_or(Vec3::ZERO, |q| q.velocity_mps);
-        let closing = -relative.dot(normal);
-        if closing <= 0. {
-            return;
-        }
-        // A sleeping support can balance a small resting load without waking
-        // the entire stack. A lateral push or impact wakes it immediately.
-        let movable = b.filter(|&j| {
-            let q = &self.props[j];
-            !(q.motion_disabled || (q.asleep && normal.z > 0. && closing < 0.5))
-        });
-        let inv_mass = p.mass_kg.recip() + movable.map_or(0., |j| self.props[j].mass_kg.recip());
-        let surface = partner.map_or_else(
-            || other.and_then(|id| materials::surface(&scene.entities[id])),
-            |q| q.material,
-        );
-        let (mu_static, mu_dynamic, bounce) = coefficients(p.material, surface);
-        let restitution = if closing < 0.5 { 0. } else { bounce };
-        let jn = (1. + restitution) * closing / inv_mass;
-        let slip = relative + normal * closing;
-        let stop = slip.length() / inv_mass;
-        let jt = if stop <= mu_static * jn {
-            stop
-        } else {
-            mu_dynamic * jn
-        };
-        let impulse = normal * jn - slip.normalize_or_zero() * jt;
-        let entity = p.entity;
-        let face_center_hu = scene.entities[entity].pos + p.center_offset - normal * p.half_extents;
-        let mass = p.mass_kg;
-        self.props[i].velocity_mps += impulse / mass;
-        if let Some(j) = movable {
-            let q = &mut self.props[j];
-            q.velocity_mps -= impulse / q.mass_kg;
-            q.asleep = false;
-        }
-        self.clock.stats.contacts += 1;
-        if self.contacts.len() < MAX_CONTACT_EVENTS {
-            self.contacts.push(ContactEvent {
-                entity,
-                other,
-                face_center_hu,
-                normal,
-                impulse_ns: impulse,
-            });
+    fn collect_contacts(&mut self) {
+        let world = &self.rigids.world;
+        for pair in world.contact_pairs() {
+            if !pair.has_any_active_contact() {
+                continue;
+            }
+            let [a, b] = [pair.collider1, pair.collider2].map(|h| &world.colliders[h]);
+            let active = |c: &Collider| {
+                c.parent().is_some_and(|h| {
+                    let b = &world.bodies[h];
+                    b.is_dynamic() && !b.is_sleeping()
+                })
+            };
+            let (first, second, sign) = if active(a) {
+                (a, b, -1.)
+            } else if active(b) {
+                (b, a, 1.)
+            } else {
+                continue;
+            };
+            let Some(entity) = (first.user_data as usize).checked_sub(1) else {
+                continue;
+            };
+            let other = (second.user_data as usize).checked_sub(1);
+            for manifold in pair.solver_manifolds() {
+                let data = &manifold.data;
+                let Some(contact) = data.solver_contacts.first() else {
+                    continue;
+                };
+                let impulse: f32 = manifold.points.iter().map(|pt| pt.data.impulse).sum();
+                if impulse <= 0. {
+                    continue;
+                }
+                self.clock.stats.contacts += 1;
+                if self.contacts.len() >= MAX_CONTACT_EVENTS {
+                    continue;
+                }
+                let (p, q) = data.solver_contact_world_points(contact, &world.bodies);
+                let normal = data.normal * sign;
+                self.contacts.push(ContactEvent {
+                    entity,
+                    other,
+                    point_hu: to_hammer((p + q) * 0.5),
+                    normal,
+                    impulse_ns: normal * impulse,
+                });
+            }
         }
     }
 }

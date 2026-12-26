@@ -4,6 +4,8 @@ pub use bodies::{BodyState, ContactEvent, GrabSettings};
 mod cinematic;
 mod clock;
 pub use clock::{FIXED_STEP, MAX_CATCH_UP, StepStats, TICK_HZ};
+mod colliders;
+pub use colliders::ColliderKind;
 pub(crate) mod collision;
 pub use cinematic::SecondaryView;
 mod direction;
@@ -15,6 +17,7 @@ mod gear;
 pub use equipment::HeldView;
 mod locomotion;
 pub mod materials;
+mod rigid;
 mod scripted;
 mod templates;
 pub mod units;
@@ -263,15 +266,12 @@ struct SparkState {
 struct PropBody {
     entity: usize,
     previous_pos: Vec3,
+    previous_rotation: crate::Quat,
     material: Option<&'static materials::PhysicalMaterial>,
-    velocity_mps: Vec3,
     mass_kg: f32,
-    support: Option<usize>,
+    handle: rapier3d::prelude::RigidBodyHandle,
+    collider: ColliderKind,
     grab: GrabSettings,
-    asleep: bool,
-    motion_disabled: bool,
-    half_extents: Vec3,
-    center_offset: Vec3,
 }
 
 #[derive(Clone, Debug)]
@@ -433,6 +433,7 @@ pub struct Simulation {
     parents: Vec<ParentLink>,
     triggers: Vec<TriggerState>,
     props: Vec<PropBody>,
+    rigids: rigid::RigidWorld,
     contacts: Vec<ContactEvent>,
     sparks: Vec<SparkState>,
     anims: Vec<AnimEntityState>,
@@ -471,7 +472,7 @@ impl Simulation {
         let mut trains = Vec::new();
         let mut brushes = Vec::new();
         let mut triggers = Vec::new();
-        let mut props = Vec::new();
+        let mut prop_ids = Vec::new();
         let mut sparks = Vec::new();
         let mut choreos = Vec::new();
         let mut scripted_seqs = Vec::new();
@@ -627,27 +628,7 @@ impl Simulation {
                         is_breakable: true,
                     });
                 }
-                _ if materials::is_body(e) => {
-                    if let Some(settings) = materials::BodySettings::from_entity(scene, entity) {
-                        let b = scene.bounds(e);
-                        let raw_half = b.size() * 0.5;
-                        let half_extents = raw_half.max(Vec3::splat(2.0));
-                        let center_offset = b.center() - e.pos;
-                        props.push(PropBody {
-                            entity,
-                            previous_pos: e.pos,
-                            material: settings.material,
-                            velocity_mps: Vec3::ZERO,
-                            mass_kg: settings.mass_kg,
-                            support: None,
-                            grab: GrabSettings::from_entity(e),
-                            asleep: flags & 1 != 0,
-                            motion_disabled: flags & 8 != 0,
-                            half_extents,
-                            center_offset,
-                        });
-                    }
-                }
+                _ if materials::is_body(e) => prop_ids.push(entity),
                 "env_spark" => {
                     let max_delay = prop_f32(e, "MaxDelay", 1.0).max(0.05);
                     sparks.push(SparkState {
@@ -728,6 +709,12 @@ impl Simulation {
         }
 
         let collision = Arc::new(collision::CollisionIndex::new(scene));
+        let mut rigids =
+            rigid::RigidWorld::new(scene, &collision, !prop_ids.is_empty(), settings.gravity);
+        let props = prop_ids
+            .into_iter()
+            .filter_map(|id| rigids.spawn(scene, id))
+            .collect();
         let mut sim = Self {
             clock: Default::default(),
             player_pos,
@@ -784,6 +771,7 @@ impl Simulation {
             parents: Vec::new(),
             triggers,
             props,
+            rigids,
             contacts: Vec::new(),
             sparks,
             anims: Vec::new(),
@@ -1703,42 +1691,18 @@ impl Simulation {
             }
 
             let delta = pos - old_pos;
-            if delta.length_squared() > 1e-8 && old_bounds.min.x < old_bounds.max.x {
-                if standing {
-                    let turn = rotation(new_angles) * rotation(old_entity.angles).inverse();
-                    let candidate = pos + turn * (self.player_pos - old_pos);
-                    if !self.collision.player(
-                        scene,
-                        player_bounds(candidate, self.height()),
-                        Some(entity_id),
-                        self.held_prop,
-                    ) {
-                        self.player_pos = candidate;
-                        self.yaw +=
-                            (new_angles.y - old_entity.angles.y + 180.).rem_euclid(360.) - 180.;
-                    }
-                }
-                // Carry resting physics props standing on top of the train.
-                for p in &self.props {
-                    if self.held_prop == Some(p.entity) || self.killed.contains(&p.entity) {
-                        continue;
-                    }
-                    let Some(pe) = scene.entities.get(p.entity) else {
-                        continue;
-                    };
-                    let pb = prop_world_bounds(pe, p);
-                    let over_xy = pb.max.x > old_bounds.min.x
-                        && pb.min.x < old_bounds.max.x
-                        && pb.max.y > old_bounds.min.y
-                        && pb.min.y < old_bounds.max.y;
-                    let on_top =
-                        pb.min.z >= old_bounds.max.z - 6.0 && pb.min.z <= old_bounds.max.z + 6.0;
-                    if over_xy
-                        && on_top
-                        && let Some(pe_mut) = scene.entities.get_mut(p.entity)
-                    {
-                        pe_mut.pos += delta;
-                    }
+            // The solver transfers the train's motion to props through contact.
+            if standing && delta.length_squared() > 1e-8 && old_bounds.min.x < old_bounds.max.x {
+                let turn = rotation(new_angles) * rotation(old_entity.angles).inverse();
+                let candidate = pos + turn * (self.player_pos - old_pos);
+                if !self.collision.player(
+                    scene,
+                    player_bounds(candidate, self.height()),
+                    Some(entity_id),
+                    self.held_prop,
+                ) {
+                    self.player_pos = candidate;
+                    self.yaw += (new_angles.y - old_entity.angles.y + 180.).rem_euclid(360.) - 180.;
                 }
             }
         }
@@ -2075,7 +2039,7 @@ impl Simulation {
                         continue;
                     };
                     if !pe.hidden
-                        && aabb_intersects(prop_world_bounds(pe, p), tbox)
+                        && aabb_intersects(scene.bounds(pe), tbox)
                         && passes(Some(p.entity))
                     {
                         cur_props.push(p.entity);
@@ -2113,11 +2077,12 @@ impl Simulation {
                                 .map(|a| rotation(a) * Vec3::X)
                                 .unwrap_or(Vec3::X);
                             let speed = prop_f32(e, "speed", 100.0);
-                            if !p.motion_disabled {
-                                p.velocity_mps += units::to_meters(
+                            let body = &mut self.rigids.world.bodies[p.handle];
+                            if body.is_dynamic() {
+                                let delta = units::to_meters(
                                     push_dir * (speed.clamp(-10000., 10000.) * dt * 4.0),
                                 );
-                                p.asleep = false;
+                                body.apply_impulse(delta * p.mass_kg, true);
                             }
                         }
                     }
@@ -2174,10 +2139,7 @@ impl Simulation {
                     ent.angles = angles;
                 }
                 if let Some(p) = self.props.iter_mut().find(|p| p.entity == pid) {
-                    p.previous_pos = pos;
-                    p.velocity_mps = Vec3::ZERO;
-                    p.refresh_bounds(scene);
-                    p.asleep = false;
+                    p.teleport(&mut self.rigids, &scene.entities[pid]);
                 }
             } else {
                 self.clock.previous_eye = None;
@@ -2555,19 +2517,15 @@ impl Simulation {
         // Physics props.
         if let Some(p) = self.props.iter_mut().find(|p| p.entity == id) {
             match cmd.as_str() {
-                "wake" => p.asleep = false,
-                "sleep" => {
-                    p.asleep = true;
-                    p.support = None;
-                    p.velocity_mps = Vec3::ZERO;
-                }
+                "wake" => self.rigids.world.bodies[p.handle].wake_up(true),
+                "sleep" => self.rigids.world.bodies[p.handle].sleep(),
                 "enablemotion" => {
-                    p.motion_disabled = false;
-                    p.asleep = false;
+                    self.rigids.world.bodies[p.handle]
+                        .set_body_type(rapier3d::prelude::RigidBodyType::Dynamic, true);
                 }
                 "disablemotion" => {
-                    p.motion_disabled = true;
-                    p.velocity_mps = Vec3::ZERO;
+                    self.rigids.world.bodies[p.handle]
+                        .set_body_type(rapier3d::prelude::RigidBodyType::Fixed, true);
                     if self.held_prop == Some(id) {
                         self.held_prop = None;
                     }
@@ -2722,10 +2680,7 @@ impl Simulation {
                                 ent.angles = angles;
                             }
                             if let Some(p) = self.props.iter_mut().find(|p| p.entity == did) {
-                                p.previous_pos = pos;
-                                p.velocity_mps = Vec3::ZERO;
-                                p.refresh_bounds(scene);
-                                p.asleep = false;
+                                p.teleport(&mut self.rigids, &scene.entities[did]);
                             }
                         }
                     }
@@ -3371,8 +3326,10 @@ impl Simulation {
                 let Some(p) = self.props.get_mut(idx) else {
                     return;
                 };
-                if p.mass_kg <= p.grab.max_mass_kg && !p.motion_disabled {
-                    p.asleep = false;
+                if p.mass_kg <= p.grab.max_mass_kg
+                    && self.rigids.world.bodies[p.handle].is_dynamic()
+                {
+                    self.rigids.world.bodies[p.handle].wake_up(true);
                     let eid = p.entity;
                     self.held_prop = Some(eid);
                     self.io
@@ -3391,8 +3348,8 @@ impl Simulation {
         };
         let dir = rotation(Vec3::new(self.pitch, self.yaw, 0.0)) * Vec3::X;
         let speed = (520.0 / p.mass_kg.sqrt().max(0.75)).clamp(180.0, 900.0);
-        p.velocity_mps = units::to_meters(dir * speed + self.player_vel * 0.5);
-        p.asleep = false;
+        self.rigids.world.bodies[p.handle]
+            .set_linvel(units::to_meters(dir * speed + self.player_vel * 0.5), true);
     }
 
     fn find_interact_target(&self, scene: &Scene) -> Option<InteractTarget> {
@@ -3467,7 +3424,7 @@ impl Simulation {
         }
         for (idx, p) in self.props.iter().enumerate() {
             if self.killed.contains(&p.entity)
-                || p.motion_disabled
+                || !self.rigids.world.bodies[p.handle].is_dynamic()
                 || p.mass_kg > p.grab.max_mass_kg
             {
                 continue;
@@ -3479,7 +3436,7 @@ impl Simulation {
                 continue;
             }
             consider(
-                prop_world_bounds(e, p),
+                scene.bounds(e),
                 PROP_PICKUP_RANGE,
                 PROP_PICKUP_RANGE + 20.0,
                 InteractTarget::Prop(idx),
@@ -3564,14 +3521,6 @@ pub fn player_bounds(pos: Vec3, height: f32) -> Bounds {
     Bounds {
         min: Vec3::new(pos.x - PLAYER_HALF, pos.y - PLAYER_HALF, pos.z),
         max: Vec3::new(pos.x + PLAYER_HALF, pos.y + PLAYER_HALF, pos.z + height),
-    }
-}
-
-fn prop_world_bounds(e: &Entity, p: &PropBody) -> Bounds {
-    let center = e.pos + p.center_offset;
-    Bounds {
-        min: center - p.half_extents,
-        max: center + p.half_extents,
     }
 }
 

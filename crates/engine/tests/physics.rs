@@ -1,7 +1,7 @@
 use xsource::{
-    Entity, Scene, Vec3,
+    Bounds, Entity, Hull, Scene, Vec3, Volume,
     sim::{
-        FIXED_STEP, PlayerInput, Simulation,
+        ColliderKind, FIXED_STEP, PlayerInput, Simulation,
         materials::{BodySettings, MATERIALS, MassSource, lookup},
         units::{to_hammer, to_meters},
     },
@@ -25,6 +25,138 @@ fn run(sim: &mut Simulation, scene: &mut Scene, ticks: usize) {
             sim.body_states()
                 .all(|b| b.kinetic_energy_j().is_finite()
                     && scene.entities[b.entity].pos.is_finite())
+        );
+    }
+}
+
+#[test]
+fn off_center_impulse_has_the_expected_angular_momentum_and_energy() {
+    let mut scene = Scene::empty_level();
+    let origin = Vec3::Z * 180.;
+    let id = body(&mut scene, origin, to_hammer(0.4f32), "wood");
+    scene.entities[id]
+        .properties
+        .push(("massoverride".into(), "2".into()));
+    let mut sim = Simulation::start(&scene);
+    let arm = Vec3::Y * to_hammer(0.1f32);
+    assert!(sim.apply_impulse_at(id, Vec3::X, origin + arm));
+    let state = sim.body_state(id).unwrap();
+    let inertia = 2. * 0.4f32.powi(2) / 6.;
+    assert!(state.velocity_mps.distance(Vec3::X * 0.5) < 1e-5);
+    assert!((state.inertia_kg_m2.z_axis.z - inertia).abs() < 1e-6);
+    assert!(state.angular_momentum().distance(Vec3::NEG_Z * 0.1) < 1e-5);
+    assert!((state.kinetic_energy_j() - (0.25 + 0.005 / inertia)).abs() < 1e-5);
+    let (mut copy, mut clone) = (scene.clone(), sim.clone());
+    run(&mut sim, &mut scene, 10);
+    run(&mut clone, &mut copy, 10);
+    assert!(scene.entities[id].angles.y < -15.);
+    assert!(scene.entities[id].angles.distance(copy.entities[id].angles) < 1e-4);
+    assert!(scene.entities[id].pos.distance(copy.entities[id].pos) < 1e-4);
+    assert!(sim.body_state(id).unwrap().angular_momentum().length() <= 0.10001);
+}
+
+#[test]
+fn collider_drives_mass_and_asymmetric_center_of_mass() {
+    let mut scene = Scene::empty_level();
+    let origin = Vec3::Z * 40.;
+    let edge = to_hammer(0.2f32);
+    let id = body(&mut scene, origin, edge, "wood");
+    scene.entities[id]
+        .properties
+        .push(("xsource_collider".into(), "sphere".into()));
+    let sim = Simulation::start(&scene);
+    let sphere = sim.body_state(id).unwrap();
+    assert_eq!(sphere.collider, ColliderKind::Sphere);
+    let mass = 600. * std::f32::consts::PI * 4. / 3. * 0.1f32.powi(3);
+    assert!((sphere.mass_kg - mass).abs() < 1e-4);
+    let e = &mut scene.entities[id];
+    e.properties.last_mut().unwrap().1 = "compound".into();
+    e.angles.y = 90.;
+    for spec in ["0 0 0 4 4 4", "6 0 0 8 4 4"] {
+        e.properties.push(("xsource_box".into(), spec.into()));
+    }
+    let sim = Simulation::start(&scene);
+    let pair = sim.body_state(id).unwrap();
+    assert_eq!(pair.collider, ColliderKind::Compound);
+    assert!(pair.center_m.distance(to_meters(origin + Vec3::Y * 4.)) < 1e-5);
+    assert!((pair.mass_kg - 600. * 192. * 0.0254f32.powi(3)).abs() < 1e-4);
+    scene.entities[id]
+        .properties
+        .push(("xsource_box".into(), "NaN 0 0 2 2 2".into()));
+    assert_eq!(
+        Simulation::start(&scene).body_state(id).unwrap().collider,
+        ColliderKind::Box
+    );
+}
+
+#[test]
+fn authored_shapes_and_decomposition_produce_finite_inertia() {
+    for (name, kind) in [
+        ("decompose", ColliderKind::Decomposition),
+        ("cylinder", ColliderKind::Cylinder),
+        ("capsule", ColliderKind::Capsule),
+        ("convex", ColliderKind::Convex),
+    ] {
+        let mut scene = Scene::empty_level();
+        let id = body(&mut scene, Vec3::Z * 40., 10., "steel");
+        let e = &mut scene.entities[id];
+        e.scale.z *= 2.;
+        if name == "convex" {
+            e.mesh = Some(1);
+        }
+        e.properties.push(("xsource_collider".into(), name.into()));
+        let mut sim = Simulation::start(&scene);
+        let state = sim.body_state(id).unwrap();
+        assert_eq!(state.collider, kind);
+        assert!(state.inertia_kg_m2.determinant() > 0.);
+        run(&mut sim, &mut scene, 90);
+        assert!(scene.entities[id].pos.z >= 4.);
+    }
+}
+
+#[test]
+fn only_solid_map_hulls_hold_up_props() {
+    for kind in [Volume::Solid, Volume::PlayerClip, Volume::Water] {
+        let mut scene = Scene::empty_level();
+        std::sync::Arc::make_mut(&mut scene.space).hulls.push(Hull {
+            bounds: Bounds {
+                min: Vec3::new(-100., -100., 0.),
+                max: Vec3::new(100., 100., 20.),
+            },
+            planes: vec![Vec3::new(1., 0., 1.).extend(60.)],
+            kind,
+        });
+        let id = body(&mut scene, Vec3::Z * 40., 8., "wood");
+        let mut sim = Simulation::start(&scene);
+        run(&mut sim, &mut scene, 180);
+        let expected = if kind == Volume::Solid { 24. } else { 4. };
+        assert!((scene.entities[id].pos.z - expected).abs() < 0.2);
+    }
+}
+
+#[test]
+fn ten_high_stack_sleeps_with_less_than_a_centimeter_of_compression() {
+    let mut scene = Scene::empty_level();
+    for layer in 0..10 {
+        let id = body(
+            &mut scene,
+            to_hammer(Vec3::Z * (0.22 + layer as f32 * 0.42)),
+            to_hammer(0.4f32),
+            "concrete",
+        );
+        scene.entities[id]
+            .properties
+            .push(("massoverride".into(), "10".into()));
+    }
+    let mut sim = Simulation::start(&scene);
+    run(&mut sim, &mut scene, 660);
+    assert_eq!(sim.frame_stats().sleeping_bodies, 10);
+    for (layer, b) in sim.body_states().enumerate() {
+        let height = 0.2 + layer as f32 * 0.4;
+        assert!(
+            b.center_m.distance(Vec3::Z * height) < 0.01,
+            "layer {layer}: {:?}",
+            b.center_m
         );
     }
 }
