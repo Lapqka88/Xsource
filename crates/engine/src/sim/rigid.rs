@@ -219,6 +219,9 @@ impl RigidWorld {
             .ccd_enabled(true)
             .angular_damping(0.08)
             .user_data(entity as u128 + 1);
+        if e.property("coast_item") == Some("shell") {
+            body = body.angular_damping(1.7);
+        }
         if prop_bool(e, "xsource_lock_rotation", false) {
             body = body.lock_rotations();
         }

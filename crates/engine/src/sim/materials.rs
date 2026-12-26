@@ -50,6 +50,8 @@ pub const MATERIALS: &[PhysicalMaterial] = &[
     material("leather", "Кожа", 860., 0.63, 0.47, 0.24),
     material("ceramic", "Керамика", 2400., 0.44, 0.31, 0.3),
     material("sand", "Песок", 1600., 0.76, 0.65, 0.03),
+    material("granite", "Гранит", 2670., 0.70, 0.52, 0.16),
+    material("limestone", "Известняк", 2280., 0.72, 0.56, 0.10),
     material("mud", "Грязь", 1700., 0.34, 0.21, 0.01),
     material("soil", "Грунт", 1450., 0.74, 0.57, 0.08),
     material("asphalt", "Асфальт", 2300., 0.9, 0.69, 0.12),

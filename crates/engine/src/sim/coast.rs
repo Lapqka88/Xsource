@@ -1,4 +1,5 @@
 //! Sand is shared by the player controller, Rapier, the water solver and the GPU.
+mod bed_contact;
 use super::{
     Simulation, materials,
     rigid::RigidWorld,
@@ -15,25 +16,57 @@ use rapier3d::{
 use std::time::Instant;
 
 const TILE: usize = 64;
-const STRIDE: usize = 2;
 const COLS: usize = (WIDTH - 1) / TILE;
 const ROWS: usize = (HEIGHT - 1) / TILE;
 const SIZE: f32 = TILE as f32 * CELL;
 
 fn field(tile: usize, sand: &Ground) -> SharedShape {
-    let n = TILE / STRIDE + 1;
+    let n = TILE + 1;
     let x0 = tile % COLS * TILE;
     let y1 = (tile / COLS + 1) * TILE;
     // Rapier's terrain is in XZ with +Y up. The collider rotation maps its
     // columns to +X and its rows to -Y. Adjacent tiles share one sample.
     let heights = Array2::from_fn(n, n, |row, col| {
-        sand.heights()[(y1 - row * STRIDE) * WIDTH + x0 + col * STRIDE]
+        sand.heights()[(y1 - row) * WIDTH + x0 + col]
     });
     SharedShape::heightfield_with_flags(
         heights,
         Vec3::new(SIZE, 1., SIZE),
         HeightFieldFlags::FIX_INTERNAL_EDGES,
     )
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Loading {
+    anchor: Vec2,
+    bearing: f32,
+    angle: Vec2,
+    remaining: u8,
+    separation: u8,
+}
+
+impl Loading {
+    fn advance(&mut self, p: Vec2, axis: Vec2, impulse: f32, weight: f32) -> Option<f32> {
+        let travel = self.anchor.distance_squared(p);
+        if self.bearing == 0.
+            || self.separation > 4
+            || travel > 0.019_f32.powi(2)
+            || self.angle.dot(axis) < 0.985
+            || impulse > weight * 4. && impulse > self.bearing * 1.25
+        {
+            self.remaining = 16;
+            self.anchor = p;
+            self.angle = axis;
+            self.bearing = impulse;
+        }
+        self.separation = 0;
+        if self.remaining == 0 {
+            return None;
+        }
+        self.bearing += (impulse - self.bearing) * 0.18;
+        self.remaining -= 1;
+        Some(self.bearing)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -44,11 +77,16 @@ pub struct Coast {
     stride_m: f32,
     left: bool,
     loads: Vec<Vec3>,
+    pressure: Vec<Loading>,
 }
 
 impl Coast {
-    pub(super) fn new(ground_id: usize, rigids: &mut RigidWorld) -> Self {
-        let ground = Ground::default();
+    pub(super) fn new(ground_id: usize, scene: &crate::Scene, rigids: &mut RigidWorld) -> Self {
+        let ground = crate::coast::ground_from_scene(scene);
+        rigids
+            .world
+            .narrow_phase
+            .set_query_dispatcher(bed_contact::BedQueries);
         rigids.set_material(ground_id, materials::lookup("sand"));
         let tiles = (0..COLS * ROWS)
             .map(|t| {
@@ -79,6 +117,7 @@ impl Coast {
             stride_m: 0.,
             left: false,
             loads: Vec::new(),
+            pressure: Vec::new(),
         }
     }
 
@@ -163,28 +202,52 @@ impl Simulation {
                     to_meters(contact.point_hu.truncate()).extend(1.) * contact.impulse_ns.z;
             }
         }
-        for (p, &load) in self.props.iter().zip(&coast.loads) {
-            if load.z <= 0.005 {
+        coast.pressure.resize(self.props.len(), Loading::default());
+        for ((p, &load), stamp) in self.props.iter().zip(&coast.loads).zip(&mut coast.pressure) {
+            let world = &mut self.rigids.world;
+            let b = &mut world.bodies[p.handle];
+            if load.z <= 0.0001 {
+                if b.is_enabled() && !b.is_sleeping() && b.linvel().length_squared() > 0.04 {
+                    stamp.separation = stamp.separation.saturating_add(1);
+                }
                 continue;
             }
-            let world = &self.rigids.world;
-            let b = &world.bodies[p.handle];
             let collider = &world.colliders[b.colliders()[0]];
             let half = collider.shape().compute_local_aabb().half_extents();
-            let axis = (*b.rotation() * Vec3::X).truncate().normalize_or_zero();
+            let axis = (*b.rotation() * Vec3::X)
+                .truncate()
+                .try_normalize()
+                .unwrap_or(Vec2::X);
+            // Rolling resistance consumes angular momentum in proportion to
+            // normal load. Clamp to rest to avoid reversing the angular velocity.
+            let omega = b.angvel();
+            if omega.length_squared() > 1e-8 {
+                let r = *b.rotation();
+                let l = r
+                    * (b.mass_properties()
+                        .local_mprops
+                        .reconstruct_inertia_matrix()
+                        * (r.inverse() * omega));
+                let torque_impulse = 0.12 * load.z * half.min_element();
+                b.apply_torque_impulse(-l.clamp_length_max(torque_impulse), false);
+            }
             let support = load.truncate() / load.z;
             let centroid = b.center_of_mass().truncate();
             let radii = half.truncate() * 0.98;
-            if radii.max_element() < 0.042 {
+            if radii.max_element() < 0.042 || p.mass_kg < 0.24 {
                 continue;
             }
-            let center = centroid.lerp(support, 0.22);
+            let Some(pressure) = stamp.advance(centroid, axis, load.z, p.mass_kg * 9.81 * dt)
+            else {
+                continue;
+            };
+            let center = centroid.lerp(support, 0.08);
             coast.ground.compress(
                 Footprint {
                     center,
                     axis,
                     radii,
-                    impulse: load.z,
+                    impulse: pressure,
                     slip: b.linvel().truncate(),
                 },
                 dt,

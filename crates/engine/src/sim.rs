@@ -722,7 +722,7 @@ impl Simulation {
             settings.gravity
         };
         let mut rigids = rigid::RigidWorld::new(scene, &collision, !prop_ids.is_empty(), gravity);
-        let coast = beach.map(|id| Box::new(Coast::new(id, &mut rigids)));
+        let coast = beach.map(|id| Box::new(Coast::new(id, scene, &mut rigids)));
         let props = prop_ids
             .into_iter()
             .filter_map(|id| rigids.spawn(scene, id))

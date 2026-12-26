@@ -31,6 +31,12 @@ Studio и Player используют общий шаг 60 Гц и простр�
 
 [Журнал реализации](docs/simulation/progress.md) · [Устройство](docs/simulation/architecture.md) · [Результаты замеров](docs/simulation/benchmarks.md) · [Ограничения](docs/simulation/known_issues.md)
 
+Собрать исходный берег, проверить его в симуляции и сохранить редактируемую копию можно одной командой. Для записи требуется новое имя файла.
+
+```sh
+cargo run --release --locked -p xsource --example coast -- --save beach.xscene
+```
+
 ## Карта из локальной игры
 
 Укажите каталог, в котором лежат `gameinfo.txt` и `maps`. В примере для PowerShell замените значение `$game` своим путём.

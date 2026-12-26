@@ -1,7 +1,16 @@
 //! Procedural beach. All simulation fields here use metres, seconds and kg.
 //! Only the boundary with Scene and the camera uses Hammer units.
+mod geology;
 mod ground;
+mod scene;
 pub use ground::{CELL, Footprint, Ground, HEIGHT, WIDTH, beach_height};
+pub use scene::{beach, daylight, ground_from_scene, is_beach};
+
+pub const SAND: u32 = 20;
+pub const STONE: u32 = 21;
+pub const SHELL: u32 = 22;
+pub const WOOD: u32 = 23;
+pub const FRACTURE: u32 = 24;
 
 use crate::Vec2;
 

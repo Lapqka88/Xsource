@@ -101,6 +101,46 @@ fn convex(points: &[Vec3]) -> Option<SharedShape> {
     (volume.is_finite() && volume > 1e-10).then_some(shape)
 }
 
+/// Bound the cost of the convex contact proxy independently of the visible
+/// tessellation. Keep actual extreme points in a set of support directions.
+fn weathered_hull(mesh: &Mesh, e: &Entity) -> Option<SharedShape> {
+    if mesh.vertices.len() > 65536 {
+        return None;
+    }
+    let points = mesh_points(mesh, e)?;
+    let mut support = Vec::with_capacity(80);
+    for i in 0..80 {
+        let d = if i < 6 {
+            [
+                Vec3::X,
+                Vec3::Y,
+                Vec3::Z,
+                Vec3::NEG_X,
+                Vec3::NEG_Y,
+                Vec3::NEG_Z,
+            ][i]
+        } else {
+            let z = 1. - 2. * (i as f32 - 5.5) / 74.;
+            let (s, c) = (2.399963 * i as f32).sin_cos();
+            let r = (1. - z * z).sqrt();
+            Vec3::new(r * c, r * s, z)
+        };
+        let mut best = f32::NEG_INFINITY;
+        let mut point = Vec3::ZERO;
+        for &p in &points {
+            let h = p.dot(d);
+            if h > best {
+                best = h;
+                point = p;
+            }
+        }
+        if !support.contains(&point) {
+            support.push(point);
+        }
+    }
+    convex(&support)
+}
+
 fn decompose(points: &[Vec3], mesh: &Mesh) -> Option<SharedShape> {
     // Decomposition is explicit and bounded. Empty/flat inputs must never
     // reach Compound::new, which requires at least one valid convex child.
@@ -145,6 +185,9 @@ pub(super) fn dynamic(scene: &Scene, e: &Entity) -> Option<Geometry> {
     let key = e.property("xsource_collider").unwrap_or("auto");
     let cylinder = e.mesh == Some(1) && (half.x - half.y).abs() < 0.00001;
     let (shape, local, kind) = match key {
+        "support_hull" if let Some(shape) = weathered_hull(mesh, e) => {
+            (shape, Pose::IDENTITY, ColliderKind::Convex)
+        }
         "sphere" => (
             SharedShape::ball(half.min_element()),
             local,

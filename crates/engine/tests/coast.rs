@@ -111,3 +111,30 @@ fn walking_leaves_physical_footprints() {
     assert!(ground.version() > 1);
     assert!(ground.volume_error().abs() < 1e-6);
 }
+
+#[test]
+fn thin_shells_remain_above_moving_berms_on_the_full_beach() {
+    let mut scene = xsource::coast::beach();
+    scene.validate().unwrap();
+    let mut sim = Simulation::start(&scene);
+    assert!(sim.body_states().count() >= 100);
+    let input = PlayerInput {
+        yaw: sim.yaw,
+        pitch: sim.pitch,
+        ..Default::default()
+    };
+    for tick in 0..150 {
+        sim.step(&mut scene, input, FIXED_STEP);
+        let bed = &sim.coast.as_ref().unwrap().ground;
+        for b in sim.body_states() {
+            let gap = b.center_m.z - bed.elevation(b.center_m.truncate());
+            assert!(
+                gap.is_finite() && gap > -0.035,
+                "tick={tick} entity={} gap={gap}",
+                b.entity
+            );
+            assert!(b.velocity_mps.is_finite() && b.angular_velocity_rad_s.is_finite());
+        }
+    }
+    assert!(sim.coast.as_ref().unwrap().ground.volume_error().abs() < 0.00005);
+}

@@ -1,0 +1,131 @@
+//! Headless beach stress test and export of the initial editable scene.
+use std::{path::Path, time::Instant};
+use xsource::{
+    coast,
+    sim::{FIXED_STEP, PlayerInput, Simulation},
+};
+
+fn main() -> anyhow::Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let option = |key| args.windows(2).find(|a| a[0] == key).map(|p| p[1].as_str());
+    let ticks = option("--ticks")
+        .unwrap_or("360")
+        .parse::<u32>()?
+        .clamp(1, 1_000_000);
+    let warmup = option("--warmup")
+        .unwrap_or("120")
+        .parse::<u32>()?
+        .min(100_000);
+    let start = Instant::now();
+    let mut scene = coast::beach();
+    scene.validate()?;
+    println!(
+        "build_ms={:.1} meshes={} entities={} triangles={}",
+        start.elapsed().as_secs_f64() * 1e3,
+        scene.meshes.len(),
+        scene.entities.len(),
+        scene.triangles()
+    );
+    if let Some(path) = option("--save") {
+        let path = Path::new(path);
+        anyhow::ensure!(
+            !path.exists() && path.extension().is_some_and(|s| s == "xscene"),
+            "Укажите новое имя файла .xscene"
+        );
+        scene.save(path)?;
+        let read = xsource::Scene::load(path)?;
+        anyhow::ensure!(coast::is_beach(&read) && read.triangles() == scene.triangles());
+    }
+    let start = Instant::now();
+    let mut sim = Simulation::start(&scene);
+    let input = PlayerInput {
+        yaw: sim.yaw,
+        pitch: sim.pitch,
+        ..Default::default()
+    };
+    println!(
+        "start_ms={:.1} bodies={} warmup={warmup} sample={ticks}",
+        start.elapsed().as_secs_f64() * 1e3,
+        sim.body_states().count()
+    );
+    let mut measurements = vec![];
+    let mut totals = [0_f64; 7];
+    for i in 0..ticks + warmup {
+        sim.step(&mut scene, input, FIXED_STEP);
+        let s = sim.frame_stats();
+        if args.iter().any(|a| a == "--trace") && (i < 2 || (i + 1) % 15 == 0) {
+            let coast = sim.coast.as_ref().unwrap();
+            let mut rows: Vec<_> = sim.body_states().collect();
+            rows.sort_by(|a, b| {
+                b.velocity_mps
+                    .length_squared()
+                    .total_cmp(&a.velocity_mps.length_squared())
+            });
+            for b in rows.iter().take(4) {
+                let e = &scene.entities[b.entity];
+                let bed = coast.ground.elevation(b.center_m.truncate());
+                println!(
+                    "{} {} {:?} {:+.2}kg pos={:.2?} above={:+.3} vel={:.3?} spin={:.1}m",
+                    i + 1,
+                    e.name,
+                    b.collider,
+                    b.mass_kg,
+                    b.center_m.to_array(),
+                    b.center_m.z - bed,
+                    b.velocity_mps.to_array(),
+                    b.angular_velocity_rad_s.length()
+                );
+            }
+        }
+        let top = sim
+            .body_states()
+            .map(|b| b.velocity_mps.length())
+            .fold(0., f32::max);
+        if i < 4 || (i + 1) % 60 == 0 {
+            let b = sim.coast.as_ref().unwrap();
+            println!(
+                "tick={} full={:.3} bodies={:.3} narrow={:.3} bed={:.3} active={} contacts={} top_mps={top:.3} volume_error_l={:.6}",
+                i + 1,
+                s.simulation_ms,
+                s.bodies_ms,
+                s.narrow_phase_ms,
+                s.ground_ms,
+                s.active_bodies,
+                s.contacts,
+                b.ground.volume_error() * 1e3
+            );
+        }
+        anyhow::ensure!(
+            sim.body_states().all(|b| b.center_m.is_finite()
+                && b.center_m.z.abs() < 15.
+                && b.velocity_mps.is_finite()
+                && b.angular_velocity_rad_s.is_finite()),
+            "Неустойчивое тело на шаге {i}"
+        );
+        if i >= warmup {
+            measurements.push(s.simulation_ms);
+            for (dst, sample) in totals.iter_mut().zip([
+                s.simulation_ms,
+                s.bodies_ms,
+                s.narrow_phase_ms,
+                s.solver_ms,
+                s.ccd_ms,
+                s.ground_ms,
+                s.broad_phase_ms,
+            ]) {
+                *dst += sample / ticks as f64;
+            }
+        }
+    }
+    measurements.sort_by(f64::total_cmp);
+    let [full, body, narrow, solver, ccd, bed, broad] = totals;
+    let centile = |p: usize| measurements[(measurements.len() - 1) * p / 100];
+    println!(
+        "CPU ms/tick mean={full:.4} p50={:.4} p95={:.4} p99={:.4} max={:.4} rigid={body:.4} broad={broad:.4} narrow={narrow:.4} solver={solver:.4} ccd={ccd:.4} sand={bed:.4}",
+        centile(50),
+        centile(95),
+        centile(99),
+        centile(100)
+    );
+    Ok(())
+}
