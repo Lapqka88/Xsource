@@ -21,14 +21,17 @@ pub struct Immersion {
 
 /// Probe just outside the footprint. A rock excludes liquid from its interior,
 /// so using the centre level alone would mistake its dry top for a wave.
-fn rim(sea: &Sea, p: Vec2, r: Vec2, axis: Vec2) -> WaterSample {
+fn rim(sea: &Sea, p: Vec2, r: Vec2, axis: Vec2) -> (WaterSample, Vec2) {
     if r.max_element() < 0.068 {
-        return sea.sample(p);
+        return (sea.sample(p), Vec2::ZERO);
     }
     let mut surface = 0.;
     let mut q = Vec2::ZERO;
     let mut depth = 0.;
     let mut weight = 0.;
+    let mut moment = Vec2::ZERO;
+    let mut first = Vec2::ZERO;
+    let mut second = Vec2::ZERO;
     for d in [
         Vec2::X,
         Vec2::NEG_X,
@@ -40,25 +43,35 @@ fn rim(sea: &Sea, p: Vec2, r: Vec2, axis: Vec2) -> WaterSample {
         Vec2::new(-0.707, -0.707),
     ] {
         let v = d * (r + Vec2::splat(0.068));
-        let sample = sea.sample(p + axis * v.x + axis.perp() * v.y);
+        let delta = axis * v.x + axis.perp() * v.y;
+        let sample = sea.sample(p + delta);
         if sample.depth < 0.003 {
             continue;
         }
         let w = (sample.depth * 24.).min(1.);
         surface += w * sample.surface;
+        first += delta * w;
+        second += delta * delta * w;
+        moment += delta * (w * sample.surface);
         q += sample.velocity * w;
         depth += sample.depth;
         weight += w;
     }
     if weight == 0. {
-        return WaterSample::default();
+        return (WaterSample::default(), Vec2::ZERO);
     }
-    WaterSample {
-        surface: surface / weight,
-        velocity: (q / weight).clamp_length_max(6.7),
-        depth: depth / 8.,
-        ..Default::default()
-    }
+    let residual = moment - first * (surface / weight);
+    let variance = second - first * first / weight;
+    let slope = (residual / (variance + Vec2::splat(0.012))).clamp_length_max(0.68);
+    (
+        WaterSample {
+            surface: (surface - first.dot(slope)) / weight,
+            velocity: (q / weight).clamp_length_max(6.7),
+            depth: depth / 8.,
+            ..Default::default()
+        },
+        slope,
+    )
 }
 
 impl Coast {
@@ -71,6 +84,7 @@ impl Coast {
         self.water.clear_obstacles();
         if let Some(last) = props.last() {
             self.immersion.resize(last.entity + 1, Immersion::default());
+            self.moisture.resize_with(last.entity + 1, Default::default);
         }
         let starting = self.water.age() == 0.;
         for p in props {
@@ -96,7 +110,7 @@ impl Coast {
                 projected(Vec3::Z),
             );
             let radius = r.truncate().max_element();
-            let sample = rim(&self.water, center.truncate(), r.truncate(), axis);
+            let (sample, slope) = rim(&self.water, center.truncate(), r.truncate(), axis);
             let h = ((sample.surface - center.z + r.z) / (2. * r.z)).clamp(0., 1.);
             let fraction = if sample.depth > 0.0008 {
                 h * h * (3. - 2. * h)
@@ -113,17 +127,32 @@ impl Coast {
             };
             volume.velocity = sample.velocity;
             volume.fraction = fraction;
-            let moisture = if fraction > 0. {
+            let wet_map = &mut self.moisture[p.entity];
+            if wet_map.size == 0 && self.wet_budget >= 125 {
+                let aabb = col.shape().compute_local_aabb();
+                let extent = aabb.mins.abs().max(aabb.maxs.abs());
+                wet_map.allocate(extent, &mut self.wet_budget);
+            }
+            let support = self.ground.elevation(center.truncate());
+            let contact = if center.z - r.z < support + 0.048 {
+                self.ground.wetness(center.truncate())
+            } else {
+                0.
+            };
+            wet_map.expose(
+                *b.position(),
+                volume,
+                slope,
+                Vec2::new(support, contact),
+                dt,
+            );
+            volume.wet = if wet_map.size > 0 {
+                wet_map.peak
+            } else if fraction > 0. {
                 1.
             } else {
-                let contact = center.z - r.z - self.ground.elevation(center.truncate());
-                if contact < 0.02 {
-                    0.43 * self.ground.wetness(center.truncate())
-                } else {
-                    0.
-                }
+                (volume.wet - dt * 0.015).max(contact * 0.43)
             };
-            volume.wet = (volume.wet - dt * 0.021).max(moisture);
             if radius > 0.045 {
                 self.water.obstacle(&self.ground, center, r, axis);
             }
@@ -166,7 +195,6 @@ impl Coast {
                     }
                 }
             }
-            rigids.set_wetness(p.entity, volume.wet);
         }
         if starting {
             self.water.set_initial_cover(&self.ground);

@@ -26,9 +26,14 @@ struct Scenery {
 
 /// Material lookup indexed by entity, outside the mutable solver.
 #[derive(Clone, Default)]
-struct Surfaces(Vec<Option<&'static PhysicalMaterial>>, Vec<f32>);
+struct Surfaces(Vec<Option<&'static PhysicalMaterial>>);
 
-impl PhysicsHooks for Surfaces {
+struct ContactMedia<'a> {
+    materials: &'a Surfaces,
+    coast: Option<&'a super::Coast>,
+}
+
+impl PhysicsHooks for ContactMedia<'_> {
     fn modify_solver_contacts(&self, ctx: &mut ContactModificationContext) {
         let rapier3d::pipeline::ModifiableContacts::Rigid(m) = &mut ctx.contacts else {
             return;
@@ -43,20 +48,42 @@ impl PhysicsHooks for Surfaces {
         let rel =
             velocity(ctx.rigid_body1, contact.anchor1) - velocity(ctx.rigid_body2, contact.anchor2);
         let slip = rel - *m.normal * rel.dot(*m.normal);
-        let coeff = |h: ColliderHandle| {
+        let coeff = |h: ColliderHandle, point: Vec3| {
             let id = (ctx.colliders[h].user_data as usize).checked_sub(1)?;
-            let mat = self.0.get(id).copied().flatten()?;
-            let wet = self.1.get(id).copied().unwrap_or_default();
+            let mat = self.materials.0.get(id).copied().flatten()?;
+            let mut wet = 0.;
+            let mut grip = 1.;
+            if let Some(coast) = self.coast {
+                if id == coast.ground_id {
+                    let response = coast.ground.response(point.truncate());
+                    grip = response.friction;
+                    wet = response.saturated;
+                } else if let Some(map) = coast.moisture.get(id)
+                    && let Some(parent) = ctx.colliders[h].parent()
+                {
+                    let local = ctx.bodies[parent].position().inverse() * point;
+                    wet = if map.size >= 2 {
+                        let spot = map.at(local);
+                        0.41 * spot.x + 0.59 * spot.y
+                    } else {
+                        coast.immersion.get(id).map_or(0., |i| i.wet)
+                    };
+                    grip = 1. - 0.33 * wet;
+                }
+            }
             Some((
                 (if slip.length_squared() < 0.04 * 0.04 {
                     mat.static_friction
                 } else {
                     mat.dynamic_friction
-                }) * (1. - 0.33 * wet),
+                }) * grip,
                 mat.restitution * (1. - 0.57 * wet),
             ))
         };
-        let (friction, restitution) = match (coeff(ctx.collider1), coeff(ctx.collider2)) {
+        let (friction, restitution) = match (
+            coeff(ctx.collider1, contact.anchor1),
+            coeff(ctx.collider2, contact.anchor2),
+        ) {
             (Some((a, ra)), Some((b, rb))) => ((a * b).sqrt(), ra.max(rb)),
             (Some(c), None) | (None, Some(c)) => c,
             _ => (0.32, 0.28),
@@ -126,13 +153,6 @@ fn collider(shape: Geometry, entity: usize, mat: Option<&PhysicalMaterial>) -> C
 }
 
 impl RigidWorld {
-    pub(super) fn set_wetness(&mut self, entity: usize, wet: f32) {
-        if self.surfaces.1.len() <= entity {
-            self.surfaces.1.resize(entity + 1, 0.);
-        }
-        self.surfaces.1[entity] = wet.clamp(0., 1.);
-    }
-
     pub(super) fn set_material(
         &mut self,
         entity: usize,
@@ -273,7 +293,7 @@ impl RigidWorld {
         }
     }
 
-    pub fn substep(&mut self, ordinal: usize) {
+    pub fn substep(&mut self, ordinal: usize, coast: Option<&super::Coast>) {
         let t = (ordinal + 1) as f32 / SUBSTEPS as f32;
         for &(handle, start, end) in &self.moving {
             let target = Pose::from_parts(
@@ -282,6 +302,12 @@ impl RigidWorld {
             );
             self.world.bodies[handle].set_next_kinematic_position(target);
         }
-        self.world.step_with_events(&self.surfaces, &());
+        self.world.step_with_events(
+            &ContactMedia {
+                materials: &self.surfaces,
+                coast,
+            },
+            &(),
+        );
     }
 }

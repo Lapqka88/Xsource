@@ -3,7 +3,7 @@
 use super::{Coast, Touch};
 use crate::{
     Camera, Scene, Vec2, Vec3,
-    coast::{EXTENT, Ground},
+    coast::{EXTENT, Ground, LOAD_WATER, SandResponse},
     rotation,
     sim::{
         FIXED_STEP, PlayerInput, Simulation,
@@ -26,7 +26,6 @@ pub struct Packet {
     pub wet: f32,
     pub seed: f32,
     contacts: u16,
-    age: f32,
 }
 
 /// Patch is expressed in rotated, scaled local metres like the GPU material.
@@ -73,6 +72,16 @@ impl Grains {
             + self.falling.iter().map(|g| g.volume_m3 as f64).sum::<f64>()
             + self.coats.iter().map(|g| g.volume_m3 as f64).sum::<f64>()
     }
+    pub fn pore_water_m3(&self) -> f64 {
+        let water = self.hand_m3 * self.wet
+            + self
+                .falling
+                .iter()
+                .map(|g| g.volume_m3 * g.wet)
+                .sum::<f32>()
+            + self.coats.iter().map(|g| g.volume_m3 * g.wet).sum::<f32>();
+        f64::from(water * LOAD_WATER)
+    }
     pub fn residual_m3(&self) -> f64 {
         self.dug_m3 - self.returned_m3 - self.suspended_m3 - self.inventory_m3()
     }
@@ -82,10 +91,18 @@ impl Grains {
     }
 
     fn emit(&mut self, aim: Vec3, player_vel: Vec3, fast: bool) {
+        let s = SandResponse::from_moisture(self.wet, 0.);
+        let viscosity = 1. - s.bond * 0.39 + s.saturated * 0.24;
         let volume = self
             .hand_m3
-            .min(FLOW * FIXED_STEP * if fast { 3.4 } else { 1. });
-        let count = if fast { 4 } else { 2 };
+            .min(FLOW * FIXED_STEP * viscosity * if fast { 3.4 } else { 1. });
+        let count = if fast {
+            4
+        } else if s.bond > 0.67 {
+            1
+        } else {
+            2
+        };
         if volume <= 0. || self.falling.len() + count > PACKETS {
             return;
         }
@@ -101,7 +118,9 @@ impl Grains {
             let seed = self.rand();
             self.falling.push(Packet {
                 position: self.palm + r * 0.012,
-                velocity: v + r * (0.089 - 0.038 * self.wet) + player_vel * 0.35,
+                velocity: v
+                    + r * (0.089 - 0.054 * s.bond + 0.017 * s.saturated)
+                    + player_vel * 0.35,
                 volume_m3: volume / count as f32,
                 wet: self.wet,
                 seed,
@@ -122,7 +141,8 @@ impl Grains {
         // visible surface once per new spot, outside the terrain solver.
         let mut local = r * (hit.point - to_meters(e.pos));
         let mut normal = r * hit.normal;
-        let support = hit.normal.z - (0.788 - 0.258 * packet.wet);
+        let soil = SandResponse::from_moisture(packet.wet, 0.);
+        let support = hit.normal.z - (0.788 - 0.296 * soil.bond + 0.059 * soil.saturated);
         if support < 0. {
             return 0.;
         }
@@ -130,7 +150,7 @@ impl Grains {
         let cling = if slow || packet.volume_m3 < 0.000001 {
             1.
         } else {
-            (0.27 + support * 1.47 + packet.wet * 0.21).min(0.96)
+            (0.27 + support * 1.47 + soil.bond * 0.28).min(0.96)
         };
         let volume = packet.volume_m3 * cling;
         let nearest = self
@@ -146,7 +166,7 @@ impl Grains {
             && local.distance(patch.local) < 0.042 + patch.radius_m() * 0.21
             && patch.normal.dot(normal) > 0.42
         {
-            let capacity = 0.00012 + 0.00134 * support + 0.00019 * packet.wet;
+            let capacity = 0.00012 + 0.00134 * support + 0.00019 * soil.bond;
             let accepted = volume.min((capacity - patch.volume_m3).max(0.));
             patch.wet += (packet.wet - patch.wet) * accepted / (patch.volume_m3 + accepted);
             patch.volume_m3 += accepted;
@@ -201,7 +221,7 @@ impl Coast {
         if carrying && (cmd.throw || input.interact || (cmd.grab && !cmd.scoop)) {
             g.pouring = true;
             g.scooping = false;
-        } else if dig && sand.is_some() && !g.pouring && !carrying {
+        } else if dig && sand.is_some() && !g.pouring && (!carrying || cmd.scoop) {
             g.scooping = true;
         }
         if !input.primary_action && !cmd.scoop && !tapped {
@@ -211,12 +231,13 @@ impl Coast {
             && let Some(s) = sand
         {
             let p = s.point.truncate();
-            let moisture = self.ground.wetness(p);
             let take = (CAPACITY - g.hand_m3).min(if input.interact { CAPACITY } else { 0.000275 });
             if take > 1e-9_f32 {
-                let got = -self.ground.transfer(p, 0.179, -take);
+                let (volume, water) = self.ground.transfer_load(p, 0.179, -take, Some(0.));
+                let got = -volume;
                 if got > 0. {
-                    g.wet += (moisture - g.wet) * got / (g.hand_m3 + got);
+                    g.wet = ((g.wet * g.hand_m3 - water / LOAD_WATER) / (g.hand_m3 + got))
+                        .clamp(0., 1.);
                     g.hand_m3 += got;
                     g.dug_m3 += got as f64;
                 }
@@ -262,8 +283,9 @@ impl Simulation {
                 velocity = self.rigids.world.bodies[self.props[i].handle].velocity_at_point(p);
             }
             let wash = wet || submerged;
-            let unstable =
-                normal.z < 0.74 - 0.26 * patch.wet || self.killed.contains(&patch.entity);
+            let soil = SandResponse::from_moisture(patch.wet, 0.);
+            let unstable = normal.z < 0.74 - 0.275 * soil.bond + 0.058 * soil.saturated
+                || self.killed.contains(&patch.entity);
             if !wash && !unstable && velocity.length_squared() < 11. {
                 continue;
             }
@@ -283,6 +305,8 @@ impl Simulation {
                 g.washed_m3 += f64::from(amount);
                 let moved = c.water.suspend(p.truncate(), amount);
                 g.suspended_m3 += f64::from(moved);
+                c.water
+                    .release_pores(p.truncate(), moved * LOAD_WATER * patch.wet);
                 remaining -= moved;
                 if remaining <= 1e-10 {
                     continue;
@@ -304,11 +328,10 @@ impl Simulation {
             releases.push(Packet {
                 position: position + normal * 0.009,
                 velocity: velocity + normal * 0.15 + sample.velocity.extend(0.) * 0.46,
-                wet: if wash { 1. } else { patch.wet },
+                wet: patch.wet,
                 volume_m3: remaining,
                 seed: patch.seed,
                 contacts: 0,
-                age: 0.,
             });
         }
         g.coats.retain(|p| p.volume_m3 > 0.);
@@ -320,7 +343,6 @@ impl Simulation {
             let sample = coast.water.sample(start.truncate());
             let under = sample.depth > 0.001 && start.z < sample.surface;
             if under {
-                p.wet = 1.;
                 p.velocity = p.velocity.lerp(sample.velocity.extend(-0.49), dt * 8.6);
             }
             let accel = if under {
@@ -331,7 +353,6 @@ impl Simulation {
             let travel = (p.velocity + accel * (0.5 * dt)) * dt;
             let d = travel.length();
             let hit = self.touch_coast(start, travel, d + 0.00015, None);
-            p.age += dt;
             p.position += travel;
             p.velocity += accel * dt;
             let outside = !Ground::contains(p.position.truncate());
@@ -345,6 +366,8 @@ impl Simulation {
                 let c = self.coast.as_mut().unwrap();
                 let moved = c.water.suspend(start.truncate(), p.volume_m3);
                 c.grains.suspended_m3 += f64::from(moved);
+                c.water
+                    .release_pores(start.truncate(), moved * LOAD_WATER * p.wet);
                 p.volume_m3 -= moved;
                 if p.volume_m3 <= 1e-10 {
                     return false;
@@ -421,7 +444,15 @@ impl Simulation {
             let c = self.coast.as_mut().unwrap();
             if hit.is_some() || p.position.z <= c.ground.elevation(p.position.truncate()) {
                 let xy = p.position.truncate();
-                let moved = c.ground.transfer(xy, 0.084 - 0.014 * p.wet, p.volume_m3);
+                let soil = SandResponse::from_moisture(p.wet, 0.);
+                let (moved, absorbed) = c.ground.transfer_load(
+                    xy,
+                    0.084 - 0.019 * soil.bond + 0.025 * soil.saturated,
+                    p.volume_m3,
+                    Some(p.wet),
+                );
+                c.water
+                    .release_pores(xy, moved * LOAD_WATER * p.wet - absorbed);
                 c.grains.returned_m3 += moved as f64;
                 p.volume_m3 = (p.volume_m3 - moved).max(0.);
                 if p.volume_m3 > 2e-9 {

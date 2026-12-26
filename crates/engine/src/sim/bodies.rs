@@ -251,7 +251,7 @@ impl Simulation {
         }
         for step in 0..rigid::SUBSTEPS {
             self.solve_grab();
-            self.rigids.substep(step);
+            self.rigids.substep(step, self.coast.as_deref());
             let c = &self.rigids.world.physics_pipeline.counters;
             self.clock.stats.broad_phase_ms += c.broad_phase_time_ms();
             self.clock.stats.narrow_phase_ms += c.narrow_phase_time_ms();

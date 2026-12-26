@@ -1,7 +1,11 @@
 //! Conservative local-inertia shallow water on staggered faces.
 //! The seaward boundary is the only external connection. Its integrated
 //! discharge is recorded separately from sand infiltration and solid volume.
-use super::{CELL, EXTENT, Ground, HEIGHT, WIDTH, interpolate};
+use super::{
+    CELL, EXTENT, Ground, HEIGHT, SandResponse, WIDTH,
+    ground::{FILM_DEPTH, PORE_DEPTH},
+    interpolate,
+};
 use crate::{Vec2, Vec3};
 const W: usize = (WIDTH - 1) / 2 + 1;
 const H: usize = (HEIGHT - 1) / 2 + 1;
@@ -13,7 +17,6 @@ const DX: f32 = FLOW_STEP;
 const AREA: f32 = DX * DX;
 const GRAVITY: f32 = 9.81;
 const EPS: f32 = 1.0e-5;
-const SOAK: f32 = 0.0035;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WaterSample {
@@ -57,6 +60,8 @@ pub struct Sea {
     pub(super) absorbed: f64,
     pub(super) supplied: f64,
     pub(super) evaporation: f64,
+    initial_soil_m3: f64,
+    drain_m3: f64,
     pub(super) sand_out: f64,
     pub(super) max_depth: f32,
     pub(super) tick: u64,
@@ -103,6 +108,8 @@ impl Sea {
             absorbed: 0.,
             supplied: 0.,
             evaporation: 0.,
+            initial_soil_m3: ground.stored_water_m3(),
+            drain_m3: 0.,
             sand_out: 0.,
             max_depth,
             tick: 0,
@@ -114,7 +121,21 @@ impl Sea {
     }
 
     pub fn mass_error_m3(&self) -> f64 {
-        self.water_m3() + self.absorbed - self.initial - self.exchange - self.supplied
+        self.water_m3() + self.absorbed
+            - self.initial
+            - self.exchange
+            - self.supplied
+            - self.drain_m3
+    }
+
+    /// Balance including both reservoirs in the sand, evaporation and
+    /// moisture carried by airborne grains and material in the player's hand.
+    pub fn coupled_error_m3(&self, bed: &Ground, carried_m3: f64) -> f64 {
+        self.water_m3() + bed.stored_water_m3() + carried_m3 + self.evaporation
+            - self.initial
+            - self.initial_soil_m3
+            - self.exchange
+            - self.supplied
     }
 
     pub fn ocean_exchange_m3(&self) -> f64 {
@@ -226,6 +247,14 @@ impl Sea {
         let room = (c.depth * 0.24 - before).max(0.);
         c.sediment += (volume_m3 / AREA).min(room);
         (c.sediment - before) * AREA
+    }
+
+    pub(crate) fn release_pores(&mut self, p: Vec2, volume_m3: f32) {
+        if volume_m3 > 0. {
+            let returned = self.add_water(p, volume_m3);
+            self.supplied -= f64::from(returned);
+            self.drain_m3 += f64::from(returned);
+        }
     }
 
     pub fn add_water(&mut self, p: Vec2, volume_m3: f32) -> f32 {
@@ -532,7 +561,8 @@ impl Sea {
             }
             let speed = self.q[i].length() / c.depth.max(0.016);
             let loose = ground.skin[j].churn;
-            let shear = ((speed - 0.47).max(0.) * 0.76).min(1.7);
+            let soil = SandResponse::from_moisture(ground.skin[j].wet, ground.skin[j].packed);
+            let shear = ((speed - soil.erosion_speed_mps).max(0.) * 0.76).min(1.7);
             let shallow = (1. - c.depth / 0.75).clamp(0., 1.);
             let capacity = 0.009 * shear * shallow * c.depth.min(0.17) * (0.12 + loose);
             let v = if c.depth < 0.002 {
@@ -564,24 +594,39 @@ impl Sea {
                 continue;
             }
             let j = Self::bed_index(i);
-            let mut film = 0.;
+            let remaining = c.depth;
+            let surface = c.level();
+            // The liquid covers four finer bed samples. Each takes only what
+            // remains above it. A thin film can wick into still-dry pores.
+            let mut exchange = 0.;
             for k in [j, j + 1, j + WIDTH, j + WIDTH + 1] {
                 let s = &mut ground.skin[k];
-                if c.depth > 0.00002 {
-                    let gain = ((1. - s.wet) * dt * 6.8)
-                        .min((c.depth - film) * 4. / SOAK)
-                        .max(0.);
-                    s.wet += gain;
-                    film += gain * SOAK * 0.25;
+                let liquid = ((remaining - exchange) * 4.).max(0.);
+                let covered =
+                    liquid > 0.000015 && surface > ground.z[k] - 0.002 && self.cover[i] < 0.012;
+                if covered {
+                    let coat = ((1. - s.film) * (dt * 39.).min(1.) * FILM_DEPTH).min(liquid);
+                    s.film += coat / FILM_DEPTH;
+                    let ease = 1. - 0.46 * (s.packed / 0.045).clamp(0., 1.);
+                    let gain =
+                        ((1. - s.wet) * (dt * 4.64 * ease).min(1.) * PORE_DEPTH).min(liquid - coat);
+                    s.wet += gain / PORE_DEPTH;
+                    exchange += (coat + gain) * 0.25;
                     s.churn *= 1. - dt * (speed * 0.79).min(2.);
-                } else {
-                    let dry = s.wet.min(dt * 0.006);
+                } else if s.wet > 0. || s.film > 0. {
+                    let wick = (s.film * FILM_DEPTH)
+                        .min((1. - s.wet).max(0.) * PORE_DEPTH * (dt * 1.37).min(1.));
+                    s.wet += wick / PORE_DEPTH;
+                    s.film = (s.film - wick / FILM_DEPTH).max(0.);
+                    let dry = s.wet.min(dt * 0.0043);
+                    let fade = s.film.min(dt * (0.092 + 0.071 * (1. - s.wet)));
                     s.wet -= dry;
-                    evaporation += f64::from(dry * SOAK * 0.25);
+                    s.film -= fade;
+                    evaporation += f64::from((dry * PORE_DEPTH + fade * FILM_DEPTH) * 0.25);
                 }
             }
-            c.depth = (c.depth - film).max(0.);
-            absorbed += f64::from(film);
+            c.depth = (c.depth - exchange).max(0.);
+            absorbed += f64::from(exchange);
         }
         self.absorbed += absorbed * AREA as f64;
         self.evaporation += evaporation * AREA as f64;
@@ -671,6 +716,8 @@ mod tests {
         assert!(peak > 0.38, "peak {peak}");
         assert!(sea.sample(beach).depth < peak * 0.25);
         assert!(sand.wetness(beach) > 0.57);
+        assert!(sea.coupled_error_m3(&sand, 0.).abs() < 0.001);
+        assert!(sea.evaporation_m3() > 0. && sea.infiltration_m3() > 0.);
         assert!(sea.q.iter().all(|q| q.is_finite()));
         assert!(sea.cells.iter().all(|c| c.depth >= 0. && c.depth < 8.));
         assert!(sea.mass_error_m3().abs() < 0.001);

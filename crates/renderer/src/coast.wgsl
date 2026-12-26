@@ -170,37 +170,72 @@ fn deform(i:BeachVertex)->vec3f {
         frame.prev_vp*select(prev,world,style==20u),frame.vp_unjittered*world,style);
 }
 
+// Resolve millimetre-scale grains near the camera. Four neighbouring
+// jittered nuclei give separate mineral colours and softly rounded tops.
+fn crystal(uv:vec2f,foot:f32)->vec4f {
+    let v=uv*712.;
+    let grid=floor(v);
+    var best=2.;
+    var seed=0.;
+    var delta=vec2f(0.);
+    for(var i=0u;i<4u;i++) {
+        let q=grid+vec2f(f32(i&1u),f32(i>>1u));
+        let id=hash(q+0.12);
+        let d=v-q-(vec2f(id,hash(q+71.93))-0.5)*0.63;
+        let r=dot(d,d);
+        if r<best { best=r; seed=id; delta=d; }
+    }
+    let mask=1.-smoothstep(0.06,0.28,best);
+    return vec4f(delta*mask,mix(-0.09,0.2,mask),seed-0.5)*(1.-smoothstep(0.0007,0.0031,foot));
+}
+
 fn sand_color(p:vec3f,base:vec3f,foot:f32,depth:f32)->vec3f {
-    let surface=sand(p.xy);
-    let factor=inland(p.xy);
-    let churn=surface.z*factor;
-    let coarse=noise(p.xy*1.34)+0.52*noise(p.xy*4.43)+0.21*noise(p.xy*14.3);
-    let irregular=(coarse-0.88)*0.084;
-    let damp=mix(1.-smoothstep(0.01,0.31,p.z),surface.y,factor);
-    let wet=smoothstep(0.055,0.86,damp+irregular*2.9);
-    let dx=vec2f(0.04,0.);
-    let n0=normalize(vec3f(sand(p.xy-dx).x-sand(p.xy+dx).x,sand(p.xy-dx.yx).x-sand(p.xy+dx.yx).x,0.08));
-    let n1=normalize(mix(base,n0,factor));
     let uv=p.xy;
-    let wind=vec2f(0.26,0.97);
-    let phase=dot(uv,wind)*54.+noise(uv*1.15)*6.8+noise(uv*2.78)*2.65+noise(uv*6.28)*0.69;
-    let ridge=sin(phase)+0.48*sin(phase*2.-0.97);
-    let swath=smoothstep(0.748,1.27,coarse);
-    let ripple=(1.-churn)*(1.-wet)*mix(0.003,0.107,swath);
-    let grain=hash(floor(uv*1236.));
-    let fleck=hash(floor(uv*368.));
-    let grit=mix(grain,fleck,0.38);
-    let dust=noise(uv*125.)-0.5;
+    let surface=sand(uv);
+    let factor=inland(uv);
+    let churn=surface.z*factor;
+    let patches=noise(uv*1.52)+0.49*noise(uv*5.7)+0.17*noise(uv*14.3)-0.83;
+    let damp=mix(1.-smoothstep(0.01,0.31,p.z),surface.y,factor);
+    let wet=smoothstep(0.048,0.79,damp+patches*0.245*min(1.,damp*8.));
+    let water=mix(1.-smoothstep(0.,0.116,p.z),surface.w,factor);
+    let film=smoothstep(0.03,0.81,water+patches*0.29*min(1.,water*3.));
+    let dx=vec2f(0.04,0.);
+    let z1=sand(uv-dx).x;
+    let z2=sand(uv+dx).x;
+    let z3=sand(uv-dx.yx).x;
+    let z4=sand(uv+dx.yx).x;
+    let n0=normalize(vec3f(z1-z2,z3-z4,0.08));
+    let n1=normalize(mix(base,n0,factor));
+    let concave=clamp((0.25*(z1+z2+z3+z4)-surface.x)*65.,0.,1.)*factor;
+    let a=sin(uv.x*1.78+uv.y*0.91);
+    let b=cos(uv.x*3.13-uv.y*3.81);
+    let phase=uv.x*9.3+uv.y*38.1+a*3.4+b*1.26+0.38*sin(uv.x*9.21+uv.y*2.83);
+    let wind=vec2f(0.223+0.11*cos(uv.x*1.78+uv.y*0.91),0.97);
+    let small=phase+noise(uv*6.28)*0.54;
+    let slope=-cos(small)-0.52*cos(2.*small+1.12)+0.21*sin(small*3.-0.37);
+    let swath=clamp(0.62+0.27*sin(uv.x*1.45-uv.y*1.83+a*0.71)+0.16*b+0.42*patches,0.,1.);
+    let ripple=(1.-churn)*(1.-0.97*wet)*swath*(1.-smoothstep(0.013,0.076,foot));
+    let grain=hash(floor(uv*1201.));
+    let fleck=hash(floor(uv*429.));
+    let grit=mix(grain,fleck,0.36);
+    let dust=noise(uv*133.)-0.5;
     let fine=noise(uv*39.)-0.5;
-    let bump=vec2f(grit-0.5,hash(uv*225.)-0.5)*0.156+vec2f(dust,noise(uv.yx*115.)-0.5)*0.087;
-    let detail=1.-smoothstep(0.003,0.016,foot);
-    let normal=normalize(n1+vec3f(wind*(ripple*ridge)+bump*(1.-0.95*wet)*detail,0.));
-    let shade=clamp(0.94+irregular*2.33+fine*0.112+detail*((grit-0.5)*0.82+dust*0.32)-0.055*churn,0.31,1.66);
-    let color=mix(vec3f(0.88,0.527,0.266),vec3f(0.409,0.177,0.066),wet)*shade;
-    let soaked=smoothstep(0.013,0.092,depth);
-    let albedo=mix(color,vec3f(0.65,0.48,0.25)*shade,soaked);
-    let polish=wet*wet*(1.-0.48*churn);
-    return finish(p,normal,albedo,mix(0.89,0.21,polish),polish,1.-0.09*churn,soaked);
+    let detail=1.-smoothstep(0.003,0.018,foot);
+    var quartz=vec4f(0.);
+    if foot<0.0031 { quartz=crystal(uv,foot); }
+    let bump=vec2f(grit-0.5,hash(floor(uv*856.)+0.78)-0.5)*0.164+vec2f(dust,noise(uv.yx*115.)-0.5)*0.086;
+    let shift=wind*(0.133*ripple*slope)+(bump*detail+quartz.xy*0.44)*(1.-0.56*wet-0.34*film);
+    let normal=normalize(n1+vec3f(shift,0.));
+    let dark=smoothstep(0.93,0.995,noise(uv*78.)+0.34*fine-0.24*patches);
+    let minerals=detail*(0.93*(grit-0.5)+dust*0.38-0.57*dark)+quartz.z+quartz.w*0.62;
+    let shade=clamp(0.955+0.117*patches+fine*0.153+minerals*(1.-0.52*wet)-0.075*churn,0.23,1.64);
+    let dry=vec3f(0.90,0.543,0.267)+vec3f(0.031,0.045,0.059)*fine;
+    let color=mix(dry,vec3f(0.383,0.166,0.068),wet)*shade;
+    let soaked=smoothstep(0.006,0.092,depth);
+    let albedo=mix(color,vec3f(0.649,0.493,0.292)*shade,soaked);
+    let polish=(0.44*wet*wet+0.56*film)*(1.-0.36*churn);
+    let ao=1.-0.081*churn-0.39*concave-0.084*ripple*(1.-sin(small));
+    return finish(p,normal,albedo,mix(0.87,0.154,polish),polish,ao,soaked);
 }
 
 // Smooth value noise in local metres. The three-dimensional veins stay
@@ -218,10 +253,32 @@ fn mineral(p:vec3f)->f32{
     return mix(a,b,u.z);
 }
 
+fn wet_node(offset:u32,id:u32)->vec2f {
+    let v=field[offset+1u+id/2u];
+    return select(v.xy,v.zw,id%2u!=0u);
+}
+fn wet_slice(offset:u32,id:u32,n:u32,f:vec2f)->vec2f {
+    let a=mix(wet_node(offset,id),wet_node(offset,id+1u),f.x);
+    let b=mix(wet_node(offset,id+n),wet_node(offset,id+n+1u),f.x);
+    return mix(a,b,f.y);
+}
+fn wet_map(item:u32,local:vec3f,profile:vec4f,z:f32)->vec2f {
+    let offset=u32(field[item+2u].w);
+    if offset==0u {
+        return vec2f(profile.x*(1.-smoothstep(profile.z-0.017,profile.z+0.042,z)));
+    }
+    let h=field[offset];
+    let n=u32(h.w);
+    let q=clamp((0.5+0.5*local/h.xyz)*(h.w-1.),vec3f(0.),vec3f(h.w-1.0001));
+    let g=vec3u(q);
+    let f=fract(q);
+    let id=g.x+n*(g.y+n*g.z);
+    return mix(wet_slice(offset,id,n,f.xy),wet_slice(offset,id+n*n,n,f.xy),f.z);
+}
 fn stone_color(i:BeachOut,p:vec3f,base:vec3f,foot:f32,depth:f32)->vec3f {
     let sub=smoothstep(0.001,0.025,depth);
     let profile=field[i.item];
-    let wet=max(sub,profile.x*(1.-smoothstep(profile.z-0.15,profile.z+0.31,p.z)));
+    let moisture=wet_map(i.item,i.local,profile,p.z);
     let v=i.local;
     let uv=v+vec3f(1.38,4.52,0.35)*i.uv.y;
     let l=mineral(uv*4.68);
@@ -231,6 +288,9 @@ fn stone_color(i:BeachOut,p:vec3f,base:vec3f,foot:f32,depth:f32)->vec3f {
     let h=mineral(uv*192.9);
     let grit=hash(floor((uv.xy+uv.z*vec2f(0.37,0.61))*743.));
     let detail=1.-smoothstep(0.0016,0.013,foot);
+    let boundary=(g-0.5)*0.23+(n-0.5)*0.19+(h-0.5)*0.135;
+    let wet=max(sub,smoothstep(0.08,0.63,moisture.x+boundary*min(1.,moisture.x*6.)));
+    let film=max(sub,smoothstep(0.046,0.88,moisture.y+boundary*min(1.,moisture.y*7.)));
     let pore=smoothstep(0.615,0.721,g*0.67+h*0.33+0.27*(f-0.5));
     let vein=1.-smoothstep(0.003,0.014,abs(0.53-l+(n-0.5)*0.22+f*0.064));
     let spot=smoothstep(0.647,0.809,h*0.705+n*0.295);
@@ -242,7 +302,7 @@ fn stone_color(i:BeachOut,p:vec3f,base:vec3f,foot:f32,depth:f32)->vec3f {
     let moss=1.-smoothstep(-0.25,0.18,p.z+0.14*(f-l)+0.04*(h-0.5));
     color=mix(color,color*vec3f(0.427,0.762,0.283)+vec3f(0.042,0.051,0.009)*n,moss);
     var bump=vec3f(f+g-1.,n+h-1.,g+h-1.)*0.118+vec3f(h-0.5,grit-0.5,g-0.5)*detail*0.131;
-    var rough=mix(0.71,0.28,wet);
+    var rough=mix(0.73-0.227*wet,0.148+0.13*g,film);
     var ao=(1.-seam*0.65)*(1.-pore*0.27);
     if i.style==22u {
         color=vec3f(0.97,0.82,0.69)*(0.91+0.13*cos(i.uv.y*39.+n)+0.12*sin(i.uv.x*3.2));
@@ -254,8 +314,9 @@ fn stone_color(i:BeachOut,p:vec3f,base:vec3f,foot:f32,depth:f32)->vec3f {
     } else if i.style==24u {
         color=vec3f(0.65,0.51,0.43)*(0.58+0.81*g);
     }
-    let normal=normalize(base+bump*(1.-0.69*wet));
-    return finish(p,normal,color*(1.-wet*0.39),rough,wet*0.54,ao,sub);
+    let normal=normalize(base+bump*(1.-0.69*film));
+    let dark=mix(vec3f(1.),vec3f(0.384,0.419,0.454),wet);
+    return finish(p,normal,color*dark,rough,(0.18*wet+0.809*film)*(1.-0.67*sub),ao,sub);
 }
 
 @fragment fn strand_fragment(i:BeachOut)->Opaque {

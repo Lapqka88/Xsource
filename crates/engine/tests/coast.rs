@@ -428,3 +428,53 @@ fn grains_settle_on_the_moving_stone_then_the_incoming_surge_carries_them() {
     assert!(c.water.mass_error_m3().abs() < 0.001);
     check_loose_volume(&sim, 440);
 }
+
+#[test]
+fn wet_scoop_moves_pore_water_to_dry_sand_without_an_external_source() {
+    let mut scene = empty_beach();
+    let stand = Vec2::new(0.1, -2.62);
+    scene.entities[1].pos = to_hammer(stand.extend(beach_height(stand)));
+    let mut sim = Simulation::start(&scene);
+    let at = Vec2::new(0.1, -1.23);
+    let mut eye = sim.camera(63.);
+    eye.look_at(to_hammer(at.extend(beach_height(at))));
+    let mut cmd = PlayerInput {
+        yaw: eye.yaw,
+        pitch: eye.pitch,
+        interact: true,
+        ..Default::default()
+    };
+    sim.step(&mut scene, cmd, FIXED_STEP);
+    let c = sim.coast.as_ref().unwrap();
+    let held = c.grains.pore_water_m3();
+    assert!(held > 0.00005 && held < 0.00082, "water in scoop {held}");
+    cmd.interact = false;
+    cmd.yaw = -90.;
+    cmd.pitch = 49.;
+    for _ in 0..15 {
+        sim.step(&mut scene, cmd, FIXED_STEP);
+    }
+    let c = sim.coast.as_ref().unwrap();
+    let landing = c.hand.focus.unwrap().point.truncate();
+    assert!(c.ground.wetness(landing) < 0.001);
+    for t in 0..130 {
+        cmd.coast.throw = t == 0;
+        sim.step(&mut scene, cmd, FIXED_STEP);
+        let c = sim.coast.as_ref().unwrap();
+        if t % 10 == 0 {
+            let error = c
+                .water
+                .coupled_error_m3(&c.ground, c.grains.pore_water_m3());
+            assert!(error.abs() < 0.000055, "t={t} water={error:.9}");
+        }
+    }
+    let c = sim.coast.as_ref().unwrap();
+    assert!(
+        c.ground.wetness(landing) > 0.21,
+        "landing={landing:?} moisture={}",
+        c.ground.wetness(landing)
+    );
+    assert!(c.grains.inventory_m3() < 1e-8);
+    assert!(c.ground.elevation(landing) > beach_height(landing) + 0.029);
+    check_loose_volume(&sim, 146);
+}

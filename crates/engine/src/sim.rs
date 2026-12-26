@@ -5,7 +5,9 @@ mod cinematic;
 mod clock;
 mod coast;
 pub use clock::{FIXED_STEP, MAX_CATCH_UP, StepStats, TICK_HZ};
-pub use coast::{Coast, CoastInput, Coating, Grains, Hand, Immersion, Packet, Touch};
+pub use coast::{
+    Coast, CoastInput, Coating, Grains, Hand, Immersion, MAX_WET_SAMPLES, Packet, Touch, WetMap,
+};
 mod colliders;
 pub use colliders::ColliderKind;
 pub(crate) use colliders::weathered_hull;

@@ -4,6 +4,8 @@ mod grains;
 pub use grains::{Coating, Grains, Packet};
 mod hand;
 pub use hand::{CoastInput, Hand, Touch};
+mod moisture;
+pub use moisture::{MAX_SAMPLES as MAX_WET_SAMPLES, WetMap};
 mod walk;
 mod water;
 use super::{
@@ -84,6 +86,8 @@ pub struct Coast {
     pub take: Option<crate::coast::Take>,
     pub water: crate::coast::Sea,
     pub immersion: Vec<Immersion>,
+    pub moisture: Vec<WetMap>,
+    wet_budget: usize,
     pub ground_id: usize,
     tiles: Vec<ColliderHandle>,
     stride_m: f32,
@@ -126,6 +130,8 @@ impl Coast {
         Self {
             water: crate::coast::Sea::new(&ground, 0., true),
             immersion: Vec::new(),
+            moisture: Vec::new(),
+            wet_budget: MAX_WET_SAMPLES,
             ground,
             ground_id,
             hand: Hand::default(),

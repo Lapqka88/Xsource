@@ -14,6 +14,9 @@ const LAND: usize = WIDTH * HEIGHT;
 const SEA: usize = FLOW_WIDTH * FLOW_HEIGHT;
 const HEADER: usize = LAND + 2 * SEA;
 const LIMIT: usize = 8192;
+// One vec4 of bounds, then two (pores, film) pairs per vec4.
+const WET_BASE: usize = particles::END;
+const WET_END: usize = WET_BASE + xsource::sim::MAX_WET_SAMPLES / 2 + LIMIT * 2;
 const RES: u32 = 352;
 const RINGS: u32 = 312;
 const _: () = assert!(LAND == 230337 && SEA == 57825);
@@ -105,7 +108,7 @@ impl Shore {
         let grid = geometry::buffer(d, "Surf grid", wgpu::BufferUsages::INDEX, &indices);
         let ground = ground_from_scene(s);
         let water = Sea::new(&ground, 0., true);
-        let data = vec![[0.; 4]; particles::END];
+        let data = vec![[0.; 4]; WET_END];
         let field = geometry::buffer(
             d,
             "Shore SI fields",
@@ -142,13 +145,14 @@ impl Shore {
         if self.stamp != Some(stamp) {
             for (i, &height) in g.heights().iter().enumerate() {
                 let [wet, churn] = g.finish_at(i);
-                self.data[i] = [height, wet, churn, 0.];
+                self.data[i] = [height, wet, churn, g.film_at(i)];
             }
             reconstruct_surface(w, g, &mut self.data[LAND..HEADER], &mut self.surface);
             q.write_buffer(&self.field, 0, bytemuck::cast_slice(&self.data[..HEADER]));
             self.stamp = Some(stamp);
         }
         let mut offset = HEADER;
+        let mut next = WET_BASE;
         for (i, e) in frame.scene.entities.iter().take(LIMIT).enumerate() {
             let wet = live
                 .and_then(|c| c.immersion.get(i))
@@ -166,8 +170,31 @@ impl Shore {
             if let Some(m) = material.and_then(|m| frame.scene.materials.get(m as usize)) {
                 self.data[offset + 1] = m.color.extend(m.style as f32).to_array();
             }
-            self.data[offset + 2] = e.scale.extend(0.).to_array();
+            let mut wet_state = 0.;
+            if let Some(map) = live.and_then(|c| c.moisture.get(i))
+                && map.peak > 0.
+                && map.size >= 2
+                && next + 1 + map.samples.len().div_ceil(2) <= WET_END
+            {
+                wet_state = next as f32;
+                self.data[next] = map.half.extend(map.size as f32).to_array();
+                next += 1;
+                for pair in map.samples.chunks(2) {
+                    let a = pair[0];
+                    let b = pair.get(1).copied().unwrap_or_default();
+                    self.data[next] = [a.x, a.y, b.x, b.y];
+                    next += 1;
+                }
+            }
+            self.data[offset + 2] = e.scale.extend(wet_state).to_array();
             offset += 3;
+        }
+        if next > WET_BASE {
+            q.write_buffer(
+                &self.field,
+                (WET_BASE * 16) as u64,
+                bytemuck::cast_slice(&self.data[WET_BASE..next]),
+            );
         }
         let end = self.grains.update(frame, &mut self.data);
         if end > particles::BASE {

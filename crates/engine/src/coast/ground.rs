@@ -5,6 +5,10 @@ pub const WIDTH: usize = 513;
 pub const HEIGHT: usize = 449;
 pub const CELL: f32 = 0.04;
 const AREA: f32 = CELL * CELL;
+// Equivalent water columns (m) in the upper, mobile part of the bed.
+pub(super) const PORE_DEPTH: f32 = 0.0048;
+pub(super) const FILM_DEPTH: f32 = 0.00029;
+pub(crate) const LOAD_WATER: f32 = 0.22;
 const TILE: usize = 16;
 const COLS: usize = (WIDTH - 1) / TILE;
 const ROWS: usize = (HEIGHT - 1) / TILE;
@@ -16,9 +20,50 @@ pub fn beach_height(p: Vec2) -> f32 {
         + (1.33 * x - 0.8 * y).sin() * 0.018
         + ((0.79 * y).sin() + 0.25 * x + 0.92 * y).cos() * 0.046;
     let slope = -0.116 * y - 0.30 * (y - 2.6).max(0.) + 0.16 * (-y - 6.).max(0.);
-    let ridge = (x * 8. + y * 34. + 2.4 * (x * 1.6 + y).sin() + (x * 3. - y * 6.).cos()).sin();
-    let exposure = (-y * 0.53 - 0.82 + 0.38 * (0.6 * x + 1.42 * y).sin()).clamp(0., 1.);
-    slope + bars + 0.0016 * ridge * exposure
+    // Asymmetric wind ripples. Their long crests fork where two trains of
+    // different wavelength meet. The shader adds only the finer harmonics.
+    let a = (x * 1.78 + y * 0.91).sin();
+    let b = (x * 3.13 - y * 3.81).cos();
+    let phase = x * 9.3 + y * 38.1 + a * 3.4 + b * 1.26 + 0.38 * (x * 9.21 + y * 2.83).sin();
+    let fork = 0.5 + 0.5 * (x * 0.88 - y * 1.92 + 0.63 * a).sin();
+    let ridge = phase.sin()
+        + 0.18 * (2. * phase + 1.12).sin()
+        + 0.46 * fork * (phase * 0.81 - 2.31 * a).sin();
+    let exposure = (-y * 0.61 - 0.74 + 0.18 * (x * 0.6 + y * 1.42).sin()).clamp(0., 1.);
+    let patches = 0.57 + 0.27 * (x * 1.45 - y * 1.83 + a * 0.71).sin() + 0.16 * b;
+    slope + bars + (0.00058 + 0.0030 * patches) * ridge * exposure
+}
+
+/// Effective response of the surface layer. The moisture index is the
+/// fraction of the finite pore reservoir, not water mass / dry grain mass.
+/// Coefficients are tunable for this beach, not universal soil constants.
+#[derive(Clone, Copy, Debug)]
+pub struct SandResponse {
+    pub bond: f32,
+    pub saturated: f32,
+    pub bearing_pa: f32,
+    pub repose: f32,
+    pub friction: f32,
+    pub erosion_speed_mps: f32,
+}
+
+impl SandResponse {
+    #[inline]
+    pub fn from_moisture(wet: f32, packed_m: f32) -> Self {
+        let w = wet.clamp(0., 1.);
+        let bond = 6.75 * w * (1. - w) * (1. - w);
+        let t = ((w - 0.72) / 0.28).clamp(0., 1.);
+        let saturated = t * t * (3. - 2. * t);
+        let packed = (packed_m / 0.045).clamp(0., 1.);
+        Self {
+            bond,
+            saturated,
+            bearing_pa: 4400. + 6800. * bond - 1080. * saturated + 940. * packed,
+            repose: 0.61 + 0.52 * bond - 0.087 * saturated + 0.045 * packed,
+            friction: 1. + 0.26 * bond - 0.39 * saturated + 0.072 * packed,
+            erosion_speed_mps: 0.51 + 0.42 * bond - 0.19 * saturated + 0.185 * packed,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -35,6 +80,7 @@ pub struct Footprint {
 #[derive(Default, Debug, Clone, Copy)]
 pub(super) struct Surface {
     pub wet: f32,
+    pub film: f32,
     pub churn: f32,
     pub packed: f32,
 }
@@ -59,9 +105,21 @@ impl Default for Ground {
         Self {
             skin: z
                 .iter()
-                .map(|&h| Surface {
-                    wet: ((0.29 - h) * 3.3).clamp(0., 1.),
-                    ..Default::default()
+                .enumerate()
+                .map(|(i, &h)| {
+                    // A previous swash line. Variations in grain size and the
+                    // local low spots break up otherwise identical height bands.
+                    let p = Self::point(i);
+                    let patch = 0.031 * (p.x * 2.7 + p.y * 0.91).sin()
+                        + 0.016 * (p.x * 5.6 - p.y * 8.9).cos()
+                        + 0.009 * (p.y * 24.3 + p.x * 9.1).sin();
+                    let wet = ((0.325 + patch - h) / 0.28).clamp(0., 1.);
+                    let film = ((0.140 + patch * 1.38 - h) / 0.093).clamp(0., 1.);
+                    Surface {
+                        wet,
+                        film: film * wet,
+                        ..Default::default()
+                    }
                 })
                 .collect(),
             initial: z.clone(),
@@ -113,12 +171,34 @@ impl Ground {
         interpolate(p, WIDTH, HEIGHT, CELL, |i| self.skin[i].packed)
     }
 
+    pub fn response(&self, p: Vec2) -> SandResponse {
+        SandResponse::from_moisture(self.wetness(p), self.compaction(p))
+    }
+
     pub fn version(&self) -> u64 {
         self.epoch
     }
 
     pub fn heights(&self) -> &[f32] {
         &self.z
+    }
+
+    pub fn film(&self, p: Vec2) -> f32 {
+        interpolate(p, WIDTH, HEIGHT, CELL, |i| self.skin[i].film)
+    }
+
+    pub fn stored_water_m3(&self) -> f64 {
+        self.skin
+            .iter()
+            .map(|s| {
+                f64::from(s.wet) * f64::from(PORE_DEPTH) + f64::from(s.film) * f64::from(FILM_DEPTH)
+            })
+            .sum::<f64>()
+            * f64::from(AREA)
+    }
+
+    pub fn film_at(&self, i: usize) -> f32 {
+        self.skin[i].film
     }
 
     /// Interleaved shading attributes. Kept out of the triangle mesh.
@@ -205,8 +285,20 @@ impl Ground {
     /// Exchange loose grains with the hand, a rock coating, or a suspended load.
     /// The caller debits only the volume actually transferred.
     pub fn transfer(&mut self, p: Vec2, radius: f32, volume: f32) -> f32 {
+        self.transfer_load(p, radius, volume, None).0
+    }
+
+    /// Returns signed (loose sand, pore water), both in cubic metres.
+    /// A deep scoop is limited to the liquid actually present in the skin.
+    pub(crate) fn transfer_load(
+        &mut self,
+        p: Vec2,
+        radius: f32,
+        volume: f32,
+        wet: Option<f32>,
+    ) -> (f32, f32) {
         if !Self::contains(p) || !volume.is_finite() || !radius.is_finite() || volume == 0. {
-            return 0.;
+            return (0., 0.);
         }
         let r = radius.clamp(CELL * 1.5, 1.5);
         let kernel = |i| {
@@ -216,10 +308,11 @@ impl Ground {
         };
         let total: f32 = Self::region(p, r).map(kernel).sum();
         if total < 0.00001 {
-            return 0.;
+            return (0., 0.);
         }
         let scale = volume.clamp(-0.2, 0.2) / (total * AREA);
         let mut moved = 0_f64;
+        let mut liquid = 0_f64;
         for i in Self::region(p, r) {
             let dh = (scale * kernel(i)).clamp(-0.12, 0.12).clamp(
                 (self.initial[i] - 1.25 - self.z[i]).min(0.),
@@ -230,7 +323,15 @@ impl Ground {
             }
             let prev = self.z[i];
             self.z[i] += dh;
-            moved += (self.z[i] - prev) as f64;
+            let amount = self.z[i] - prev;
+            moved += amount as f64;
+            if let Some(incoming) = wet {
+                let s = &mut self.skin[i];
+                let before = s.wet;
+                let moisture = if amount < 0. { s.wet } else { incoming };
+                s.wet = (s.wet + amount * LOAD_WATER * moisture / PORE_DEPTH).clamp(0., 1.);
+                liquid += f64::from(s.wet - before) * f64::from(PORE_DEPTH);
+            }
             self.touch(i, dh);
         }
         let v = moved * AREA as f64;
@@ -242,7 +343,7 @@ impl Ground {
         if v != 0. {
             self.epoch += 1;
         }
-        v as f32
+        (v as f32, (liquid * AREA as f64) as f32)
     }
 
     /// Pressure-limited sinkage. Use an elliptical paraboloid for the underside
@@ -283,7 +384,7 @@ impl Ground {
         let pressure = impulse / (dt * std::f32::consts::PI * size.x * size.y);
         let wet = self.wetness(center);
         // Capillary cohesion peaks in damp sand and falls at full saturation.
-        let bearing = 4400. + 6500. * (4. * wet * (1. - wet));
+        let bearing = self.response(center).bearing_pa;
         let scale = (size.x * size.y).sqrt();
         let yield_depth = if imprint.is_some() { 0.58 } else { 0.70 };
         let depth = (scale * yield_depth).min(0.80) * pressure / (bearing + pressure);
@@ -380,7 +481,7 @@ impl Ground {
                     }
                     let i = y * WIDTH + x;
                     let wet = self.skin[i].wet;
-                    let slope = CELL * (0.61 + 1.12 * wet * (1. - wet));
+                    let slope = CELL * SandResponse::from_moisture(wet, self.skin[i].packed).repose;
                     let step = if pass == 0 { 1 } else { -1 };
                     for d in [step, step * WIDTH as isize] {
                         let nb = i.wrapping_add_signed(d);
@@ -411,6 +512,56 @@ impl Ground {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn intermediate_wetness_supports_a_heavier_load_and_steeper_pile() {
+        let point = Vec2::new(0., -3.1);
+        let trial = |wet: f32| {
+            let mut g = Ground::default();
+            for s in &mut g.skin {
+                s.wet = wet;
+            }
+            let response = g.response(point);
+            for _ in 0..16 {
+                g.compress(
+                    Footprint {
+                        center: point,
+                        axis: Vec2::X,
+                        radii: Vec2::splat(0.3),
+                        impulse: 32.,
+                        slip: Vec2::ZERO,
+                    },
+                    1. / 60.,
+                );
+                g.settle();
+            }
+            let depth = beach_height(point) - g.elevation(point);
+            let top = point + Vec2::X * 1.5;
+            g.transfer(top, 0.11, 0.0024);
+            for _ in 0..30 {
+                g.settle();
+            }
+            let mound = g.elevation(top) - beach_height(top);
+            eprintln!(
+                "moisture={wet} indentation_mm={:.2} pile_mm={:.2} slope={:.3} friction={:.3}",
+                depth * 1e3,
+                mound * 1e3,
+                response.repose,
+                response.friction
+            );
+            (response, depth, mound)
+        };
+        let (dry, a, d) = trial(0.);
+        let (damp, b, e) = trial(0.33);
+        let (flooded, c, f) = trial(1.);
+        assert!(b < a && a < c, "penetration {a} {b} {c}");
+        assert!(e > d && d > f, "height {d} {e} {f}");
+        assert!(damp.friction > dry.friction && dry.friction > flooded.friction);
+        assert!(
+            damp.erosion_speed_mps > dry.erosion_speed_mps
+                && dry.erosion_speed_mps > flooded.erosion_speed_mps
+        );
+    }
+
     #[test]
     fn carrying_and_avalanches_conserve_material() {
         let mut g = Ground::default();
