@@ -476,9 +476,10 @@ impl Geometry {
         d: &Device,
         q: &Queue,
         encoder: &mut CommandEncoder,
-        s: &Scene,
+        frame: crate::RenderScene<'_>,
         force_rebuild: bool,
     ) -> bool {
+        let s = frame.scene;
         let Some(rt) = self.rt.as_mut() else {
             return false;
         };
@@ -498,7 +499,7 @@ impl Geometry {
             }
             id.hash(&mut hasher);
             i.hash(&mut hasher);
-            let world = e.transform();
+            let world = frame.transform(id);
             for f in world.to_cols_array() {
                 f.to_bits().hash(&mut hasher);
             }
@@ -531,7 +532,7 @@ impl Geometry {
 
         rt.meta_scratch.clear();
         let mut slot = 0usize;
-        for e in &s.entities {
+        for (id, e) in s.entities.iter().enumerate() {
             if slot >= rt.max_instances as usize {
                 break;
             }
@@ -550,7 +551,7 @@ impl Geometry {
             }) {
                 continue;
             }
-            let world = e.transform();
+            let world = frame.transform(id);
             let row_major = world.transpose().to_cols_array();
             let mut transform = [0.0_f32; 12];
             transform.copy_from_slice(&row_major[0..12]);
@@ -583,11 +584,12 @@ impl Geometry {
         &mut self,
         d: &Device,
         q: &Queue,
-        s: &Scene,
+        frame: crate::RenderScene<'_>,
         [camera, sun]: [Mat4; 2],
         o: crate::Options,
         backdrop: bool,
     ) -> Stats {
+        let s = frame.scene;
         let view = planes(camera);
         let shadow = planes(sun);
         for batch in &mut self.batches {
@@ -603,7 +605,7 @@ impl Geometry {
                 continue;
             }
             stats.total += 1;
-            let world = held.map_or_else(|| e.transform(), |h| h.transform);
+            let world = held.map_or_else(|| frame.transform(id), |h| h.transform);
             let prev = if backdrop {
                 world
             } else {

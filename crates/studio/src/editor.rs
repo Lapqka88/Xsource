@@ -726,7 +726,7 @@ impl StudioApp {
         if self.playing
             && let Some(sim) = &self.sim
         {
-            sim.camera(self.scene.camera.fov)
+            sim.render_camera(self.scene.camera.fov)
         } else {
             self.scene.camera
         }

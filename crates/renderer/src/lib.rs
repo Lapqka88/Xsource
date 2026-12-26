@@ -13,7 +13,25 @@ use wgpu::{
     BindGroup, BindingResource as Res, Buffer, Device, Queue, RenderPipeline,
     TextureFormat as Format, TextureView,
 };
-use xsource::{Camera, Kind, Scene};
+use xsource::{Camera, Kind, Scene, sim::Simulation};
+
+/// Read-only transforms shared by rasterization, culling, shadows and TLAS.
+#[derive(Clone, Copy)]
+struct RenderScene<'a> {
+    scene: &'a Scene,
+    simulation: Option<&'a Simulation>,
+}
+
+impl RenderScene<'_> {
+    fn transform(self, id: usize) -> Mat4 {
+        let entity = &self.scene.entities[id];
+        let mut matrix = entity.transform();
+        if let Some(sim) = self.simulation {
+            matrix.w_axis = sim.render_position(id, entity.pos).extend(1.);
+        }
+        matrix
+    }
+}
 
 const HDR: Format = Format::Rgba16Float;
 const MOTION: Format = Format::Rg16Float;
@@ -702,6 +720,20 @@ impl Renderer {
     }
 
     pub fn draw(&mut self, s: &Scene, camera: &Camera, o: Options) -> Stats {
+        self.draw_interpolated(s, camera, o, None)
+    }
+
+    pub fn draw_interpolated(
+        &mut self,
+        s: &Scene,
+        camera: &Camera,
+        o: Options,
+        simulation: Option<&Simulation>,
+    ) -> Stats {
+        let frame = RenderScene {
+            scene: s,
+            simulation,
+        };
         let _ = self.resize_scaled(self.targets.output_size, o.upscale);
         if let Some(world) = self.scene.as_ref()
             && world.geometry.mesh_count() != s.meshes.len()
@@ -719,7 +751,7 @@ impl Renderer {
             // Separate submissions order all queue writes to the shared
             // uniform and instance buffers before the corresponding draw.
             extra = self.draw_view(
-                s,
+                frame,
                 &view.camera,
                 Options {
                     held: None,
@@ -731,13 +763,20 @@ impl Renderer {
                 true,
             );
         }
-        let mut stats = self.draw_view(s, camera, o, false);
+        let mut stats = self.draw_view(frame, camera, o, false);
         stats.draws += extra.draws;
         stats.triangles += extra.triangles;
         stats
     }
 
-    fn draw_view(&mut self, s: &Scene, camera: &Camera, o: Options, backdrop: bool) -> Stats {
+    fn draw_view(
+        &mut self,
+        frame: RenderScene<'_>,
+        camera: &Camera,
+        o: Options,
+        backdrop: bool,
+    ) -> Stats {
+        let s = frame.scene;
         let Some(world) = self.scene.as_mut() else {
             return Stats::default();
         };
@@ -837,12 +876,14 @@ impl Renderer {
         q.write_buffer(&world.materials, 0, bytemuck::cast_slice(&world.records));
         let stats = world
             .geometry
-            .update(d, q, s, [vp_unjittered, sun_vp], o, backdrop);
+            .update(d, q, frame, [vp_unjittered, sun_vp], o, backdrop);
 
         let mut encoder = d.create_command_encoder(&Default::default());
         if use_rt {
             let blas_dirty = world.geometry.sync_meshes(q, Some(&mut encoder), s);
-            let recreated = world.geometry.update_rt(d, q, &mut encoder, s, blas_dirty);
+            let recreated = world
+                .geometry
+                .update_rt(d, q, &mut encoder, frame, blas_dirty);
             if recreated && let (Some(rt_pipe), Some(rt)) = (&self.world_rt, &world.geometry.rt) {
                 world.rt_group = Some(make_group(
                     d,

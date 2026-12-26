@@ -1,5 +1,7 @@
 //! Headless first-person play simulation, Source 1 Entity I/O runtime and prop physics.
 mod cinematic;
+mod clock;
+pub use clock::{FIXED_STEP, MAX_CATCH_UP, StepStats, TICK_HZ};
 pub(crate) mod collision;
 pub use cinematic::SecondaryView;
 mod direction;
@@ -41,8 +43,6 @@ pub const SPRINT_SPEED: f32 = 340.0;
 pub const CROUCH_SPEED: f32 = 110.0;
 pub const NOCLIP_SPEED: f32 = 520.0;
 
-const MAX_DT: f32 = 0.05;
-const FIXED_STEP: f32 = 1.0 / 60.0;
 const INTERACT_RANGE: f32 = 118.0;
 const INTERACT_RAY: f32 = 154.0;
 const PROP_PICKUP_RANGE: f32 = 140.0;
@@ -258,6 +258,7 @@ struct SparkState {
 #[derive(Clone, Debug)]
 struct PropBody {
     entity: usize,
+    previous_pos: Vec3,
     vel: Vec3,
     mass: f32,
     asleep: bool,
@@ -374,6 +375,7 @@ fn landmark(scene: &Scene, name: &str) -> Option<Vec3> {
 
 #[derive(Clone, Debug)]
 pub struct Simulation {
+    clock: clock::Clock,
     pub player_pos: Vec3,
     pub player_vel: Vec3,
     pub yaw: f32,
@@ -635,6 +637,7 @@ impl Simulation {
                         let scale = prop_f32(e, "massScale", 1.0).clamp(0.05, 100.0);
                         props.push(PropBody {
                             entity,
+                            previous_pos: e.pos,
                             vel: Vec3::ZERO,
                             mass: (base_mass * scale).clamp(0.05, 50_000.0),
                             asleep: flags & 1 != 0,
@@ -725,6 +728,7 @@ impl Simulation {
 
         let collision = Arc::new(collision::CollisionIndex::new(scene));
         let mut sim = Self {
+            clock: Default::default(),
             player_pos,
             player_vel: Vec3::ZERO,
             yaw,
@@ -930,20 +934,8 @@ impl Simulation {
         }
     }
 
-    pub fn step(&mut self, scene: &mut Scene, input: PlayerInput, dt: f32) {
-        if !self.started {
-            self.init_runtime(scene);
-            self.collect_items(scene);
-        }
-        if self.health <= 0. {
-            return;
-        }
-
+    fn fixed_tick(&mut self, scene: &mut Scene, input: PlayerInput) {
         let frozen = self.active_camera.as_ref().is_some_and(|c| c.freeze_player);
-        if !frozen {
-            self.yaw = input.yaw;
-            self.pitch = input.pitch.clamp(-89.0, 89.0);
-        }
         if input.toggle_noclip {
             self.noclip = !self.noclip;
             self.traversal.detach();
@@ -961,33 +953,20 @@ impl Simulation {
             self.throw_held_prop(scene);
         }
 
-        let total = dt.clamp(0.0, MAX_DT);
-        self.update_weapon(scene, fire, total);
-        if total > 0.0 {
-            let steps = (total / FIXED_STEP).ceil() as usize;
-            let h = total / steps as f32;
-            for _ in 0..steps {
-                self.substep(scene, input, h);
-                if self.health <= 0. {
-                    break;
-                }
-            }
-        } else {
-            self.dispatch_ready_events(scene);
-        }
+        self.update_weapon(scene, fire, FIXED_STEP);
+        self.substep(scene, input, FIXED_STEP);
 
         let target_eye = if self.crouching {
             CROUCH_EYE
         } else {
             STAND_EYE
         };
-        let blend = (total * 14.0).clamp(0.0, 1.0);
+        let blend = FIXED_STEP * 14.0;
         self.eye_height += (target_eye - self.eye_height) * blend;
         if (target_eye - self.eye_height).abs() < 0.05 {
             self.eye_height = target_eye;
         }
-        self.equipment.advance(scene, &self.inventory, total);
-        self.update_prompt(scene);
+        self.equipment.advance(scene, &self.inventory, FIXED_STEP);
     }
 
     fn init_runtime(&mut self, scene: &mut Scene) {
@@ -1287,7 +1266,7 @@ impl Simulation {
     }
 
     fn substep(&mut self, scene: &mut Scene, input: PlayerInput, dt: f32) {
-        self.time += dt;
+        self.time = (self.tick_count() as f64 / f64::from(TICK_HZ)) as f32;
 
         // Tick logic entities (logic_timer, etc.).
         for i in 0..self.logic.len() {
@@ -2351,10 +2330,12 @@ impl Simulation {
                     ent.angles = angles;
                 }
                 if let Some(p) = self.props.iter_mut().find(|p| p.entity == pid) {
+                    p.previous_pos = pos;
                     p.vel = Vec3::ZERO;
                     p.asleep = false;
                 }
             } else {
+                self.clock.previous_eye = None;
                 self.player_pos = pos;
                 self.player_vel = Vec3::ZERO;
                 self.yaw = angles.y;
@@ -2876,6 +2857,7 @@ impl Simulation {
                 let tname = clean_opt(tp.property("target")).unwrap_or_else(|| "!player".into());
                 match resolve_targets(scene, &tname, Some(id), activator) {
                     TargetResolution::Player => {
+                        self.clock.previous_eye = None;
                         self.player_pos = pos;
                         self.player_vel = Vec3::ZERO;
                         self.yaw = angles.y;
@@ -2888,6 +2870,7 @@ impl Simulation {
                                 ent.angles = angles;
                             }
                             if let Some(p) = self.props.iter_mut().find(|p| p.entity == did) {
+                                p.previous_pos = pos;
                                 p.vel = Vec3::ZERO;
                                 p.asleep = false;
                             }

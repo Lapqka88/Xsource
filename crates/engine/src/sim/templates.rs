@@ -99,6 +99,9 @@ impl Simulation {
                 // Animation initialization may have created an instance-local mesh.
                 item.mesh = old.mesh;
                 *old = item;
+                if let Some(p) = self.props.iter_mut().find(|p| p.entity == *source_id) {
+                    p.previous_pos = old.pos;
+                }
                 self.killed.remove(source_id);
                 *source_id
             } else {
@@ -114,6 +117,7 @@ impl Simulation {
                 if let Some(mut body) = self.props.iter().find(|p| p.entity == *source_id).cloned()
                 {
                     body.entity = index;
+                    body.previous_pos = item.pos;
                     body.vel = Vec3::ZERO;
                     self.props.push(body);
                 }

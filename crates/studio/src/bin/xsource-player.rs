@@ -721,13 +721,20 @@ impl eframe::App for PlayerApp {
 
             let cam = if self.paused && self.sim.time == 0. && self.sim.in_cutscene_camera() {
                 self.scene.camera
-            } else {
+            } else if self.fixed_capture {
                 self.sim.camera(self.settings.fov)
+            } else {
+                self.sim.render_camera(self.settings.fov)
             };
             self.options.time = self.sim.time;
             self.options.held = self.sim.held_view(&cam);
             self.options.secondary = self.sim.secondary_view(&self.scene, self.settings.fov);
-            self.stats = self.renderer.draw(&self.scene, &cam, self.options);
+            self.stats = self.renderer.draw_interpolated(
+                &self.scene,
+                &cam,
+                self.options,
+                (!self.fixed_capture).then_some(&self.sim),
+            );
 
             let painter = ui.painter_at(rect);
             painter.image(
