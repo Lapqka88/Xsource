@@ -49,6 +49,13 @@ pub fn draw_play_hud(
     show_subtitles: bool,
 ) {
     let c = rect.center();
+    if sim.is_some_and(|s| s.coast.is_some()) {
+        if !paused {
+            painter.circle_filled(c, 2.4, Color32::from_black_alpha(127));
+            painter.circle_stroke(c, 2.4, Stroke::new(0.82, Color32::from_white_alpha(149)));
+        }
+        return;
+    }
     if let Some(sim) = sim {
         let fade = sim.screen_fade;
         if fade[3] > 0.005 {

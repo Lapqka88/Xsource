@@ -31,6 +31,13 @@ Studio и Player используют общий шаг 60 Гц и простр�
 
 [Журнал реализации](docs/simulation/progress.md) · [Устройство](docs/simulation/architecture.md) · [Результаты замеров](docs/simulation/benchmarks.md) · [Ограничения](docs/simulation/known_issues.md)
 
+Откройте **«Берег • Отлив»** для прогулки или редактирования. Встроенная сцена использует динамический песок и мелководье. Границы физического участка и ограничения отражений перечислены в [описании отрисовки](docs/graphics.md#берег).
+
+```sh
+cargo run --release --locked --bin xsource-player -- --coast
+cargo run --release --locked --bin xsource -- --coast --upscale native
+```
+
 Собрать исходный берег, проверить его в симуляции и сохранить редактируемую копию можно одной командой. Для записи требуется новое имя файла.
 
 ```sh

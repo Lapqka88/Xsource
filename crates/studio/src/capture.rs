@@ -4,7 +4,25 @@ use std::{path::Path, time::Instant};
 use xsource::Scene;
 use xsource_renderer::Renderer;
 
-pub(super) fn run(args: &Args, scene: &Scene) -> Result<()> {
+pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
+    let simulation = if xsource::coast::is_beach(scene) {
+        use xsource::sim::{FIXED_STEP, PlayerInput, Simulation};
+        let mut sim = Simulation::start(scene);
+        let input = PlayerInput {
+            yaw: sim.yaw,
+            pitch: sim.pitch,
+            ..Default::default()
+        };
+        if args.surge {
+            sim.coast.as_mut().unwrap().water.trigger_surge();
+        }
+        for _ in 0..(args.at / FIXED_STEP).round() as u32 {
+            sim.step(scene, input, FIXED_STEP);
+        }
+        Some(sim)
+    } else {
+        None
+    };
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -21,7 +39,8 @@ pub(super) fn run(args: &Args, scene: &Scene) -> Result<()> {
     let mut renderer = Renderer::new(&d, &q, &info);
     println!(
         "RTX Ray Query: {} | Upscale: {} | {}",
-        if renderer.capabilities().ray_tracing && args.options.rtx_enabled() {
+        if simulation.is_none() && renderer.capabilities().ray_tracing && args.options.rtx_enabled()
+        {
             "ON"
         } else {
             "OFF"
@@ -35,7 +54,10 @@ pub(super) fn run(args: &Args, scene: &Scene) -> Result<()> {
     if let Some([width, height, layers]) = renderer.atlas_size() {
         println!("Атлас материалов: {width}x{height} × {layers}");
     }
-    let mut stats = renderer.draw(scene, &scene.camera, args.options);
+    let draw = |renderer: &mut Renderer| {
+        renderer.draw_interpolated(scene, &scene.camera, args.options, simulation.as_ref())
+    };
+    let mut stats = draw(&mut renderer);
     d.poll(wgpu::PollType::wait_indefinitely())?;
     println!(
         "Upload and first frame: {:.1} ms (internal {}x{} -> output {}x{})",
@@ -47,12 +69,12 @@ pub(super) fn run(args: &Args, scene: &Scene) -> Result<()> {
     );
     if args.frames > 0 {
         for _ in 0..30 {
-            renderer.draw(scene, &scene.camera, args.options);
+            draw(&mut renderer);
         }
         d.poll(wgpu::PollType::wait_indefinitely())?;
         let t = Instant::now();
         for _ in 0..args.frames {
-            stats = renderer.draw(scene, &scene.camera, args.options);
+            stats = draw(&mut renderer);
         }
         d.poll(wgpu::PollType::wait_indefinitely())?;
         let seconds = t.elapsed().as_secs_f64();
@@ -67,7 +89,7 @@ pub(super) fn run(args: &Args, scene: &Scene) -> Result<()> {
         && (args.options.upscale.is_temporal() || args.options.rtx_enabled())
     {
         for _ in 0..16 {
-            stats = renderer.draw(scene, &scene.camera, args.options);
+            stats = draw(&mut renderer);
         }
         d.poll(wgpu::PollType::wait_indefinitely())?;
     }

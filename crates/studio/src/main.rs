@@ -31,6 +31,10 @@ pub(crate) struct Args {
     pub play: bool,
     pub options: Options,
     pub camera: Option<[f32; 5]>,
+    pub coast: bool,
+    pub at: f32,
+    pub sun: Option<f32>,
+    pub surge: bool,
 }
 
 fn finite_value(text: &str) -> Result<f32> {
@@ -50,6 +54,10 @@ fn main() -> Result<()> {
         match s.as_str() {
             "--mount" => a.mounts.push(value()?.into()),
             "--play" => a.play = true,
+            "--coast" => a.coast = true,
+            "--at" => a.at = finite_value(&value()?)?.clamp(0., 900.),
+            "--sun" => a.sun = Some(finite_value(&value()?)?),
+            "--surge" => a.surge = true,
             "--render" => a.render = Some(value()?.into()),
             "--ui-capture" => a.ui_capture = Some(value()?.into()),
             "--select" => a.select = Some(value()?.parse()?),
@@ -110,7 +118,7 @@ fn main() -> Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs hierarchy,object,profiler\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
+                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --coast  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs hierarchy,object,profiler\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
@@ -125,7 +133,10 @@ fn main() -> Result<()> {
         a.mounts.insert(0, root);
     }
     let t = Instant::now();
-    let mut scene = if let Some(f) = &a.file {
+    let mut scene = if a.coast {
+        ensure!(a.file.is_none(), "Укажите либо --coast, либо файл сцены");
+        xsource::coast::beach()
+    } else if let Some(f) = &a.file {
         if f.is_dir()
             || f.file_name()
                 .is_some_and(|n| n.eq_ignore_ascii_case(xsource::project::PROJECT_FILE))
@@ -152,6 +163,23 @@ fn main() -> Result<()> {
     } else {
         xsource::demo()
     };
+    if a.at > 0. || a.surge || a.sun.is_some() {
+        ensure!(
+            xsource::coast::is_beach(&scene),
+            "Для --sun, --surge и --at нужна сцена берега"
+        );
+    }
+    ensure!(
+        !a.surge || a.play || a.render.is_some() || a.frames > 0,
+        "Для волны добавьте --play, --render или --bench"
+    );
+    ensure!(
+        a.at == 0. || a.render.is_some() || a.frames > 0,
+        "Для --at добавьте --render или --bench"
+    );
+    if let Some(angle) = a.sun {
+        xsource::coast::daylight(&mut scene, angle);
+    }
     if let Some([x, y, z, yaw, pitch]) = a.camera {
         scene.camera.pos = xsource::Vec3::new(x, y, z);
         scene.camera.yaw = yaw;
@@ -168,7 +196,7 @@ fn main() -> Result<()> {
         println!("{note}");
     }
     if a.render.is_some() || a.frames > 0 {
-        return capture::run(&a, &scene);
+        return capture::run(&a, &mut scene);
     }
     editor::run(&a, scene)
 }

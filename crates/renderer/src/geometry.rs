@@ -633,7 +633,10 @@ impl Geometry {
                         0.
                     })
                     .to_array(),
-                meta: [e.material.unwrap_or(u32::MAX), i as u32],
+                meta: [
+                    e.material.unwrap_or(u32::MAX),
+                    if frame.coast { id as u32 } else { i as u32 },
+                ],
                 probe: if !is_sky && (held.is_some() || matches!(e.kind, Kind::Prop | Kind::Door)) {
                     self.light_grid.nearest(s, id, c)
                 } else {

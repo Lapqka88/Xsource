@@ -200,6 +200,10 @@ impl Sea {
         }
     }
 
+    pub fn solid_thickness(&self, i: usize) -> f32 {
+        self.cover[i]
+    }
+
     pub fn add_water(&mut self, p: Vec2, volume_m3: f32) -> f32 {
         if !Ground::contains(p) || !volume_m3.is_finite() {
             return 0.;

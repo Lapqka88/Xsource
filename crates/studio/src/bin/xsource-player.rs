@@ -28,6 +28,9 @@ use xsource_renderer::{Options, Renderer, Stats, UpscaleMode};
 
 #[derive(Clone)]
 struct Args {
+    coast: bool,
+    surge: bool,
+    sun: Option<f32>,
     target: Option<PathBuf>,
     mounts: Vec<PathBuf>,
     level: Option<String>,
@@ -47,6 +50,9 @@ struct Args {
 impl Default for Args {
     fn default() -> Self {
         Self {
+            coast: false,
+            surge: false,
+            sun: None,
             target: None,
             mounts: Vec::new(),
             level: None,
@@ -74,6 +80,13 @@ fn parse_args() -> Result<Args> {
                 .with_context(|| format!("{arg} требует значение"))
         };
         match arg.as_str() {
+            "--coast" => a.coast = true,
+            "--surge" => a.surge = true,
+            "--sun" => {
+                let v: f32 = value()?.parse()?;
+                ensure!(v.is_finite(), "Некорректная высота солнца");
+                a.sun = Some(v);
+            }
             "--mount" => a.mounts.push(value()?.into()),
             "--level" => a.level = Some(value()?),
             "--paused" => a.start_paused = true,
@@ -114,7 +127,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --coast  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -176,6 +189,13 @@ type LoadedProject = (Project, PathBuf);
 
 fn discover_initial(args: &Args) -> Result<(Option<LoadedProject>, Scene, usize, Vec<String>)> {
     let mut mounted_maps = Vec::new();
+    if args.coast {
+        ensure!(
+            args.target.is_none() && args.level.is_none(),
+            "Укажите либо --coast, либо свой уровень"
+        );
+        return Ok((None, xsource::coast::beach(), 0, mounted_maps));
+    }
     if !args.mounts.is_empty() {
         let mut fs = import::Content::default();
         for m in &args.mounts {
@@ -337,14 +357,18 @@ impl PlayerApp {
         let gpu_name = info.name.clone();
         let mut renderer = Renderer::new(&render_state.device, &render_state.queue, &info);
 
-        let settings = project
+        let mut settings = project
             .as_ref()
             .map(|(p, _)| p.settings)
             .unwrap_or_default();
+        let beach = xsource::coast::is_beach(&scene);
+        if project.is_none() && beach {
+            settings.fov = scene.camera.fov;
+        }
         scene.camera.fov = settings.fov;
         let rt_avail = renderer.capabilities().ray_tracing;
-        let rtx_on = args.rtx && rt_avail;
-        let upscale = args.upscale.unwrap_or(if rtx_on {
+        let rtx_on = args.rtx && rt_avail && !beach;
+        let upscale = args.upscale.unwrap_or(if rtx_on || beach {
             UpscaleMode::TaauNative
         } else {
             UpscaleMode::Off
@@ -370,6 +394,11 @@ impl PlayerApp {
 
         let original = scene.clone();
         let mut sim = prepare(&mut scene, &settings, None);
+        if args.surge
+            && let Some(coast) = sim.coast.as_mut()
+        {
+            coast.water.trigger_surge();
+        }
         if args.skip_intro && sim.in_cutscene_camera() {
             sim.skip_cinematic(&mut scene);
         }
@@ -733,7 +762,7 @@ impl eframe::App for PlayerApp {
                 &self.scene,
                 &cam,
                 self.options,
-                (!self.fixed_capture).then_some(&self.sim),
+                (!self.fixed_capture || self.sim.coast.is_some()).then_some(&self.sim),
             );
 
             let painter = ui.painter_at(rect);
@@ -838,7 +867,10 @@ impl eframe::App for PlayerApp {
 
 fn main() -> Result<()> {
     let args = parse_args()?;
-    let (project, scene, level_idx, mounted_maps) = discover_initial(&args)?;
+    let (project, mut scene, level_idx, mounted_maps) = discover_initial(&args)?;
+    if let Some(angle) = args.sun {
+        xsource::coast::daylight(&mut scene, angle);
+    }
     let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
     if let egui_wgpu::WgpuSetup::CreateNew(ref mut create) = wgpu_options.wgpu_setup {
         create.device_descriptor = Arc::new(xsource_renderer::device_descriptor);

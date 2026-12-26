@@ -1,0 +1,275 @@
+@group(0) @binding(1) var<storage, read> field:array<vec4f>;
+@group(0) @binding(2) var sun_map:texture_depth_2d;
+@group(0) @binding(3) var cmp:sampler_comparison;
+@group(0) @binding(4) var backdrop:texture_2d<f32>;
+@group(0) @binding(5) var scene_depth:texture_depth_2d;
+@group(0) @binding(6) var filtering:sampler;
+
+const meter=0.0254;
+const half_size=vec2f(10.24,8.96);
+const water_base=230337u;
+const flow_base=288162u;
+const props=345987u;
+
+fn table(p:vec2f,base:u32,width:u32,height:u32,scale:f32)->vec4f {
+    let v=clamp((p+half_size)*scale,vec2f(0.),vec2f(f32(width)-1.001,f32(height)-1.001));
+    let g=vec2u(v);
+    let i=base+g.x+g.y*width;
+    let t=fract(v);
+    return mix(mix(field[i],field[i+1u],t.x),mix(field[i+width],field[i+width+1u],t.x),t.y);
+}
+fn sand(p:vec2f)->vec4f{return table(p,0u,513u,449u,25.);}
+fn sea(p:vec2f)->vec4f{return table(p,water_base,257u,225u,12.5);}
+fn drift(p:vec2f)->vec2f{return table(p,flow_base,257u,225u,12.5).xy;}
+fn inland(p:vec2f)->f32{
+    let edge=half_size-abs(p);
+    return smoothstep(-0.02,0.42,min(edge.x,edge.y));
+}
+fn coast_uv(c:vec4f)->vec2f{return c.xy/max(1e-5,c.w)*vec2f(0.5,-0.5)+0.5;}
+fn noon()->f32{return smoothstep(0.12,0.69,frame.sun.z);}
+fn daytime()->f32{return smoothstep(-0.108,0.054,frame.sun.z);}
+fn solar()->vec3f {
+    let light=mix(vec3f(1.0,0.462,0.168),vec3f(1.0,0.945,0.827),noon());
+    return light*(0.003+daytime()*(1.-0.784*noon()))*frame.sun.w*2.88;
+}
+fn skylight(rd:vec3f)->vec3f {
+    let up=max(rd.z,0.);
+    let f=noon();
+    let t=daytime();
+    let look=max(0.,dot(frame.sun.xyz,rd));
+    let lobe=pow(look,4.);
+    let night=mix(vec3f(0.15,0.079,0.074),vec3f(0.004,0.015,0.044),smoothstep(0.,0.46,up));
+    let rim=mix(vec3f(0.536,0.425,0.233),vec3f(1.074,0.564,0.174),lobe);
+    let high=mix(vec3f(0.073,0.144,0.178),vec3f(0.025,0.145,0.505),f);
+    let horizon=mix(rim,vec3f(0.737,1.027,1.32),f);
+    let air=1.-exp(-up*(9.64-6.02*f));
+    let sky_color=mix(horizon,high,air);
+    let sun=pow(look,13.)*0.014+pow(look,64.)*0.095+pow(look,312.)*0.146+pow(look,1391.)*0.29;
+    return mix(night,sky_color,t)+solar()*sun;
+}
+fn dome(rd:vec3f)->vec3f {
+    let a=distance(frame.sun.xyz,rd);
+    let disc=1.-smoothstep(0.008,0.0105,a);
+    let halo=0.17*exp(-a*27.)+1.29*exp(-a*106.);
+    let flare=pow(abs(cos(atan2(rd.z-frame.sun.z+0.00001,dot(rd.xy,vec2f(-frame.sun.y,frame.sun.x)))*5.)),34.);
+    return skylight(rd)+solar()*(halo*(0.69+0.24*flare)+disc*6.);
+}
+fn horizon(p:vec3f,c:vec3f)->vec3f{
+    let ray=p-frame.eye.xyz*meter;
+    let dist=length(ray);
+    let haze=1.-exp(-max(0.,dist-5.)*0.0058);
+    return mix(c,min(vec3f(1.64),dome(normalize(ray))),haze);
+}
+fn sun_shadow(p:vec3f,n:vec3f)->f32 {
+    if frame.flags.y==0u {return 1.;}
+    let q=frame.sun_vp*vec4f((p+n*0.0039)/meter,1.);
+    let edge=max(abs(q.x),abs(q.y));
+    if edge>1. || q.z<0. || q.z>1. {return 1.;}
+    let uv=coast_uv(q);
+    let bias=0.000018+0.000023*(1.-max(0.,dot(n,frame.sun.xyz)));
+    var oc=0.;
+    for(var j=-1;j<=1;j++){
+        for(var i=-1;i<=1;i++) {
+            oc+=textureSampleCompareLevel(sun_map,cmp,uv+vec2f(f32(i),f32(j))*0.000435,q.z-bias);
+        }
+    }
+    return mix(oc/9.,1.,smoothstep(0.90,1.,edge));
+}
+fn sunlight_caustics(p:vec3f)->f32 {
+    let t=frame.eye.w;
+    let v=p.xy+vec2f(p.z*0.49,p.z*0.28);
+    let a=v*16.+vec2f(noise(v*2.7+t*0.41),noise(v.yx*3.4-t*0.32))*5.;
+    let ridge=sin(a.x+t*1.9)+cos(a.y-t*2.4)+sin((a.x+a.y)*1.13-t*0.76);
+    return 0.79+exp(-abs(ridge)*8.4)*1.63;
+}
+fn finish(p:vec3f,n:vec3f,diffuse:vec3f,roughness:f32,wet:f32,ao:f32,submerged:f32)->vec3f {
+    let v=normalize(frame.eye.xyz*meter-p);
+    let l=frame.sun.xyz;
+    let h=normalize(v+l);
+    let nl=max(0.,dot(n,l));
+    let nv=max(0.005,dot(n,v));
+    let nh=clamp(dot(n,h),0.,1.);
+    let vh=clamp(dot(v,h),0.,1.);
+    let a2=max(0.00012,pow(roughness,4.));
+    let d=a2/(3.14159265*pow(1.+(a2-1.)*nh*nh,2.));
+    let k=0.5*roughness*roughness;
+    let vis=0.25/((nl*(1.-k)+k)*(nv*(1.-k)+k));
+    let fres=0.027+0.973*pow(1.-vh,5.);
+    let shade=sun_shadow(p,n);
+    let env=mix(vec3f(0.186,0.133,0.079),vec3f(0.112,0.193,0.325),0.5+0.5*n.z);
+    let fill=env*mix(0.09,1.,daytime())*(1.+0.46*noon())*ao;
+    let transmission=mix(vec3f(1.),vec3f(0.68,0.97,0.94)*sunlight_caustics(p),submerged);
+    let direct=solar()*shade*nl*transmission;
+    let bounce=diffuse*fill;
+    let spec=direct*min(8.,vis*d*fres);
+    let sheen=(0.024+pow(1.-nv,5.)*0.82)*wet;
+    let reflection=skylight(reflect(-v,n))*sheen*ao;
+    var c=bounce+direct*diffuse*0.31831+spec+reflection;
+    if frame.lamp.w>0. {
+        c+=diffuse*smoothstep(0.83,0.98,dot(-v,frame.lamp.xyz))*nv*4./(0.25+distance(p,frame.eye.xyz*meter));
+    }
+    if frame.flags.x==1u{return diffuse;}
+    if frame.flags.x==2u{return n*0.5+0.5;}
+    if frame.flags.x==3u{return fill+direct*0.31831;}
+    return horizon(p,c);
+}
+
+struct BeachVertex {
+    @location(0) pos:vec3f,
+    @location(1) normal:vec3f,
+    @location(2) uv:vec2f,
+    @location(3) lm:vec2f,
+    @location(4) mat:u32,
+    @location(5) a:vec4f, @location(6) b:vec4f, @location(7) c:vec4f, @location(8) d:vec4f,
+    @location(9) tint:vec4f,
+    @location(10) ident:vec2u,
+    @location(11) pa:vec4f, @location(12) pb:vec4f, @location(13) pc:vec4f, @location(14) pd:vec4f,
+}
+struct BeachOut {
+    @builtin(position) clip:vec4f,
+    @location(0) pos:vec3f,
+    @location(1) n:vec3f,
+    @location(2) local:vec3f,
+    @location(3) uv:vec2f,
+    @location(4) @interpolate(flat) item:u32,
+    @location(5) tint:vec4f,
+    @location(6) prev:vec4f,
+    @location(7) curr:vec4f,
+    @location(8) @interpolate(flat) style:u32,
+}
+struct Opaque {
+    @location(0) color:vec4f,
+    @location(1) motion:vec2f,
+}
+fn deform(i:BeachVertex)->vec3f {
+    let world=(mat4x4f(i.a,i.b,i.c,i.d)*vec4f(i.pos,1.)).xyz*meter;
+    let style=field[props+min(i.ident.y,8191u)*3u+1u].w;
+    var p=world;
+    if style==20. && all(abs(p.xy)<=half_size+0.001) {
+        let v=vec2u(round((p.xy+half_size)*25.));
+        p.z=field[v.y*513u+v.x].x;
+    }
+    if i.lm.x< -7.5 && all(abs(p.xy)<=half_size) {
+        p.z+=sand(p.xy).x-i.lm.y;
+    }
+    return p;
+}
+@vertex fn vs_shadow(i:BeachVertex)->@builtin(position) vec4f {
+    return frame.sun_vp*vec4f(deform(i)/meter,1.);
+}
+@vertex fn strand_vertex(i:BeachVertex)->BeachOut {
+    let model=mat4x4f(i.a,i.b,i.c,i.d);
+    let p=deform(i);
+    let world=vec4f(p/meter,1.);
+    let item=props+min(i.ident.y,8191u)*3u;
+    let size=max(vec3f(0.00001),abs(field[item+2u].xyz));
+    let n=normalize((model*vec4f(i.normal/(size*size),0.)).xyz);
+    let prev=mat4x4f(i.pa,i.pb,i.pc,i.pd)*vec4f(i.pos,1.);
+    let style=u32(field[item+1u].w);
+    return BeachOut(frame.vp*world,p,n,i.pos*meter*size,i.uv,item,i.tint,
+        frame.prev_vp*select(prev,world,style==20u),frame.vp_unjittered*world,style);
+}
+
+fn sand_color(p:vec3f,base:vec3f,foot:f32,depth:f32)->vec3f {
+    let surface=sand(p.xy);
+    let factor=inland(p.xy);
+    let churn=surface.z*factor;
+    let coarse=noise(p.xy*1.34)+0.52*noise(p.xy*4.43)+0.21*noise(p.xy*14.3);
+    let irregular=(coarse-0.88)*0.084;
+    let damp=mix(1.-smoothstep(0.01,0.31,p.z),surface.y,factor);
+    let wet=smoothstep(0.055,0.86,damp+irregular*2.9);
+    let dx=vec2f(0.04,0.);
+    let n0=normalize(vec3f(sand(p.xy-dx).x-sand(p.xy+dx).x,sand(p.xy-dx.yx).x-sand(p.xy+dx.yx).x,0.08));
+    let n1=normalize(mix(base,n0,factor));
+    let uv=p.xy;
+    let wind=vec2f(0.26,0.97);
+    let phase=dot(uv,wind)*54.+noise(uv*1.15)*6.8+noise(uv*2.78)*2.65+noise(uv*6.28)*0.69;
+    let ridge=sin(phase)+0.48*sin(phase*2.-0.97);
+    let swath=smoothstep(0.748,1.27,coarse);
+    let ripple=(1.-churn)*(1.-wet)*mix(0.003,0.107,swath);
+    let grain=hash(floor(uv*1236.));
+    let fleck=hash(floor(uv*368.));
+    let grit=mix(grain,fleck,0.38);
+    let dust=noise(uv*125.)-0.5;
+    let fine=noise(uv*39.)-0.5;
+    let bump=vec2f(grit-0.5,hash(uv*225.)-0.5)*0.156+vec2f(dust,noise(uv.yx*115.)-0.5)*0.087;
+    let detail=1.-smoothstep(0.003,0.016,foot);
+    let normal=normalize(n1+vec3f(wind*(ripple*ridge)+bump*(1.-0.95*wet)*detail,0.));
+    let shade=clamp(0.94+irregular*2.33+fine*0.112+detail*((grit-0.5)*0.82+dust*0.32)-0.055*churn,0.31,1.66);
+    let color=mix(vec3f(0.88,0.527,0.266),vec3f(0.409,0.177,0.066),wet)*shade;
+    let soaked=smoothstep(0.013,0.092,depth);
+    let albedo=mix(color,vec3f(0.65,0.48,0.25)*shade,soaked);
+    let polish=wet*wet*(1.-0.48*churn);
+    return finish(p,normal,albedo,mix(0.89,0.21,polish),polish,1.-0.09*churn,soaked);
+}
+
+// Smooth value noise in local metres. The three-dimensional veins stay
+// continuous over creases and rotate with the rock.
+fn mineral(p:vec3f)->f32{
+    let cell=floor(p);
+    let v=fract(p);
+    let u=v*v*(3.-2.*v);
+    let o=cell.xy+vec2f(23.,71.)*cell.z;
+    let d=vec2f(23.,71.);
+    let x=vec2f(1.,0.);
+    let y=x.yx;
+    let a=mix(mix(hash(o),hash(o+x),u.x),mix(hash(o+y),hash(o+1.),u.x),u.y);
+    let b=mix(mix(hash(o+d),hash(o+d+x),u.x),mix(hash(o+d+y),hash(o+d+1.),u.x),u.y);
+    return mix(a,b,u.z);
+}
+
+fn stone_color(i:BeachOut,p:vec3f,base:vec3f,foot:f32,depth:f32)->vec3f {
+    let sub=smoothstep(0.001,0.025,depth);
+    let profile=field[i.item];
+    let wet=max(sub,profile.x*(1.-smoothstep(profile.z-0.15,profile.z+0.31,p.z)));
+    let v=i.local;
+    let uv=v+vec3f(1.38,4.52,0.35)*i.uv.y;
+    let l=mineral(uv*4.68);
+    let n=mineral(uv*12.3);
+    let f=mineral(uv*31.7);
+    let g=mineral(uv*77.1);
+    let h=mineral(uv*192.9);
+    let grit=hash(floor((uv.xy+uv.z*vec2f(0.37,0.61))*743.));
+    let detail=1.-smoothstep(0.0016,0.013,foot);
+    let pore=smoothstep(0.615,0.721,g*0.67+h*0.33+0.27*(f-0.5));
+    let vein=1.-smoothstep(0.003,0.014,abs(0.53-l+(n-0.5)*0.22+f*0.064));
+    let spot=smoothstep(0.647,0.809,h*0.705+n*0.295);
+    let seam=clamp(i.uv.x,0.,1.);
+    var color=pow(field[i.item+1u].rgb,vec3f(2.2));
+    color*=vec3f(1.06,1.01,0.906)*(0.86+0.338*l+0.36*(n-0.5)+0.29*(f-0.5)+0.197*(g-0.5)+detail*(0.47*(grit-0.5)+0.37*(h-0.5)));
+    color+=vec3f(0.294,0.285,0.228)*(spot*0.76+vein*(0.23+0.12*n));
+    color*=(1.-seam*0.79)*(1.-pore*0.87);
+    let moss=1.-smoothstep(-0.25,0.18,p.z+0.14*(f-l)+0.04*(h-0.5));
+    color=mix(color,color*vec3f(0.427,0.762,0.283)+vec3f(0.042,0.051,0.009)*n,moss);
+    var bump=vec3f(f+g-1.,n+h-1.,g+h-1.)*0.118+vec3f(h-0.5,grit-0.5,g-0.5)*detail*0.131;
+    var rough=mix(0.71,0.28,wet);
+    var ao=(1.-seam*0.65)*(1.-pore*0.27);
+    if i.style==22u {
+        color=vec3f(0.97,0.82,0.69)*(0.91+0.13*cos(i.uv.y*39.+n)+0.12*sin(i.uv.x*3.2));
+        bump*=0.17;
+        rough=0.31;
+        ao=1.;
+    } else if i.style==23u {
+        color=vec3f(0.33,0.175,0.073)*(0.31+noise(vec2f(v.x*12.,v.y*260.)));
+    } else if i.style==24u {
+        color=vec3f(0.65,0.51,0.43)*(0.58+0.81*g);
+    }
+    let normal=normalize(base+bump*(1.-0.69*wet));
+    return finish(p,normal,color*(1.-wet*0.39),rough,wet*0.54,ao,sub);
+}
+
+@fragment fn strand_fragment(i:BeachOut)->Opaque {
+    let p=i.pos;
+    let n=normalize(i.n);
+    let foot=max(length(dpdx(p)),length(dpdy(p)));
+    let surface=sea(p.xy);
+    let depth=select(0.,surface.x-p.z,surface.y>0.0002);
+    var c=vec3f(0.);
+    if i.style==20u {
+        c=sand_color(p,n,foot,depth);
+    } else {
+        c=stone_color(i,p,n,foot,depth);
+    }
+    let motion=coast_uv(i.prev)-coast_uv(i.curr);
+    return Opaque(vec4f(c*i.tint.rgb,1.+i.tint.a),motion);
+}

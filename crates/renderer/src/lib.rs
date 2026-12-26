@@ -1,5 +1,6 @@
 //! Forward HDR renderer with optional wgpu hardware ray tracing (RTX) and TAAU upscaling.
 mod atlas;
+mod coast;
 mod dlss;
 mod geometry;
 mod probes;
@@ -20,6 +21,7 @@ use xsource::{Camera, Kind, Scene, sim::Simulation};
 struct RenderScene<'a> {
     scene: &'a Scene,
     simulation: Option<&'a Simulation>,
+    coast: bool,
 }
 
 impl RenderScene<'_> {
@@ -199,6 +201,7 @@ struct Composite {
 
 struct World {
     geometry: geometry::Geometry,
+    coast: Option<coast::Shore>,
     group: BindGroup,
     shadow_group: BindGroup,
     blend_group: BindGroup,
@@ -431,7 +434,11 @@ fn pipeline(
             module: shader,
             entry_point: Some(vs),
             compilation_options: Default::default(),
-            buffers: if use_depth { &geometry::LAYOUTS } else { &[] },
+            buffers: if use_depth && !matches!(vs, "wave_vertex" | "sea_quad" | "spray_vertex") {
+                &geometry::LAYOUTS
+            } else {
+                &[]
+            },
         },
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: use_depth.then_some(wgpu::DepthStencilState {
@@ -596,7 +603,9 @@ impl Renderer {
         s.validate()?;
         let d = &self.device;
         let q = &self.queue;
-        let geometry = geometry::Geometry::new(d, q, s, self.capabilities.ray_tracing)?;
+        let coast = xsource::coast::is_beach(s).then(|| coast::Shore::new(d, s));
+        let geometry =
+            geometry::Geometry::new(d, q, s, self.capabilities.ray_tracing && coast.is_none())?;
         let (atlas, normals, records) = atlas::pack(d, q, &s.materials)?;
         let ambient_cubes = probes::storage(d, s);
         let materials = geometry::buffer(
@@ -670,6 +679,7 @@ impl Renderer {
         };
         self.scene = Some(World {
             geometry,
+            coast,
             group,
             shadow_group,
             blend_group,
@@ -732,6 +742,7 @@ impl Renderer {
         let frame = RenderScene {
             scene: s,
             simulation,
+            coast: self.scene.as_ref().is_some_and(|s| s.coast.is_some()),
         };
         let _ = self.resize_scaled(self.targets.output_size, o.upscale);
         if let Some(world) = self.scene.as_ref()
@@ -798,7 +809,11 @@ impl Renderer {
 
         let use_rt = self.world_rt.is_some() && world.rt_group.is_some() && o.rtx_enabled();
         let sun = s.sun.try_normalize().unwrap_or(Vec3::Z);
-        let sun_vp = geometry::light_matrix(camera, sun);
+        let sun_vp = if frame.coast {
+            coast::light_matrix(camera, sun)
+        } else {
+            geometry::light_matrix(camera, sun)
+        };
         let mut lights = s
             .entities
             .iter()
@@ -813,7 +828,15 @@ impl Renderer {
             prev_vp: prev_vp.to_cols_array_2d(),
             inv_vp: vp_unjittered.inverse().to_cols_array_2d(),
             sun_vp: sun_vp.to_cols_array_2d(),
-            eye: camera.pos.extend(o.time).to_array(),
+            eye: camera
+                .pos
+                .extend(
+                    frame
+                        .simulation
+                        .and_then(|s| s.coast.as_ref())
+                        .map_or(o.time, |c| c.water.age()),
+                )
+                .to_array(),
             sun: sun.extend(s.sunlight).to_array(),
             screen: [in_w, in_h, s.haze, o.exposure],
             output_jitter: [out_w, out_h, jitter[0], jitter[1]],
@@ -873,7 +896,7 @@ impl Renderer {
             r.update(m);
         }
         q.write_buffer(&world.materials, 0, bytemuck::cast_slice(&world.records));
-        let stats = world
+        let mut stats = world
             .geometry
             .update(d, q, frame, [vp_unjittered, sun_vp], o, backdrop);
 
@@ -908,81 +931,98 @@ impl Renderer {
         } else {
             world.geometry.sync_meshes(q, None, s);
         }
-        if o.shadows && !(use_rt && o.rtx_shadows) {
-            let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Sun shadow map"),
-                color_attachments: &[],
-                depth_stencil_attachment: depth(&self.shadow_depth),
-                ..Default::default()
+        if let Some(shore) = &mut world.coast {
+            shore.draw(coast::Frame {
+                d,
+                q,
+                encoder: &mut encoder,
+                geometry: &world.geometry,
+                uniform: &self.uniform,
+                shadow: &self.shadow_depth,
+                compare: &self.compare,
+                linear: &self.linear,
+                targets: &self.targets,
+                frame,
+                o,
+                stats: &mut stats,
             });
-            p.set_pipeline(&self.shadow);
-            p.set_bind_group(0, &world.shadow_group, &[]);
-            world.geometry.draw(&mut p, geometry::Layer::Shadow);
-        }
-        // Draw the scaled 3D sky before the world. Preserve color and motion
-        // while clearing depth, so even overlapping mountains stay behind
-        // doors and windows. Sky geometry does not cast shadows into the map.
-        for layer in [
-            geometry::Layer::Sky,
-            geometry::Layer::World,
-            geometry::Layer::Equipment,
-        ] {
-            let sky = layer == geometry::Layer::Sky;
-            let held = layer == geometry::Layer::Equipment;
-            if sky && !world.geometry.has_sky || held && o.held.is_none() {
-                continue;
+        } else {
+            if o.shadows && !(use_rt && o.rtx_shadows) {
+                let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Sun shadow map"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: depth(&self.shadow_depth),
+                    ..Default::default()
+                });
+                p.set_pipeline(&self.shadow);
+                p.set_bind_group(0, &world.shadow_group, &[]);
+                world.geometry.draw(&mut p, geometry::Layer::Shadow);
             }
-            // Keep true scene depth for SSAO and motion reprojection. The
-            // view model's private depth prevents clipping through scenery.
-            let z = if held {
-                let size = self.targets.internal_size;
-                self.targets.equipment_depth.get_or_insert_with(|| {
-                    target(d, DEPTH, size, wgpu::TextureUsages::empty())
-                        .create_view(&Default::default())
-                })
-            } else {
-                &self.targets.depth
-            };
-            let attachment = |v| {
-                color_clear(v).map(|mut a| {
-                    if held || (!sky && world.geometry.has_sky) {
-                        a.ops.load = wgpu::LoadOp::Load;
-                    }
-                    a
-                })
-            };
-            let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(if held {
-                    "First person"
-                } else if sky {
-                    "3D sky"
-                } else if use_rt {
-                    "Forward HDR RT"
+            // Draw the scaled 3D sky before the world. Preserve color and motion
+            // while clearing depth, so even overlapping mountains stay behind
+            // doors and windows. Sky geometry does not cast shadows into the map.
+            for layer in [
+                geometry::Layer::Sky,
+                geometry::Layer::World,
+                geometry::Layer::Equipment,
+            ] {
+                let sky = layer == geometry::Layer::Sky;
+                let held = layer == geometry::Layer::Equipment;
+                if sky && !world.geometry.has_sky || held && o.held.is_none() {
+                    continue;
+                }
+                // Keep true scene depth for SSAO and motion reprojection. The
+                // view model's private depth prevents clipping through scenery.
+                let z = if held {
+                    let size = self.targets.internal_size;
+                    self.targets.equipment_depth.get_or_insert_with(|| {
+                        target(d, DEPTH, size, wgpu::TextureUsages::empty())
+                            .create_view(&Default::default())
+                    })
                 } else {
-                    "Forward HDR"
-                }),
-                color_attachments: &[
-                    attachment(&self.targets.hdr),
-                    attachment(&self.targets.motion),
-                ],
-                depth_stencil_attachment: depth(z),
-                ..Default::default()
-            });
-            if !sky
-                && !held
-                && use_rt
-                && let (Some(rt_pipe), Some(rt_group)) = (&self.world_rt, &world.rt_group)
-            {
-                p.set_pipeline(rt_pipe);
-                p.set_bind_group(0, rt_group, &[]);
-            } else {
-                p.set_pipeline(&self.world);
-                p.set_bind_group(0, &world.group, &[]);
+                    &self.targets.depth
+                };
+                let attachment = |v| {
+                    color_clear(v).map(|mut a| {
+                        if held || (!sky && world.geometry.has_sky) {
+                            a.ops.load = wgpu::LoadOp::Load;
+                        }
+                        a
+                    })
+                };
+                let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(if held {
+                        "First person"
+                    } else if sky {
+                        "3D sky"
+                    } else if use_rt {
+                        "Forward HDR RT"
+                    } else {
+                        "Forward HDR"
+                    }),
+                    color_attachments: &[
+                        attachment(&self.targets.hdr),
+                        attachment(&self.targets.motion),
+                    ],
+                    depth_stencil_attachment: depth(z),
+                    ..Default::default()
+                });
+                if !sky
+                    && !held
+                    && use_rt
+                    && let (Some(rt_pipe), Some(rt_group)) = (&self.world_rt, &world.rt_group)
+                {
+                    p.set_pipeline(rt_pipe);
+                    p.set_bind_group(0, rt_group, &[]);
+                } else {
+                    p.set_pipeline(&self.world);
+                    p.set_bind_group(0, &world.group, &[]);
+                }
+                world.geometry.draw(&mut p, layer);
+                p.set_pipeline(&self.blend);
+                p.set_bind_group(0, &world.blend_group, &[]);
+                world.geometry.draw_transparent(&mut p, layer);
             }
-            world.geometry.draw(&mut p, layer);
-            p.set_pipeline(&self.blend);
-            p.set_bind_group(0, &world.blend_group, &[]);
-            world.geometry.draw_transparent(&mut p, layer);
         }
         let pair = self
             .targets
