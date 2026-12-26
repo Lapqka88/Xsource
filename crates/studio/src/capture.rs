@@ -1,3 +1,4 @@
+mod sequence;
 use super::Args;
 use anyhow::Result;
 use std::{path::Path, time::Instant};
@@ -60,6 +61,16 @@ pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
     if let Some([width, height, layers]) = renderer.atlas_size() {
         println!("Атлас материалов: {width}x{height} × {layers}");
     }
+    if args.record.is_some() || args.live_frames > 0 {
+        return sequence::run(
+            args,
+            scene,
+            simulation.expect("validated coastal scene"),
+            renderer,
+            &d,
+            &q,
+        );
+    }
     let draw = |renderer: &mut Renderer| {
         renderer.draw_interpolated(scene, &scene.camera, args.options, simulation.as_ref())
     };
@@ -110,6 +121,18 @@ pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
 }
 
 pub fn save(d: &wgpu::Device, q: &wgpu::Queue, tex: &wgpu::Texture, path: &Path) -> Result<()> {
+    let pixels = pixels(d, q, tex)?;
+    image::save_buffer(
+        path,
+        &pixels,
+        tex.width(),
+        tex.height(),
+        image::ColorType::Rgba8,
+    )?;
+    Ok(())
+}
+
+fn pixels(d: &wgpu::Device, q: &wgpu::Queue, tex: &wgpu::Texture) -> Result<Vec<u8>> {
     let extent = tex.size();
     let stride = (extent.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let buffer = d.create_buffer(&wgpu::BufferDescriptor {
@@ -143,12 +166,5 @@ pub fn save(d: &wgpu::Device, q: &wgpu::Queue, tex: &wgpu::Texture, path: &Path)
         .chunks_exact(stride as usize)
         .flat_map(|row| row[..extent.width as usize * 4].iter().copied())
         .collect::<Vec<_>>();
-    image::save_buffer(
-        path,
-        &pixels,
-        extent.width,
-        extent.height,
-        image::ColorType::Rgba8,
-    )?;
-    Ok(())
+    Ok(pixels)
 }

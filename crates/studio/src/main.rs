@@ -23,6 +23,9 @@ pub(crate) struct Args {
     pub file: Option<PathBuf>,
     pub mounts: Vec<PathBuf>,
     pub render: Option<PathBuf>,
+    pub record: Option<PathBuf>,
+    pub duration: Option<f32>,
+    pub live_frames: u32,
     pub ui_capture: Option<PathBuf>,
     pub select: Option<usize>,
     pub tabs: Option<String>,
@@ -61,6 +64,9 @@ fn main() -> Result<()> {
             "--sun" => a.sun = Some(finite_value(&value()?)?),
             "--surge" => a.surge = true,
             "--render" => a.render = Some(value()?.into()),
+            "--record" => a.record = Some(value()?.into()),
+            "--duration" => a.duration = Some(finite_value(&value()?)?),
+            "--live-bench" => a.live_frames = value()?.parse::<u32>()?.clamp(1, 100000),
             "--ui-capture" => a.ui_capture = Some(value()?.into()),
             "--select" => a.select = Some(value()?.parse()?),
             "--tabs" => a.tabs = Some(value()?),
@@ -120,7 +126,7 @@ fn main() -> Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --coast  [--take lift|roll]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs hierarchy,object,profiler\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
+                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --coast  [--take lift|roll]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --record КЛИП.mp4 [--duration СЕКУНДЫ]  --live-bench КАДРЫ\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs hierarchy,object,profiler\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
@@ -165,9 +171,30 @@ fn main() -> Result<()> {
     } else {
         xsource::demo()
     };
+    let animation = a.record.is_some() || a.live_frames > 0;
+    let offscreen = animation || a.render.is_some() || a.frames > 0;
+    if animation {
+        ensure!(
+            xsource::coast::is_beach(&scene),
+            "Для --record или --live-bench нужна сцена берега"
+        );
+        ensure!(
+            a.frames == 0
+                && a.render.is_none()
+                && a.ui_capture.is_none()
+                && !(a.live_frames > 0 && a.record.is_some()),
+            "Для записи, снимка и замера нужны отдельные запуски"
+        );
+    }
+    if let Some(duration) = a.duration {
+        ensure!(
+            a.record.is_some() && (1. / 60.0..=600.).contains(&duration),
+            "Для --duration укажите --record и длительность от одного кадра до 600 секунд"
+        );
+    }
     if a.take.is_some() {
         ensure!(a.coast, "Для воспроизведения опыта добавьте --coast");
-        if a.render.is_none() && a.frames == 0 {
+        if !offscreen {
             a.play = true;
         }
     }
@@ -178,12 +205,12 @@ fn main() -> Result<()> {
         );
     }
     ensure!(
-        !a.surge || a.play || a.render.is_some() || a.frames > 0,
+        !a.surge || a.play || offscreen,
         "Для волны добавьте --play, --render или --bench"
     );
     ensure!(
-        a.at == 0. || a.render.is_some() || a.frames > 0,
-        "Для --at добавьте --render или --bench"
+        a.at == 0. || offscreen,
+        "Для --at нужен снимок, замер или запись ролика"
     );
     if let Some(angle) = a.sun {
         xsource::coast::daylight(&mut scene, angle);
@@ -203,7 +230,7 @@ fn main() -> Result<()> {
     for note in &scene.notes {
         println!("{note}");
     }
-    if a.render.is_some() || a.frames > 0 {
+    if offscreen {
         return capture::run(&a, &mut scene);
     }
     editor::run(&a, scene)
