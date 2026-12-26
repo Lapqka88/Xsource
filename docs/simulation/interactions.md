@@ -17,6 +17,7 @@
 | [x] | Игрок → вода → положение глаз | Течение замедляет или уносит, тело возбуждает след на поверхности | `camera_can_cross_the_free_surface_in_both_directions` |
 | [x] | Рука → точка на теле → опора | Тяга, толчок, отпускание с сохранением скорости и вращения, бросок | `ordinary_grip_leaves_heavy_rock_supported_then_strong_grip_lifts_and_spins_it` |
 | [x] | Подъём → пустая лунка | Открытый морской край заполняет только соединённую с ним область при старте | `lift_uses_the_same_commands_with_multiple_ticks_per_frame` |
+| [x] | Рука → поверхность → прибой | Полёт порции в метрах, импульс в точке удара, объём локальных отложений и передача во взвесь | `pour_moves_a_finite_load_from_a_hole_to_a_mound`, `grains_settle_on_the_moving_stone_then_the_incoming_surge_carries_them` |
 
 ## Баланс песка
 
