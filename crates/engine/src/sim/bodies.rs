@@ -214,9 +214,13 @@ impl Simulation {
         b.apply_impulse(force * h, true);
     }
 
-    pub(super) fn update_props(&mut self, scene: &mut Scene, _dt: f32) {
+    pub(super) fn update_props(&mut self, scene: &mut Scene, dt: f32) {
         self.contacts.clear();
+        if let Some(coast) = self.coast.as_mut() {
+            coast.sync_bed(&mut self.rigids);
+        }
         if self.props.is_empty() {
+            self.update_beach(dt);
             return;
         }
         let start = Instant::now();
@@ -249,6 +253,7 @@ impl Simulation {
             e.angles = Vec3::new(pitch.to_degrees(), yaw.to_degrees(), roll.to_degrees());
         }
         self.clock.stats.bodies_ms += start.elapsed().as_secs_f64() * 1000.;
+        self.update_beach(dt);
     }
 
     fn collect_contacts(&mut self) {

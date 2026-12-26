@@ -3,7 +3,9 @@ mod bodies;
 pub use bodies::{BodyState, ContactEvent, GrabSettings};
 mod cinematic;
 mod clock;
+mod coast;
 pub use clock::{FIXED_STEP, MAX_CATCH_UP, StepStats, TICK_HZ};
+pub use coast::Coast;
 mod colliders;
 pub use colliders::ColliderKind;
 pub(crate) mod collision;
@@ -434,6 +436,7 @@ pub struct Simulation {
     triggers: Vec<TriggerState>,
     props: Vec<PropBody>,
     rigids: rigid::RigidWorld,
+    pub coast: Option<Box<Coast>>,
     contacts: Vec<ContactEvent>,
     sparks: Vec<SparkState>,
     anims: Vec<AnimEntityState>,
@@ -709,8 +712,17 @@ impl Simulation {
         }
 
         let collision = Arc::new(collision::CollisionIndex::new(scene));
-        let mut rigids =
-            rigid::RigidWorld::new(scene, &collision, !prop_ids.is_empty(), settings.gravity);
+        let beach = scene
+            .entities
+            .iter()
+            .position(|e| e.property("xsource_ground") == Some("sand"));
+        let gravity = if beach.is_some() {
+            units::to_hammer(9.81)
+        } else {
+            settings.gravity
+        };
+        let mut rigids = rigid::RigidWorld::new(scene, &collision, !prop_ids.is_empty(), gravity);
+        let coast = beach.map(|id| Box::new(Coast::new(id, &mut rigids)));
         let props = prop_ids
             .into_iter()
             .filter_map(|id| rigids.spawn(scene, id))
@@ -757,10 +769,22 @@ impl Simulation {
             hud_message: None,
             held_prop: None,
             time: 0.0,
-            gravity: settings.gravity,
-            walk_speed: settings.walk_speed,
-            sprint_speed: settings.sprint_speed,
-            jump_speed: settings.jump_speed,
+            gravity,
+            walk_speed: if coast.is_some() {
+                units::to_hammer(1.86)
+            } else {
+                settings.walk_speed
+            },
+            sprint_speed: if coast.is_some() {
+                units::to_hammer(4.5)
+            } else {
+                settings.sprint_speed
+            },
+            jump_speed: if coast.is_some() {
+                units::to_hammer(3.35)
+            } else {
+                settings.jump_speed
+            },
             started: false,
             killed: HashSet::new(),
             logic,
@@ -772,6 +796,7 @@ impl Simulation {
             triggers,
             props,
             rigids,
+            coast,
             contacts: Vec::new(),
             sparks,
             anims: Vec::new(),
@@ -1369,7 +1394,11 @@ impl Simulation {
             wish = wish.normalize();
         }
         let max_speed = if self.crouching {
-            CROUCH_SPEED
+            if self.coast.is_some() {
+                self.walk_speed * 0.52
+            } else {
+                CROUCH_SPEED
+            }
         } else if input.sprint {
             self.sprint_speed
         } else {
@@ -1391,6 +1420,7 @@ impl Simulation {
         self.move_horizontal(scene, Vec3::Y * (self.player_vel.y * dt), height);
         let falling = -self.player_vel.z;
         self.move_vertical(scene, self.player_vel.z * dt, height);
+        self.stand_on_beach(dt);
         if self.grounded && falling > 630. {
             self.inventory
                 .damage(&mut self.health, (falling - 630.) * 0.16);

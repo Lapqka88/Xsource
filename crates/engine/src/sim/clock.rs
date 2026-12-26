@@ -13,6 +13,7 @@ pub struct StepStats {
     pub dropped_seconds: f64,
     pub simulation_ms: f64,
     pub bodies_ms: f64,
+    pub ground_ms: f64,
     pub broad_phase_ms: f64,
     pub narrow_phase_ms: f64,
     pub solver_ms: f64,

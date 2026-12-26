@@ -1,0 +1,196 @@
+//! Sand is shared by the player controller, Rapier, the water solver and the GPU.
+use super::{
+    Simulation, materials,
+    rigid::RigidWorld,
+    units::{to_hammer, to_meters},
+};
+use crate::{
+    Quat, Vec2, Vec3,
+    coast::{CELL, EXTENT, Footprint, Ground, HEIGHT, WIDTH},
+};
+use rapier3d::{
+    parry::{shape::HeightFieldFlags, utils::Array2},
+    prelude::*,
+};
+use std::time::Instant;
+
+const TILE: usize = 64;
+const STRIDE: usize = 2;
+const COLS: usize = (WIDTH - 1) / TILE;
+const ROWS: usize = (HEIGHT - 1) / TILE;
+const SIZE: f32 = TILE as f32 * CELL;
+
+fn field(tile: usize, sand: &Ground) -> SharedShape {
+    let n = TILE / STRIDE + 1;
+    let x0 = tile % COLS * TILE;
+    let y1 = (tile / COLS + 1) * TILE;
+    // Rapier's terrain is in XZ with +Y up. The collider rotation maps its
+    // columns to +X and its rows to -Y. Adjacent tiles share one sample.
+    let heights = Array2::from_fn(n, n, |row, col| {
+        sand.heights()[(y1 - row * STRIDE) * WIDTH + x0 + col * STRIDE]
+    });
+    SharedShape::heightfield_with_flags(
+        heights,
+        Vec3::new(SIZE, 1., SIZE),
+        HeightFieldFlags::FIX_INTERNAL_EDGES,
+    )
+}
+
+#[derive(Clone, Debug)]
+pub struct Coast {
+    pub ground: Ground,
+    pub ground_id: usize,
+    tiles: Vec<ColliderHandle>,
+    stride_m: f32,
+    left: bool,
+    loads: Vec<Vec3>,
+}
+
+impl Coast {
+    pub(super) fn new(ground_id: usize, rigids: &mut RigidWorld) -> Self {
+        let ground = Ground::default();
+        rigids.set_material(ground_id, materials::lookup("sand"));
+        let tiles = (0..COLS * ROWS)
+            .map(|t| {
+                let p = (Vec2::new((t % COLS) as f32, (t / COLS) as f32) + Vec2::splat(0.5)) * SIZE
+                    - EXTENT;
+                let col = ColliderBuilder::new(field(t, &ground))
+                    .position(Pose::from_parts(
+                        p.extend(0.),
+                        Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                    ))
+                    .friction(0.8)
+                    .restitution(0.01)
+                    .user_data((ground_id + 1) as u128);
+                rigids.world.insert_collider(col, None)
+            })
+            .collect();
+        for n in [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y] {
+            rigids.world.insert_collider(
+                ColliderBuilder::halfspace(rapier3d::na::Unit::new_unchecked(-n.extend(0.)))
+                    .translation((n * EXTENT).extend(0.)),
+                None,
+            );
+        }
+        Self {
+            ground,
+            ground_id,
+            tiles,
+            stride_m: 0.,
+            left: false,
+            loads: Vec::new(),
+        }
+    }
+
+    pub(super) fn sync_bed(&mut self, rigids: &mut RigidWorld) {
+        let mut dirty = [false; COLS * ROWS];
+        self.ground.take_changes(|x, y, n| {
+            let x0 = x.saturating_sub(1) / TILE;
+            let y0 = y.saturating_sub(1) / TILE;
+            for ty in y0..=((y + n) / TILE).min(ROWS - 1) {
+                for tx in x0..=((x + n) / TILE).min(COLS - 1) {
+                    dirty[ty * COLS + tx] = true;
+                }
+            }
+        });
+        for (t, &changed) in dirty.iter().enumerate() {
+            if changed {
+                rigids.world.colliders[self.tiles[t]].set_shape(field(t, &self.ground));
+            }
+        }
+    }
+}
+
+impl Simulation {
+    pub(super) fn stand_on_beach(&mut self, dt: f32) {
+        let Some(coast) = &mut self.coast else {
+            return;
+        };
+        let limit = to_hammer(EXTENT - Vec2::splat(0.2));
+        self.player_pos.x = self.player_pos.x.clamp(-limit.x, limit.x);
+        self.player_pos.y = self.player_pos.y.clamp(-limit.y, limit.y);
+        let feet = to_meters(self.player_pos.truncate());
+        let bed = to_hammer(coast.ground.elevation(feet));
+        if self.player_pos.z > bed + 0.4 || self.player_vel.z > 0. {
+            return;
+        }
+        self.player_pos.z = bed;
+        self.player_vel.z = 0.;
+        self.grounded = true;
+        let v = to_meters(self.player_vel.truncate());
+        coast.stride_m += v.length() * dt;
+        if coast.stride_m >= 0.58 {
+            let axis = v.normalize_or_zero();
+            coast.stride_m -= 0.58;
+            coast.left = !coast.left;
+            let pos = feet + axis.perp() * if coast.left { 0.11 } else { -0.11 };
+            for (shift, r, w) in [
+                (-0.079, Vec2::new(0.063, 0.051), 0.38),
+                (0.059, Vec2::new(0.102, 0.058), 0.62),
+            ] {
+                coast.ground.compress(
+                    Footprint {
+                        center: pos + axis * shift,
+                        axis,
+                        radii: r,
+                        impulse: 78. * 9.81 * dt * w,
+                        slip: v,
+                    },
+                    dt,
+                );
+            }
+        }
+    }
+
+    pub(super) fn update_beach(&mut self, dt: f32) {
+        let Some(coast) = &mut self.coast else {
+            return;
+        };
+        let start = Instant::now();
+        coast.loads.resize(self.props.len(), Vec3::ZERO);
+        coast.loads.fill(Vec3::ZERO);
+        // Sum the substeps and all contacting triangles before applying pressure
+        // once per body. A finer collision mesh must not sink the body faster.
+        for contact in &self.contacts {
+            if contact.other != Some(coast.ground_id) || contact.impulse_ns.z <= 0. {
+                continue;
+            }
+            if let Ok(i) = self
+                .props
+                .binary_search_by_key(&contact.entity, |b| b.entity)
+            {
+                coast.loads[i] +=
+                    to_meters(contact.point_hu.truncate()).extend(1.) * contact.impulse_ns.z;
+            }
+        }
+        for (p, &load) in self.props.iter().zip(&coast.loads) {
+            if load.z <= 0.005 {
+                continue;
+            }
+            let world = &self.rigids.world;
+            let b = &world.bodies[p.handle];
+            let collider = &world.colliders[b.colliders()[0]];
+            let half = collider.shape().compute_local_aabb().half_extents();
+            let axis = (*b.rotation() * Vec3::X).truncate().normalize_or_zero();
+            let support = load.truncate() / load.z;
+            let centroid = b.center_of_mass().truncate();
+            let radii = half.truncate() * 0.98;
+            if radii.max_element() < 0.042 {
+                continue;
+            }
+            let center = centroid.lerp(support, 0.22);
+            coast.ground.compress(
+                Footprint {
+                    center,
+                    axis,
+                    radii,
+                    impulse: load.z,
+                    slip: b.linvel().truncate(),
+                },
+                dt,
+            );
+        }
+        coast.ground.settle();
+        self.clock.stats.ground_ms += start.elapsed().as_secs_f64() * 1000.;
+    }
+}

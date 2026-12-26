@@ -3,6 +3,7 @@
 pub mod anim;
 pub mod audio;
 pub mod choreo;
+pub mod coast;
 mod demo;
 pub use demo::demo;
 pub mod import;

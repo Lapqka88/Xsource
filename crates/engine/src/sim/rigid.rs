@@ -125,6 +125,17 @@ fn collider(shape: Geometry, entity: usize, mat: Option<&PhysicalMaterial>) -> C
 }
 
 impl RigidWorld {
+    pub(super) fn set_material(
+        &mut self,
+        entity: usize,
+        material: Option<&'static PhysicalMaterial>,
+    ) {
+        if self.surfaces.0.len() <= entity {
+            self.surfaces.0.resize(entity + 1, None);
+        }
+        self.surfaces.0[entity] = material;
+    }
+
     pub fn new(scene: &Scene, collision: &CollisionIndex, has_bodies: bool, gravity: f32) -> Self {
         let mut result = Self::default();
         let world = &mut result.world;
@@ -211,10 +222,7 @@ impl RigidWorld {
         if prop_bool(e, "xsource_lock_rotation", false) {
             body = body.lock_rotations();
         }
-        if self.surfaces.0.len() <= entity {
-            self.surfaces.0.resize(entity + 1, None);
-        }
-        self.surfaces.0[entity] = settings.material;
+        self.set_material(entity, settings.material);
         let kind = shape.kind;
         let col = collider(shape, entity, settings.material)
             .mass(settings.mass_kg)

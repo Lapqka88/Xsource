@@ -1,0 +1,28 @@
+//! Procedural beach. All simulation fields here use metres, seconds and kg.
+//! Only the boundary with Scene and the camera uses Hammer units.
+mod ground;
+pub use ground::{CELL, Footprint, Ground, HEIGHT, WIDTH, beach_height};
+
+use crate::Vec2;
+
+pub const EXTENT: Vec2 = Vec2::new(
+    (WIDTH - 1) as f32 * CELL * 0.5,
+    (HEIGHT - 1) as f32 * CELL * 0.5,
+);
+
+pub(crate) fn interpolate(
+    p: Vec2,
+    w: usize,
+    h: usize,
+    stride: f32,
+    sample: impl Fn(usize) -> f32,
+) -> f32 {
+    let v = ((p + EXTENT) / stride).clamp(Vec2::ZERO, Vec2::new((w - 1) as f32, (h - 1) as f32));
+    let x = (v.x as usize).min(w - 2);
+    let y = (v.y as usize).min(h - 2);
+    let f = v - Vec2::new(x as f32, y as f32);
+    let i = y * w + x;
+    let a = sample(i) * (1. - f.x) + sample(i + 1) * f.x;
+    let b = sample(i + w) * (1. - f.x) + sample(i + w + 1) * f.x;
+    a * (1. - f.y) + b * f.y
+}
