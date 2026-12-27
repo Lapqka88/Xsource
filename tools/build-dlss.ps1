@@ -85,7 +85,7 @@ try {
             $env:BINDGEN_EXTRA_CLANG_ARGS = ('--target=x86_64-w64-mingw32 -isystem "{0}" -isystem "{1}"' -f $headers,$internal).Replace('\','/')
         }
     }
-    $opts = @('build','--release','--locked','-p','xsource-studio','--features','dlss','--bins')
+    $opts = @('build','--release','--locked','-p','xsource-studio','-p','xsource-mcp','--features','dlss','--bins')
     if ($Offline) { $opts += '--offline' }
     & cargo @opts
     if ($LASTEXITCODE) { throw 'Ошибка сборки Xsource с DLSS.' }

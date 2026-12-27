@@ -1,0 +1,23 @@
+[package]
+name = "xsource-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+dlss = ["xsource-renderer/dlss"]
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.23"
+image.workspace = true
+pollster = "0.4"
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "sync"] }
+wgpu.workspace = true
+xsource.workspace = true
+xsource-renderer.workspace = true

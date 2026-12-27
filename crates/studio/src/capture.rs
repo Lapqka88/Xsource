@@ -3,7 +3,7 @@ use super::Args;
 use anyhow::Result;
 use std::{path::Path, time::Instant};
 use xsource::Scene;
-use xsource_renderer::Renderer;
+use xsource_renderer::{Renderer, read_rgba8 as pixels};
 
 pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
     let simulation =
@@ -152,41 +152,4 @@ pub fn save(d: &wgpu::Device, q: &wgpu::Queue, tex: &wgpu::Texture, path: &Path)
         image::ColorType::Rgba8,
     )?;
     Ok(())
-}
-
-fn pixels(d: &wgpu::Device, q: &wgpu::Queue, tex: &wgpu::Texture) -> Result<Vec<u8>> {
-    let extent = tex.size();
-    let stride = (extent.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = d.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Capture"),
-        size: stride as u64 * extent.height as u64,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let mut encoder = d.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        tex.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(stride),
-                rows_per_image: None,
-            },
-        },
-        extent,
-    );
-    q.submit([encoder.finish()]);
-    let (tx, rx) = std::sync::mpsc::channel();
-    buffer.map_async(wgpu::MapMode::Read, .., move |result| {
-        let _ = tx.send(result);
-    });
-    d.poll(wgpu::PollType::wait_indefinitely())?;
-    rx.recv()??;
-    let data = buffer.slice(..).get_mapped_range()?;
-    let pixels = data
-        .chunks_exact(stride as usize)
-        .flat_map(|row| row[..extent.width as usize * 4].iter().copied())
-        .collect::<Vec<_>>();
-    Ok(pixels)
 }
