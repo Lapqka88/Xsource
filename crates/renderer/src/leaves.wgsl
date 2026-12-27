@@ -122,7 +122,8 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
     let alpha=(material&4096)!=0;
     let kind=i32(floor(i.tint.y+0.001));
     let rnd=fract(i.tint.y)*2.08;
-    let leafy=alpha||kind==4||kind==5;
+    // Coppice shoots use the same opaque bark layers as the trees.
+    let leafy=alpha||(kind==4&&index<512)||kind==5;
     let tree=kind>=1&&kind<=3;
     let eye=frame.eye.xyz*metre;
     let to_eye=eye-p;

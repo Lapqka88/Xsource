@@ -17,7 +17,7 @@ impl Landscape {
                 continue;
             }
             let edge = smooth(0.018, 0.42, a.canopy) * (1. - smooth(0.44, 0.921, a.canopy));
-            let bank = smooth(1.05, 0.075, dh) * smooth(-0.2, 0.07, dh);
+            let bank = smooth(1.42, 0.361, dh) * smooth(0.096, 0.35, dh);
             let path = self.config.path_offset(p);
             let verge = smooth(0.79, 1.58, path) * smooth(5.9, 1.7, path);
             let coast = smooth(2.87, 1.12, a.h);
@@ -30,12 +30,12 @@ impl Landscape {
             let wood = a.canopy;
             let gap = 1. - wood;
             let choice = f(0);
-            let rocks = 0.005 + 0.138 * a.rock.powi(2) + 0.031 * gravel + 0.026 * coast;
+            let rocks = 0.005 + 0.138 * a.rock.powi(2) + 0.076 * gravel + 0.026 * coast;
             let pebbles =
                 rocks + 0.028 + gravel * 0.21 + 0.11 * coast + 0.125 * smooth(1.32, 0., path);
             let woody = pebbles + 0.101 * wood + 0.012 * coast + 0.011 * gravel;
             let stump = woody + wood * 0.014;
-            let bushes = (0.011 * gap + 0.48 * edge + 0.49 * bank + 0.239 * wood + 0.296 * verge)
+            let bushes = (0.023 * gap + 0.772 * edge + 0.857 * bank + 0.213 * wood + 0.261 * verge)
                 * (0.19 + hedge * 1.63)
                 * (1. - a.rock)
                 * (1. - a.snow);
@@ -73,7 +73,7 @@ impl Landscape {
             {
                 let v = f(3);
                 let h = 0.38
-                    + v * v * (0.731 + 1.12 * hedge + 1.08 * edge + 1.32 * bank + 1.13 * verge);
+                    + v * v * (0.731 + 1.12 * hedge + 1.166 * edge + 1.541 * bank + 1.13 * verge);
                 (Species::Shrub, h, h * 0.21, h * 0.54)
             } else {
                 continue;
@@ -112,5 +112,186 @@ impl Landscape {
                 yaw: f(7) * std::f32::consts::TAU,
             });
         }
+        self.trail_margin(tile, corner, emit);
+    }
+
+    /// Reserve separate ids for verge recruits and gravel clusters. Each
+    /// eight-metre bend can have one side grazed and the other overgrown.
+    /// The candidate depends only on the global strip and the world seed.
+    fn trail_margin(&self, tile: usize, corner: Vec2, emit: &mut impl FnMut(Object)) {
+        let size = TILE as f32;
+        let s = self.config;
+        let centre = s.path_crossing(corner.y + size * 0.5);
+        if centre.y > size || (corner.x + 0.5 * size - centre.x).abs() > size + 8. {
+            return;
+        }
+        let y0 = corner.y as i32;
+        for i in 0..TILE as i32 {
+            let row = y0 + i;
+            let block = hash(s.seed ^ 993, row.div_euclid(7), 451);
+            let bias = if block & 1 == 0 { 1. } else { -1. };
+            let flowers = unit(hash(block, 940, 93));
+            for j in 0..6 {
+                let key = hash(s.seed ^ 4431, row, j);
+                let f = |k| unit(hash(key, k, 17));
+                let shrub = j < 2;
+                let chance = if j == 0 { 0.26 + flowers * 0.38 } else { 0.21 };
+                if (shrub && (s.density <= 0. || f(0) > chance * s.density))
+                    || (!shrub && f(0) > 0.26 + 0.41 * flowers)
+                {
+                    continue;
+                }
+                let y = row as f32 + f(1);
+                let v = s.path_crossing(y);
+                if v.y > 0.1 {
+                    continue;
+                }
+                let tall = f(2);
+                let h = 0.459 + 0.596 * flowers + tall * tall * 1.286;
+                let side = if j == 0 { bias } else { -bias };
+                let offset = if shrub {
+                    side * (0.78 + h * 0.54 + f(3).powi(2) * 1.12)
+                } else {
+                    (f(2) * 2. - 1.) * (0.762 + 0.212 * flowers)
+                };
+                let p = Vec2::new(v.x + offset, y);
+                if !(corner.x..corner.x + size).contains(&p.x) {
+                    continue;
+                }
+                let a = self.at(p);
+                if a.h < 1.38 || a.snow > 0.48 || a.rock > 0.72 {
+                    continue;
+                }
+                let (kind, height, radius, width) = if shrub {
+                    if a.h - a.water < 0.24
+                        || a.canopy > 0.75
+                        || self.normal(p).z < 0.73
+                        || self
+                            .clearings
+                            .iter()
+                            .any(|q| q.distance_squared(p) < (h * 0.54 + 0.91).powi(2))
+                        || self.tile_ids(p, 1.52).any(|k| {
+                            self.trees_in(k).iter().any(|t| {
+                                t.pos.truncate().distance_squared(p)
+                                    < (h * 0.34 + t.radius + 0.13).powi(2)
+                            })
+                        })
+                    {
+                        continue;
+                    }
+                    (Species::Shrub, h, h * 0.21, h * 0.54)
+                } else {
+                    if a.h - a.water < -0.162
+                        || self.clearings.iter().any(|q| q.distance_squared(p) < 1.17)
+                    {
+                        continue;
+                    }
+                    let r = 0.021 + f(3).powi(2) * (0.041 + 0.079 * offset.abs());
+                    (
+                        Species::Pebble,
+                        r * (0.369 + 0.361 * f(4)),
+                        r,
+                        r * (0.628 + 0.3189 * f(5)),
+                    )
+                };
+                let index = (tile * 256 + i as usize * 6 + j as usize) as u32;
+                emit(Object {
+                    id: 0x8800_0000 | index,
+                    kind,
+                    pos: p.extend(a.h),
+                    height,
+                    radius,
+                    width,
+                    yaw: f(7) * std::f32::consts::TAU,
+                });
+            }
+        }
+    }
+}
+
+impl Object {
+    /// Stable and patch-coherent species selector. The side of a trail
+    /// can flower, wet channels recruit willows, shade favours hazel.
+    pub fn coppice(self, w: &Landscape) -> Option<usize> {
+        if self.kind != Species::Shrub || w.config.legacy || self.height < 0.43 {
+            return None;
+        }
+        let p = self.pos.truncate();
+        let a = w.at(p);
+        if a.h < 4.2 || a.snow > 0.15 {
+            return None;
+        }
+        let f = self.random(276);
+        let patch = noise(w.config.seed ^ 94, p * 0.119) * 0.43 + 0.41 * f;
+        let trail = w.config.path_offset(p) < 4.8;
+        let family = if trail && patch > 0.126 || a.canopy < 0.28 && patch > 0.517 {
+            0
+        } else if a.h - a.water < 1.44 {
+            1
+        } else if patch < 0.23 {
+            2
+        } else {
+            3
+        };
+        Some(family * 4 + (hash(self.id, 53, 7) as usize % 4))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wild::Config;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn trail_recruits_are_stable_across_tiles_and_leave_space_to_walk() {
+        let w = Landscape::generate(Config {
+            span: 1024,
+            ..Config::default()
+        })
+        .unwrap();
+        let mut ids = BTreeSet::new();
+        let mut sides = [0; 2];
+        let mut variants = BTreeSet::new();
+        let mut stones = 0;
+        for tile in 0..w.tiles.len() {
+            let mut first = Vec::new();
+            w.margin(tile, &mut |o| {
+                assert!(ids.insert(o.id), "duplicate object at {:?}", o.pos);
+                if o.id & 0xff00_0000 != 0x8800_0000 {
+                    return;
+                }
+                let p = o.pos.truncate();
+                let offset = p.x - w.config.path_crossing(p.y).x;
+                assert!((p - w.tiles[tile].center).abs().max_element() <= TILE as f32 * 0.5);
+                let a = w.at(p);
+                assert!((a.h - o.pos.z).abs() < 0.001);
+                if o.kind == Species::Shrub {
+                    assert!(offset.abs() >= 0.77 + o.width);
+                    assert!(a.h - a.water >= 0.24);
+                    sides[usize::from(offset > 0.)] += 1;
+                    if let Some(variant) = o.coppice(&w) {
+                        assert!(variant < 16);
+                        variants.insert(variant);
+                    }
+                } else {
+                    assert_eq!(o.kind, Species::Pebble);
+                    assert!(offset.abs() < 0.98);
+                    stones += 1;
+                }
+                first.push((o.id, o.pos, o.coppice(&w)));
+            });
+            if !first.is_empty() {
+                let mut second = Vec::new();
+                w.margin(tile, &mut |o| {
+                    if o.id & 0xff00_0000 == 0x8800_0000 {
+                        second.push((o.id, o.pos, o.coppice(&w)));
+                    }
+                });
+                assert_eq!(first, second);
+            }
+        }
+        assert!(stones > 20 && sides.iter().all(|count| *count > 5));
+        assert!(variants.len() >= 4);
     }
 }

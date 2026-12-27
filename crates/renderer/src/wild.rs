@@ -3,6 +3,7 @@
 mod bank;
 mod canopy;
 mod clouds;
+mod coppice;
 mod impostor;
 mod light;
 mod meadow;

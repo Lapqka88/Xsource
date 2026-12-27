@@ -28,6 +28,7 @@ impl Vertex {
 #[derive(Clone, Copy)]
 pub(super) enum Shape {
     Timber(usize),
+    Coppice(usize),
     Scan(Model, f32),
 }
 #[repr(C)]
@@ -74,6 +75,13 @@ impl Shapes {
                 ranges.push(first..idx.len() as u32);
             }
         }
+        for n in 0..super::coppice::FORMS {
+            for lod in 0..LEVELS {
+                let first = idx.len() as u32;
+                super::coppice::grow(&mut v, &mut idx, n, lod);
+                ranges.push(first..idx.len() as u32);
+            }
+        }
         let start = idx.len();
         let detailed = v.len();
         for form in catalog.iter().flat_map(|lib| &lib.forms) {
@@ -94,7 +102,7 @@ impl Shapes {
             eprintln!("Геометрия превышает размер буфера, остаются деревья");
             v.truncate(detailed);
             idx.truncate(start);
-            ranges.truncate(growth::stock().len() * LEVELS);
+            ranges.truncate((growth::stock().len() + super::coppice::FORMS) * LEVELS);
             if (v.len() * size_of::<Vertex>()) as u64 > d.limits().max_storage_buffer_binding_size {
                 return None;
             }
@@ -103,8 +111,9 @@ impl Shapes {
             catalog
         };
         eprintln!(
-            "Геометрия биомов · {} форм деревьев · {} моделей · {} треугольников во всех LOD · {} МиБ вершин",
+            "Геометрия биомов · {} форм деревьев · {} форм кустов · {} моделей · {} треугольников во всех LOD · {} МиБ вершин",
             growth::stock().len(),
+            super::coppice::FORMS,
             catalog.as_ref().map_or(0, |c| c.forms.len()),
             idx.len() / 3,
             (v.len() * size_of::<Vertex>()) >> 20
@@ -126,11 +135,12 @@ impl Shapes {
     pub fn queue(&mut self, model: Shape, lod: usize, pose: Pose, pass: usize) {
         let index = match model {
             Shape::Timber(i) => i,
+            Shape::Coppice(i) => growth::stock().len() + i,
             Shape::Scan(model, random) => {
                 let Some(lib) = self.catalog.as_ref() else {
                     return;
                 };
-                growth::stock().len() + lib.variant(model, random)
+                growth::stock().len() + super::coppice::FORMS + lib.variant(model, random)
             }
         };
         self.slots[pass][LEVELS * index + lod].push(pose);

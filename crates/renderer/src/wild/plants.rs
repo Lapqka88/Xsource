@@ -148,6 +148,8 @@ impl Plants<'_> {
         let d = p.distance(self.eye);
         let end = if tree {
             GEOMETRY_END
+        } else if o.kind == Species::Shrub {
+            (44. + size * 51.).min(98.)
         } else {
             (size * 53. + 15.).min(87.)
         };
@@ -172,6 +174,12 @@ impl Plants<'_> {
         let lod = usize::from(d > near) + usize::from(d > far);
         let (source, scale) = if let Some(index) = o.architecture() {
             (Shape::Timber(index), Vec3::new(o.width, o.width, o.height))
+        } else if let Some(index) = o.coppice(self.world) {
+            let spread = 0.739 + o.random(421) * 0.457;
+            (
+                Shape::Coppice(index),
+                Vec3::new(o.height * spread, o.height * spread, o.height),
+            )
         } else {
             let species = o.model(self.world);
             (Shape::Scan(species, o.random(333)), o.model_scale(species))
@@ -209,7 +217,16 @@ impl Plants<'_> {
         let state = if tree {
             [o.radius, wet, cut, if loose { 1. } else { 0. }]
         } else if o.kind == Species::Shrub {
-            let bend = self.state.map(|s| s.bend(p.truncate())).unwrap_or_default();
+            let mut bend = self.state.map(|s| s.bend(p.truncate())).unwrap_or_default();
+            if let Some(zone) = self
+                .state
+                .and_then(|s| s.shore.as_ref())
+                .filter(|s| s.contains(p.truncate()))
+            {
+                let water = zone.water_at(p.truncate());
+                let ratio = (water.depth / o.height).clamp(0., 1.);
+                bend += water.velocity.clamp_length_max(1.45) * (0.391 * ratio);
+            }
             [flex, wet, bend.x, bend.y]
         } else {
             [flex, wet, 0., if loose { 1. } else { 0. }]
