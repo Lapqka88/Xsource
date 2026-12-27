@@ -18,6 +18,9 @@
 | [x] | Рука → точка на теле → опора | Тяга, толчок, отпускание с сохранением скорости и вращения, бросок | `ordinary_grip_leaves_heavy_rock_supported_then_strong_grip_lifts_and_spins_it` |
 | [x] | Подъём → пустая лунка | Открытый морской край заполняет только соединённую с ним область при старте | `lift_uses_the_same_commands_with_multiple_ticks_per_frame` |
 | [x] | Рука → поверхность → прибой | Полёт порции в метрах, импульс в точке удара, объём локальных отложений и передача во взвесь | `pour_moves_a_finite_load_from_a_hole_to_a_mound`, `grains_settle_on_the_moving_stone_then_the_incoming_surge_carries_them` |
+| [x] | Погружение → поворот → трение | Мокрый след и плёнка в системе координат тела | `wet_band_turns_with_the_rock_and_loses_gloss_before_drying` |
+| [x] | Поры → рука → сухое место | Переносимый объём жидкости вычитается на месте отбора и возвращается при выгрузке | `wet_scoop_moves_pore_water_to_dry_sand_without_an_external_source` |
+| [x] | Бросок → первый удар → результат | Состояние испытания включено в контрольную точку | `beach_trials_use_a_real_first_hit_and_switch_once_on_a_multi_tick_frame` |
 
 ## Баланс песка
 
