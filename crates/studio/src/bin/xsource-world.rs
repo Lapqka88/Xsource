@@ -120,6 +120,7 @@ struct Map {
     zoom: f32,
     point: Vec2,
     mark: Landmark,
+    custom: bool,
     message: String,
     time: f32,
     pins: [Vec2; 7],
@@ -140,6 +141,7 @@ impl Map {
             zoom: 1.,
             point: pins[0],
             mark: Landmark::Forest,
+            custom: false,
             message: String::new(),
             time: now.elapsed().as_secs_f32(),
         }
@@ -149,9 +151,72 @@ impl Map {
     }
     fn focus(&mut self, mark: Landmark) {
         self.mark = mark;
+        self.custom = false;
         self.point = self.pins[mark as usize];
         self.center = self.uv(self.point);
         self.zoom = if mark == Landmark::Vista { 1.5 } else { 4. };
+    }
+    fn launch(&self, player: bool) -> anyhow::Result<()> {
+        use std::{env, process::Command};
+        let executable = env::current_exe()?;
+        let root = executable
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("Нет каталога приложения"))?;
+        let stem = executable
+            .file_stem()
+            .and_then(|v| v.to_str())
+            .unwrap_or_default();
+        let base = if player { "xsource-player" } else { "xsource" };
+        let packaged = if player {
+            "Xsource-Wilds"
+        } else {
+            "Xsource-Land"
+        };
+        let binary = match stem
+            .strip_prefix("Xsource-World-")
+            .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        {
+            Some(n) => format!("{packaged}-{n}"),
+            None => base.to_owned(),
+        };
+        let bin = root.join(format!("{binary}{}", env::consts::EXE_SUFFIX));
+        anyhow::ensure!(
+            bin.is_file(),
+            "Нужен файл {} рядом с генератором",
+            bin.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let c = self.world.config;
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(root)
+            .args([
+                "--forest",
+                "--size",
+                "1490x900",
+                "--upscale",
+                "native",
+                "--sun",
+                "34",
+            ])
+            .arg("--seed")
+            .arg(c.seed.to_string())
+            .arg("--span")
+            .arg(c.span.to_string())
+            .arg("--density")
+            .arg(c.density.to_string())
+            .arg("--relief")
+            .arg(c.relief.to_string());
+        if self.custom {
+            cmd.arg("--point")
+                .arg(self.point.x.to_string())
+                .arg(self.point.y.to_string());
+        } else {
+            cmd.arg("--start").arg(self.mark.key());
+        }
+        let mut child = cmd.spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
     }
     fn save(&mut self) {
         let Some(path) = rfd::FileDialog::new()
@@ -165,10 +230,13 @@ impl Map {
             self.message = "Выберите новое имя для карты".into();
             return;
         }
-        self.message = match self
-            .world
-            .config
-            .scene(self.mark)
+        let c = self.world.config;
+        let scene = if self.custom {
+            c.survey(self.point)
+        } else {
+            c.scene(self.mark)
+        };
+        self.message = match scene
             .map_err(anyhow::Error::msg)
             .and_then(|s| s.save(&path))
         {
@@ -247,11 +315,39 @@ impl Map {
         ui.label(RichText::new("ТОЧКА СТАРТА").size(12.).color(PALE));
         ui.horizontal_wrapped(|ui| {
             for m in VISITS {
-                if ui.selectable_label(m == self.mark, m.label()).clicked() {
+                if ui
+                    .selectable_label(!self.custom && m == self.mark, m.label())
+                    .clicked()
+                {
                     self.focus(m)
                 }
             }
         });
+        let changed = self.params != self.world.config;
+        ui.horizontal(|ui| {
+            let label = if self.custom {
+                "Полёт из точки"
+            } else {
+                "Играть в 3D"
+            };
+            let w = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
+            for (play, text) in [(true, label), (false, "Студия 3D")] {
+                let b = if play {
+                    egui::Button::new(RichText::new(text).strong().color(INK)).fill(MINT)
+                } else {
+                    egui::Button::new(text)
+                };
+                if ui.add_enabled(!changed, b.min_size(vec2(w, 36.))).clicked() {
+                    self.message = match self.launch(play) {
+                        Ok(()) => "Открывается отдельное окно 3D".into(),
+                        Err(e) => format!("Не удалось открыть 3D • {e}"),
+                    };
+                }
+            }
+        });
+        if changed {
+            ui.colored_label(PALE, "Примените параметры кнопкой «Создать мир».");
+        }
         let a = self.world.at(self.point);
         ui.separator();
         ui.label(RichText::new(a.biome()).size(20.).color(MINT));
@@ -275,7 +371,7 @@ impl Map {
         });
         ui.colored_label(
             PALE,
-            "Колесо меняет масштаб. Перетащите карту мышью. Щелчок покажет свойства места.",
+            "Колесо меняет масштаб. Перетащите карту мышью. Щелчком выберите место полёта или точку старта.",
         );
         if !self.message.is_empty() {
             ui.label(&self.message);
@@ -319,6 +415,20 @@ impl eframe::App for Map {
             {
                 let s = (pos - rect.center()) / rect.width() * self.world.config.span as f32;
                 self.point = Vec2::new(s.x, -s.y);
+                self.custom = true;
+                for mark in VISITS {
+                    let uv = self.uv(self.pins[mark as usize]);
+                    let loc = rect.min + uv * rect.width();
+                    if pos.distance(loc) < 10.
+                        || egui::Rect::from_min_size(loc + vec2(9., -12.), vec2(84., 24.))
+                            .contains(pos)
+                    {
+                        self.mark = mark;
+                        self.point = self.pins[mark as usize];
+                        self.custom = false;
+                        break;
+                    }
+                }
             }
             let painter = ui.painter();
             painter.rect_filled(r, 0., C::from_rgb(7, 17, 22));
@@ -336,7 +446,7 @@ impl eframe::App for Map {
                 if !r.contains(pos) {
                     continue;
                 }
-                let active = index == self.mark as usize;
+                let active = !self.custom && index == self.mark as usize;
                 let color = if active { MINT } else { C::WHITE };
                 let box1 = egui::Rect::from_min_size(pos + vec2(9., -12.), vec2(84., 24.));
                 painter.circle_filled(pos, 6., INK);

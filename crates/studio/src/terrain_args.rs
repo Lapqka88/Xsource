@@ -9,6 +9,7 @@ pub(crate) struct TerrainArgs {
     pub enabled: bool,
     params: Config,
     start: Landmark,
+    point: Option<xsource::Vec2>,
 }
 impl TerrainArgs {
     pub fn parse(&mut self, flag: &str, mut value: impl FnMut() -> Result<String>) -> Result<bool> {
@@ -18,6 +19,9 @@ impl TerrainArgs {
             "--span" => self.params.span = value()?.parse()?,
             "--density" => self.params.density = value()?.parse()?,
             "--relief" => self.params.relief = value()?.parse()?,
+            "--point" => {
+                self.point = Some(xsource::Vec2::new(value()?.parse()?, value()?.parse()?))
+            }
             "--start" => self.start = value()?.parse().map_err(anyhow::Error::msg)?,
             _ => return Ok(false),
         }
@@ -29,6 +33,10 @@ impl TerrainArgs {
             !incompatible,
             "Параметры генератора --forest несовместимы с --camp, --coast и файлом уровня"
         );
-        self.params.scene(self.start).map_err(anyhow::Error::msg)
+        match self.point {
+            Some(p) => self.params.survey(p),
+            None => self.params.scene(self.start),
+        }
+        .map_err(anyhow::Error::msg)
     }
 }

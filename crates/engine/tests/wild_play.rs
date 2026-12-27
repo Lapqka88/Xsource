@@ -183,3 +183,22 @@ fn river_current_and_deep_water_support_the_player() {
     assert!(m.wilderness.as_ref().unwrap().swimming);
     assert!(to_meters(m.player_pos).z > water.water - 1.43);
 }
+
+#[test]
+fn map_click_roundtrips_as_a_flight_camera_and_rejects_bad_coordinates() {
+    let c = Config {
+        span: 1024,
+        ..Default::default()
+    };
+    assert!(c.survey(Vec2::splat(f32::NAN)).is_err());
+    assert!(c.survey(Vec2::new(-512.1, 100.)).is_err());
+    let p = Vec2::new(156.42, -27.5);
+    let s = c.survey(p).unwrap();
+    let m = Simulation::start(&s);
+    assert!(m.noclip);
+    let pos = to_meters(m.player_pos);
+    assert!(pos.truncate().distance(p) < 0.0001);
+    let a = m.wilderness.as_ref().unwrap().world.at(p);
+    assert!((pos.z - a.h.max(a.water) - 3.6).abs() < 0.001);
+    assert!(to_meters(s.camera.pos - m.camera(66.).pos).length() < 0.001);
+}

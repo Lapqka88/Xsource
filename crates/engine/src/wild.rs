@@ -93,6 +93,37 @@ impl Config {
         crate::coast::daylight(&mut s, 34.);
         Ok(s)
     }
+    /// A hand-picked map position starts in free flight just above the
+    /// surface. This avoids forcing a standing player inside a rock or trunk.
+    pub fn survey(self, p: Vec2) -> Result<Scene, &'static str> {
+        self.checked()?;
+        if !p.is_finite() || p.abs().max_element() > self.span as f32 * 0.5 {
+            return Err("Координаты точки должны быть внутри карты");
+        }
+        let p = p.clamp(
+            Vec2::splat(1. - self.span as f32 * 0.5),
+            Vec2::splat(self.span as f32 * 0.5 - 1.),
+        );
+        let g = self.on_grid(p).0;
+        let mut scene = self.scene(Landmark::Vista)?;
+        let yaw = if p.length_squared() > 4. {
+            (-p).to_angle().to_degrees()
+        } else {
+            0.
+        };
+        let pos = to_hammer(p.extend(g.h.max(g.water) + 3.6));
+        let spawn = scene
+            .entities
+            .iter_mut()
+            .find(|e| e.kind == Kind::Spawn)
+            .ok_or("Не задана точка старта")?;
+        spawn.pos = pos;
+        spawn.angles = Vec3::new(19., yaw, 0.);
+        scene.camera.pos = pos + Vec3::Z * STAND_EYE;
+        scene.camera.pitch = 19.;
+        scene.camera.yaw = yaw;
+        Ok(scene)
+    }
     /// Resolve a stable choice for both a player start and an editor bookmark.
     pub fn view(self, mark: Landmark) -> (Vec3, f32, f32) {
         let size = self.span as f32;
