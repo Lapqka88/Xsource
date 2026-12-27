@@ -2,6 +2,7 @@
 //! The seaward boundary is the only external connection. Its integrated
 //! discharge is recorded separately from sand infiltration and solid volume.
 mod flow;
+mod residue;
 use super::{
     CELL, EXTENT, Ground, HEIGHT, SandResponse, WIDTH,
     ground::{FILM_DEPTH, PORE_DEPTH},
@@ -26,6 +27,8 @@ pub struct WaterSample {
     pub velocity: Vec2,
     pub foam: f32,
     pub sediment: f32,
+    /// Nonvolatile solute and surface oil in kg/m², including dry residue.
+    pub residue: Vec2,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -34,6 +37,8 @@ pub(super) struct Column {
     pub bed: f32,
     pub foam: f32,
     pub sediment: f32,
+    /// Nonvolatile solute and surface oil in kg/m², including dry residue.
+    pub residue: Vec2,
 }
 impl Column {
     #[inline]
@@ -53,6 +58,8 @@ pub struct Sea {
     max_signal: f32,
     // Residual foam adheres to the wet bed after the current recedes.
     strand: Vec<f32>,
+    residue_added: glam::DVec2,
+    residue_out: glam::DVec2,
     pub(super) cover: Vec<f32>,
     pub(super) time: f32,
     pub(super) surge_start: Option<f32>,
@@ -101,6 +108,8 @@ impl Sea {
             next_q: vec![Vec2::ZERO; N],
             max_signal: (GRAVITY * max_depth).sqrt(),
             strand: vec![0.; N],
+            residue_added: glam::DVec2::ZERO,
+            residue_out: glam::DVec2::ZERO,
             cover: vec![0.; N],
             time: 0.,
             surge_start: None,
@@ -199,6 +208,10 @@ impl Sea {
             velocity: Vec2::new(at(|s, i| s.velocity(i).x), at(|s, i| s.velocity(i).y)),
             foam: at(|s, i| s.cells[i].foam),
             sediment: at(|s, i| s.cells[i].sediment) / depth.max(0.005),
+            residue: Vec2::new(
+                at(|s, i| s.cells[i].residue.x),
+                at(|s, i| s.cells[i].residue.y),
+            ),
         }
     }
 
@@ -217,6 +230,7 @@ impl Sea {
             velocity: self.velocity(i),
             foam: c.foam,
             sediment: c.sediment / c.depth.max(0.005),
+            residue: c.residue,
         }
     }
 
@@ -441,6 +455,9 @@ impl Sea {
             );
         }
         self.wash(ground, dt);
+        if self.residue_added.y - self.residue_out.y > 1e-8 && self.tick.is_multiple_of(3) {
+            self.spread_film(dt * 3.);
+        }
         if self.tick.is_multiple_of(6) {
             self.erode(ground, 6. * dt);
         }
@@ -494,7 +511,10 @@ impl Sea {
             } else {
                 0.72 + 0.29 * (1. - shallow)
             };
-            c.foam = ((c.foam + source * dt) / (1. + dt * (fade + source))).clamp(0., 1.);
+            let film = (c.residue.y * 8.).min(1.);
+            c.foam = ((c.foam + source * dt * (1. - 0.87 * film))
+                / (1. + dt * (fade + source + 2.4 * film)))
+                .clamp(0., 1.);
             let thin = (1. - c.depth / 0.046).max(0.);
             let residue = if c.depth > 0.0004 && self.cover[i] < 0.004 {
                 c.foam * thin
@@ -520,7 +540,7 @@ impl Sea {
                 if covered {
                     let coat = ((1. - s.film) * (dt * 39.).min(1.) * FILM_DEPTH).min(liquid);
                     s.film += coat / FILM_DEPTH;
-                    let ease = 1. - 0.46 * (s.packed / 0.045).clamp(0., 1.);
+                    let ease = (1. - 0.46 * (s.packed / 0.045).clamp(0., 1.)) * (1. - 0.69 * film);
                     let gain =
                         ((1. - s.wet) * (dt * 4.64 * ease).min(1.) * PORE_DEPTH).min(liquid - coat);
                     s.wet += gain / PORE_DEPTH;

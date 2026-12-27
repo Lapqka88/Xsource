@@ -28,7 +28,7 @@ struct Flux {
     left: f32,
     right: f32,
     tangent: f32,
-    tracer: Vec2,
+    tracer: glam::Vec4,
 }
 
 #[inline]
@@ -70,9 +70,12 @@ fn interface<const X: bool>(a: Cell, b: Cell, outflow: f32) -> Flux {
         left: adv + sl * dp,
         right: adv + sr * dp,
         tangent: rate * donor.velocity[1 - axis],
-        tracer: Vec2::new(
+        tracer: glam::Vec4::new(
             donor.column.sediment / donor.column.depth.max(EPS),
             donor.column.foam,
+            // A dry salt crust redissolves up to the brine concentration.
+            (donor.column.residue.x / donor.column.depth.max(EPS)).min(1000. / 3.),
+            donor.column.residue.y / donor.column.depth.max(EPS),
         ) * rate,
     }
 }
@@ -120,6 +123,8 @@ impl Sea {
                 *face = interface::<X>(at(i), self.boundary(i), limit);
                 self.exchange -= f64::from(face.mass * k) * f64::from(AREA);
                 self.sand_out += f64::from(face.tracer.x * k) * f64::from(AREA);
+                self.residue_out +=
+                    (Vec2::new(face.tracer.z, face.tracer.w) * k).as_dvec2() * f64::from(AREA);
             }
         }
         let open = self.open;
@@ -191,6 +196,7 @@ impl Sea {
                         let h = (c.depth + dh).max(0.);
                         let dye = (enter.tracer - exit.tracer) * k;
                         c.sediment = (c.sediment + dye.x).max(0.);
+                        c.residue = (c.residue + Vec2::new(dye.z, dye.w)).max(Vec2::ZERO);
                         *q = momentum[i];
                         q[axis] += (enter.right - exit.left) * k;
                         q[1 - axis] += (enter.tangent - exit.tangent) * k;

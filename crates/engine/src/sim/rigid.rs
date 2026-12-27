@@ -56,7 +56,8 @@ impl PhysicsHooks for ContactMedia<'_> {
             if let Some(coast) = self.coast {
                 if id == coast.ground_id {
                     let response = coast.ground.response(point.truncate());
-                    grip = response.friction;
+                    let oil = coast.water.residue_at(point.truncate()).y;
+                    grip = response.friction * (1. - 0.68 * (oil * 7.).clamp(0., 1.));
                     wet = response.saturated;
                 } else if let Some(map) = coast.moisture.get(id)
                     && let Some(parent) = ctx.colliders[h].parent()

@@ -29,6 +29,7 @@ fn rim(sea: &Sea, p: Vec2, r: Vec2, axis: Vec2) -> (WaterSample, Vec2) {
     let mut q = Vec2::ZERO;
     let mut depth = 0.;
     let mut weight = 0.;
+    let mut residue = Vec2::ZERO;
     let mut moment = Vec2::ZERO;
     let mut first = Vec2::ZERO;
     let mut second = Vec2::ZERO;
@@ -55,6 +56,7 @@ fn rim(sea: &Sea, p: Vec2, r: Vec2, axis: Vec2) -> (WaterSample, Vec2) {
         moment += delta * (w * sample.surface);
         q += sample.velocity * w;
         depth += sample.depth;
+        residue += sample.residue;
         weight += w;
     }
     if weight == 0. {
@@ -68,6 +70,7 @@ fn rim(sea: &Sea, p: Vec2, r: Vec2, axis: Vec2) -> (WaterSample, Vec2) {
             surface: (surface - first.dot(slope)) / weight,
             velocity: (q / weight).clamp_length_max(6.7),
             depth: depth / 8.,
+            residue: residue * 0.125,
             ..Default::default()
         },
         slope,
@@ -110,7 +113,18 @@ impl Coast {
                 projected(Vec3::Z),
             );
             let radius = r.truncate().max_element();
-            let (sample, slope) = rim(&self.water, center.truncate(), r.truncate(), axis);
+            let in_tank = self.camp.as_ref().is_some_and(|c| {
+                c.tanks
+                    .iter()
+                    .any(|t| t.contains(center.truncate()) && center.z >= t.bottom.z - 0.01)
+            });
+            // An object inside a vessel displaces that vessel's contents.
+            // Applying the exterior water column as well would double its lift.
+            let (sample, slope) = if in_tank {
+                (WaterSample::default(), Vec2::ZERO)
+            } else {
+                rim(&self.water, center.truncate(), r.truncate(), axis)
+            };
             let h = ((sample.surface - center.z + r.z) / (2. * r.z)).clamp(0., 1.);
             let fraction = if sample.depth > 0.0008 {
                 h * h * (3. - 2. * h)
@@ -153,18 +167,19 @@ impl Coast {
             } else {
                 (volume.wet - dt * 0.015).max(contact * 0.43)
             };
-            if radius > 0.045 {
+            if radius > 0.045 && !in_tank {
                 self.water.obstacle(&self.ground, center, r, axis);
             }
             if fraction > 0. && b.is_dynamic() {
                 let displaced = volume.volume_m3 * fraction;
-                let buoyancy = 1000. * 9.81 * displaced;
+                let density = sample.density_kg_m3();
+                let buoyancy = density * 9.81 * displaced;
                 let relative = sample.velocity.extend(0.) - speed;
                 let direction = b.rotation().inverse() * relative.normalize_or_zero();
                 let projection = Vec3::new(local.y * local.z, local.x * local.z, local.x * local.y);
                 let area =
                     std::f32::consts::PI * fraction.powf(0.68) * (direction * projection).length();
-                let drag = relative * relative.length() * (0.5 * 1000. * 1.07 * area);
+                let drag = relative * relative.length() * (0.5 * density * 1.07 * area);
                 let lateral = drag.truncate().length();
                 let can_move = !b.is_sleeping()
                     || buoyancy > p.mass_kg * 9.81

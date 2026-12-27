@@ -433,6 +433,7 @@ fn reconstruct_surface(w: &Sea, g: &Ground, dst: &mut [[f32; 4]], scratch: &mut 
         // The bed scratch component is now available to shade residual
         // bubbles on sand even after the wet front leaves the cell.
         flow[i][2] = w.stranded_foam(i);
+        flow[i][3] = w.visible_residue_at(i);
     }
 }
 

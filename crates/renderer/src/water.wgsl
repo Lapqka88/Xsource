@@ -110,7 +110,9 @@ fn reflected(p:vec3f,dir:vec3f,base:vec3f)->vec3f {
     let geo=normalize(cross(dy,dx));
     if in_area>0.5 && (grid.y<0.00017 || p.z<sand(p.xy).x-0.0004) {discard;}
     if p.y< -4. && in_area<0.01 {discard;}
-    let current=flow_field(p.xy).xy*in_area;
+    let surface_data=flow_field(p.xy);
+    let oil=smoothstep(0.004,0.76,surface_data.w)*in_area;
+    let current=surface_data.xy*in_area;
     let t=frame.eye.w;
     let x=p.xy-current*0.031;
     let e=vec2f(0.007+0.021*smoothstep(3.,21.,d),0.);
@@ -120,7 +122,7 @@ fn reflected(p:vec3f,dir:vec3f,base:vec3f)->vec3f {
     let depth=max(0.,i.foam.z);
     let shallow=smoothstep(0.,0.15,depth);
     let distance_fade=exp(-0.006*d);
-    let far_slope=vec2f(0.36,0.59)*slope;
+    let far_slope=vec2f(0.36,0.59)*slope*(1.-0.81*oil);
     let g=normalize(mix(large,vec3f(0.,0.,1.),1.-0.74*distance_fade)+vec3f(far_slope*(0.24+0.92*shallow)*(0.34+0.66*distance_fade),0.));
     let under=under_eye()>0.;
     let n=select(g,-g,under);
@@ -144,6 +146,12 @@ fn reflected(p:vec3f,dir:vec3f,base:vec3f)->vec3f {
     let fres=0.021+0.978*pow(1.-nv,5.);
     let refl=reflected(p,r,skylight(r)*vec3f(0.54,0.624,0.64));
     var color=mix(transmission,refl,0.92*fres)+sun;
+    if oil>0.001 {
+        let path_delay=17.6*surface_data.w*sqrt(max(0.,0.53+0.47*nv*nv))+0.55*noise(x*28.);
+        let tint=vec3f(0.641,0.482,0.265)+0.124*cos(vec3f(0.899,1.055,1.277)*path_delay);
+        let slick=mix(transmission*tint,refl*(0.93+0.43*tint),0.19+0.75*fres);
+        color=mix(color,slick+sun,oil);
+    }
     let foot=max(length(dx),length(dy));
     let steep=smoothstep(0.051,0.49,1.-dn.z)*in_area;
     let churn=smoothstep(0.21,1.52,length(current));

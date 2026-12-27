@@ -288,8 +288,13 @@ fn sand_color(p:vec3f,base:vec3f,foot:f32,depth:f32,pixel:Span)->vec3f {
         shadow=ao*mix(0.36,1.,sample.ao);
         rough=mix(clamp(sample.rough,0.46,0.971),0.137+0.063*(1.-sample.height),polish);
     }
-    let lit=finish(p,sun_n,reflectance,rough,polish,shadow,soaked);
-    let trail=flow_field(uv).z*factor;
+    let residue=flow_field(uv).zw*factor;
+    let oil=smoothstep(0.012,0.84,residue.y*(0.94+0.38*fine+0.17*dust));
+    let salt=smoothstep(0.012,0.93,-residue.y)*(1.-wet);
+    reflectance=mix(reflectance,vec3f(0.712,0.694,0.652)*(0.81+0.33*grit),salt*0.68);
+    reflectance*=mix(vec3f(1.),vec3f(0.48,0.341,0.197),oil);
+    let lit=finish(p,sun_n,reflectance,mix(rough,0.148,oil),max(polish,oil),shadow,soaked);
+    let trail=residue.x;
     if trail<0.043 || depth>0.009 {return lit;}
     let air=foam_cells(uv,trail*1.52,foot);
     let bubbles=vec3f(0.19,0.275,0.411)*daytime()+solar()*sun_shadow(p,n1)*0.45*max(0.03,dot(n1,frame.sun.xyz));
