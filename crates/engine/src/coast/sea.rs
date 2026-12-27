@@ -1,6 +1,7 @@
-//! Conservative local-inertia shallow water on staggered faces.
+//! Conservative shallow-water flow with wet/dry hydrostatic reconstruction.
 //! The seaward boundary is the only external connection. Its integrated
 //! discharge is recorded separately from sand infiltration and solid volume.
+mod flow;
 use super::{
     CELL, EXTENT, Ground, HEIGHT, SandResponse, WIDTH,
     ground::{FILM_DEPTH, PORE_DEPTH},
@@ -44,12 +45,14 @@ impl Column {
 #[derive(Clone, Debug)]
 pub struct Sea {
     pub(super) cells: Vec<Column>,
-    /// Discharge per width (m²/s) to the positive neighbour, at faces.
+    /// Depth-integrated momentum (m²/s) at the cell centre.
     pub(super) q: Vec<Vec2>,
-    trial: Vec<Vec2>,
-    tracers: Vec<Vec2>,
-    transport: Vec<Vec2>,
-    limiter: Vec<f32>,
+    // Separate outputs allow adjacent rows to read the same old interface.
+    next_cells: Vec<Column>,
+    next_q: Vec<Vec2>,
+    max_signal: f32,
+    // Residual foam adheres to the wet bed after the current recedes.
+    strand: Vec<f32>,
     pub(super) cover: Vec<f32>,
     pub(super) time: f32,
     pub(super) surge_start: Option<f32>,
@@ -94,10 +97,10 @@ impl Sea {
         Self {
             cells,
             q: vec![Vec2::ZERO; N],
-            trial: vec![Vec2::ZERO; N],
-            tracers: vec![Vec2::ZERO; N],
-            transport: vec![Vec2::ZERO; W],
-            limiter: vec![1.; N],
+            next_cells: vec![Column::default(); N],
+            next_q: vec![Vec2::ZERO; N],
+            max_signal: (GRAVITY * max_depth).sqrt(),
+            strand: vec![0.; N],
             cover: vec![0.; N],
             time: 0.,
             surge_start: None,
@@ -201,14 +204,7 @@ impl Sea {
 
     #[inline]
     fn velocity(&self, i: usize) -> Vec2 {
-        let l = if i.is_multiple_of(W) {
-            0.
-        } else {
-            self.q[i - 1].x
-        };
-        let b = if i < W { 0. } else { self.q[i - W].y };
-        let h = self.cells[i].depth;
-        (self.q[i] + Vec2::new(l, b)) * (0.5 / h.max(0.018))
+        self.q[i] / self.cells[i].depth.max(0.005)
     }
 
     /// Data for the renderer in row-major order. Surface and depth are
@@ -222,6 +218,10 @@ impl Sea {
             foam: c.foam,
             sediment: c.sediment / c.depth.max(0.005),
         }
+    }
+
+    pub fn stranded_foam(&self, i: usize) -> f32 {
+        self.strand[i]
     }
 
     pub fn solid_thickness(&self, i: usize) -> f32 {
@@ -415,8 +415,8 @@ impl Sea {
                 .sin()
                 .powi(2)
         };
-        swell - 0.32 * pulse(1., 0.87) + 2.05 * pulse(3.78, 1.64) + 0.51 * pulse(5.10, 1.95)
-            - 0.25 * pulse(8.7, 2.35)
+        swell - 0.19 * pulse(1., 0.84) + 1.03 * pulse(3.65, 1.82) + 0.28 * pulse(5.12, 1.94)
+            - 0.18 * pulse(8.7, 2.35)
     }
 
     pub fn step(&mut self, ground: &mut Ground, dt: f32) {
@@ -432,121 +432,18 @@ impl Sea {
         for (i, c) in self.cells.iter_mut().enumerate() {
             c.bed = ground.z[Self::bed_index(i)] + self.cover[i];
         }
-        let count =
-            ((dt * (GRAVITY * self.max_depth).sqrt() / (0.61 * DX)).ceil() as usize).clamp(1, 12);
-        for _ in 0..count {
-            self.flow(dt / count as f32);
+        let signal = self.max_signal.max((GRAVITY * self.max_depth).sqrt());
+        let count = ((dt * signal / (0.85 * DX)).ceil() as usize).clamp(1, 12);
+        for sub in 0..count {
+            self.flow(
+                dt / count as f32,
+                (self.tick + sub as u64).is_multiple_of(2),
+            );
         }
         self.wash(ground, dt);
         if self.tick.is_multiple_of(6) {
             self.erode(ground, 6. * dt);
         }
-    }
-
-    fn flow(&mut self, dt: f32) {
-        let k = dt / DX;
-        let gk = k * GRAVITY;
-        let rate = |a: Column, b: Column, q: f32, left: f32, right: f32| {
-            let h = (a.level().max(b.level()) - a.bed.max(b.bed)).max(0.);
-            if h < EPS {
-                return 0.;
-            }
-            let damp = dt * (0.035 + 0.014 * q.abs() / (h * h + 0.0001));
-            let value = (0.91 * q + 0.045 * (left + right) + gk * h * (a.level() - b.level()))
-                / (1. + damp);
-            value.clamp(-7.5 * h, 7.5 * h)
-        };
-        let mut maximum = 0_f32;
-        // Face fluxes use one shared time level. First limit the sum of all
-        // four outflows by the donor volume, then update both sides identically.
-        for y in 0..H {
-            let mut left = 0_f32;
-            for x in 0..W {
-                let i = y * W + x;
-                let c = self.cells[i];
-                self.tracers[i] = Vec2::new(c.sediment / c.depth.max(EPS), c.foam);
-                let q = self.q[i];
-                let old_left = if x == 0 { 0. } else { self.q[i - 1].x };
-                let old_below = if y == 0 { 0. } else { self.q[i - W].y };
-                let below = if y == 0 { 0. } else { self.trial[i - W].y };
-                let right = if x + 1 == W {
-                    0.
-                } else {
-                    rate(c, self.cells[i + 1], q.x, old_left, self.q[i + 1].x)
-                };
-                let above = if y + 1 < H {
-                    rate(c, self.cells[i + W], q.y, old_below, self.q[i + W].y)
-                } else if self.open {
-                    let wave = self.incident(x as f32 * DX - EXTENT.x);
-                    let speed = (GRAVITY * c.depth.max(0.05)).sqrt();
-                    (speed * (c.level() - self.datum - 2. * wave)).clamp(-25., 25.)
-                } else {
-                    0.
-                };
-                let need = k * (right.max(0.) + above.max(0.) - below.min(0.) - left.min(0.));
-                self.limiter[i] = if need > c.depth { c.depth / need } else { 1. };
-                self.trial[i] = Vec2::new(right, above);
-                left = right;
-            }
-        }
-        self.transport.fill(Vec2::ZERO);
-        for y in 0..H {
-            let mut left = 0_f32;
-            let mut last = Vec2::ZERO;
-            for x in 0..W {
-                let i = y * W + x;
-                let q = self.trial[i];
-                let below = if y == 0 { 0. } else { self.q[i - W].y };
-                let right = q.x
-                    * if q.x >= 0. {
-                        self.limiter[i]
-                    } else {
-                        self.limiter[i + 1]
-                    };
-                let above = q.y
-                    * if q.y >= 0. {
-                        self.limiter[i]
-                    } else if y + 1 < H {
-                        self.limiter[i + W]
-                    } else {
-                        1.
-                    };
-                // Donor-cell transport. The liquid and its suspended grains
-                // cross the very same limited face, once in each ledger.
-                let fx = if right >= 0. {
-                    self.tracers[i]
-                } else {
-                    self.tracers[i + 1]
-                } * right;
-                let fy = if above >= 0. {
-                    self.tracers[i]
-                } else if y + 1 < H {
-                    self.tracers[i + W]
-                } else {
-                    Vec2::ZERO
-                } * above;
-                if y + 1 == H {
-                    self.exchange -= f64::from(above * k) * f64::from(AREA);
-                    self.sand_out += f64::from(fy.x * k) * f64::from(AREA);
-                }
-                let c = &mut self.cells[i];
-                let dye = (self.transport[x] + last - fx - fy) * k;
-                self.transport[x] = fy;
-                last = fx;
-                c.sediment = (c.sediment + dye.x).max(0.);
-                let bubbles = c.foam * c.depth + dye.y;
-                let dh = k * (below + left - right - above);
-                c.depth = (c.depth + dh).max(0.);
-                maximum = maximum.max(c.depth);
-                if c.depth > 0.001 {
-                    c.foam = (bubbles / c.depth).clamp(0., 1.);
-                }
-                c.foam = (c.foam + dh.max(0.) * 0.33 / c.depth.max(0.04)).min(1.);
-                self.q[i] = Vec2::new(right, above);
-                left = right;
-            }
-        }
-        self.max_depth = maximum;
     }
 
     fn erode(&mut self, ground: &mut Ground, dt: f32) {
@@ -585,11 +482,27 @@ impl Sea {
         for i in 0..N {
             let c = &mut self.cells[i];
             let speed = self.q[i].length() / c.depth.max(0.02);
-            c.foam *= (1. - dt * if c.depth < 0.002 { 2.1 } else { 0.86 }).max(0.);
-            if c.depth > 0.001 && c.depth < 0.38 {
-                c.foam =
-                    (c.foam + dt * (speed - 0.22).max(0.) * (1. - c.depth / 0.38) * 1.72).min(1.);
-            }
+            // The thin turbulent swash entrains bubbles. A quiescent wet
+            // edge does not brighten on its own. Part of the foam remains
+            // on the wet bed with a longer lifetime than the dry cell has.
+            let rough = (speed / (GRAVITY * c.depth.max(0.013)).sqrt() - 0.39).clamp(0., 2.);
+            let shallow = (1. - c.depth / 0.53).max(0.);
+            let churn = rough * shallow;
+            let source = (speed - 0.18).max(0.) * shallow * 0.9 + churn * 2.35;
+            let fade = if c.depth < 0.0004 {
+                4.7
+            } else {
+                0.72 + 0.29 * (1. - shallow)
+            };
+            c.foam = ((c.foam + source * dt) / (1. + dt * (fade + source))).clamp(0., 1.);
+            let thin = (1. - c.depth / 0.046).max(0.);
+            let residue = if c.depth > 0.0004 && self.cover[i] < 0.004 {
+                c.foam * thin
+            } else {
+                0.
+            };
+            self.strand[i] =
+                (self.strand[i] * (1. - dt * (0.62 + speed.min(2.) * 0.28))).max(residue);
             if i >= N - W || (i + 1).is_multiple_of(W) {
                 continue;
             }
@@ -686,6 +599,68 @@ mod tests {
                 .all(|c| c.depth.is_finite() && c.depth >= 0.)
         );
         assert!(sea.mass_error_m3().abs() < total * 0.000002);
+    }
+
+    #[test]
+    fn swash_foam_needs_motion_and_a_stranded_patch_decays() {
+        let mut sand = Ground::default();
+        let mut sea = Sea::new(&sand, 0., false);
+        for _ in 0..10 {
+            sea.step(&mut sand, DT);
+        }
+        assert!(sea.cells.iter().all(|c| c.foam < 1e-5));
+        assert!(sea.strand.iter().all(|x| *x < 1e-5));
+        let p = Vec2::new(0.9, 1.15);
+        sea.disturb(p, 0.8, Vec2::new(0., -160.), 2.8);
+        for _ in 0..26 {
+            sea.step(&mut sand, DT);
+        }
+        let (i, &peak) = sea
+            .strand
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap();
+        assert!(peak > 0.035, "no residue {peak}");
+        sea.cells[i].depth = 0.;
+        sea.q[i] = Vec2::ZERO;
+        for _ in 0..75 {
+            sea.wash(&mut sand, DT);
+        }
+        assert!(sea.stranded_foam(i) > 0. && sea.stranded_foam(i) < peak * 0.55);
+        assert!(sea.cells.iter().all(|c| (0.0..=1.0).contains(&c.foam)));
+    }
+
+    #[test]
+    fn shared_faces_and_open_boundary_do_not_depend_on_the_pool_size() {
+        let run = |n| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                let mut bed = Ground::default();
+                let mut sea = Sea::new(&bed, 0., true);
+                sea.disturb(Vec2::new(0.3, 1.26), 0.52, Vec2::new(-63., 38.), 3.);
+                sea.suspend(Vec2::new(0.25, 1.33), 0.00005);
+                sea.trigger_surge();
+                for _ in 0..65 {
+                    sea.step(&mut bed, DT);
+                }
+                sea
+            })
+        };
+        let a = run(1);
+        let b = run(3);
+        assert_eq!(a.exchange.to_bits(), b.exchange.to_bits());
+        assert_eq!(a.sand_out.to_bits(), b.sand_out.to_bits());
+        assert_eq!(a.q, b.q);
+        assert_eq!(a.strand, b.strand);
+        for (c, d) in a.cells.iter().zip(b.cells) {
+            assert_eq!(c.depth.to_bits(), d.depth.to_bits());
+            assert_eq!(c.sediment.to_bits(), d.sediment.to_bits());
+            assert_eq!(c.foam.to_bits(), d.foam.to_bits());
+        }
     }
 
     #[test]

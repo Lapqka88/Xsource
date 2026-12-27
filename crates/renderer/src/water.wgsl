@@ -110,7 +110,7 @@ fn reflected(p:vec3f,dir:vec3f,base:vec3f)->vec3f {
     let geo=normalize(cross(dy,dx));
     if in_area>0.5 && (grid.y<0.00017 || p.z<sand(p.xy).x-0.0004) {discard;}
     if p.y< -4. && in_area<0.01 {discard;}
-    let current=drift(p.xy)*in_area;
+    let current=flow_field(p.xy).xy*in_area;
     let t=frame.eye.w;
     let x=p.xy-current*0.031;
     let e=vec2f(0.007+0.021*smoothstep(3.,21.,d),0.);
@@ -144,12 +144,24 @@ fn reflected(p:vec3f,dir:vec3f,base:vec3f)->vec3f {
     let fres=0.021+0.978*pow(1.-nv,5.);
     let refl=reflected(p,r,skylight(r)*vec3f(0.54,0.624,0.64));
     var color=mix(transmission,refl,0.92*fres)+sun;
-    let flecks=noise(x*57.+t*0.31)*0.56+noise(x*283.-t*1.24)*0.44;
-    let crest=noise(x*8.6+noise(x*4.1+t*0.45)*2.);
-    let line=1.-smoothstep(0.0,0.024,depth);
-    let foam=i.foam.x*(0.032+0.43*crest)+line*(0.14+0.31*crest);
-    let bubbles=smoothstep(0.83,1.08,foam+flecks)*smoothstep(0.073,0.54,foam);
-    color=mix(color,vec3f(0.21,0.31,0.36)*daytime()+solar()*shade*max(0.,dot(g,l))*0.35,bubbles*0.93);
+    let foot=max(length(dx),length(dy));
+    let steep=smoothstep(0.051,0.49,1.-dn.z)*in_area;
+    let churn=smoothstep(0.21,1.52,length(current));
+    let line=(1.-smoothstep(0.001,0.052,depth))*in_area;
+    let foam=i.foam.x;
+    let coverage=foam*(0.928+line*0.118)+steep*(0.207+0.274*churn)*smoothstep(0.006,0.10,foam);
+    // Two staggered material coordinates advected by the solver. Each
+    // resets only when its weight is zero. No drift on still water.
+    let phase=fract(t*0.89);
+    let st2=p.xy+vec2f(0.17,0.62)*p.z;
+    let stretch=current*(0.39/(1.+0.68*length(current)));
+    let a=foam_cells(st2-stretch*(phase-0.5),coverage,foot);
+    let b=foam_cells(st2-stretch*(fract(phase+0.5)-0.5),coverage,foot);
+    let bubbles=mix(a,b,abs(phase*2.-1.));
+    let froth=vec3f(0.176,0.243,0.298)*daytime()+solar()*shade*(0.039+0.346*max(0.,dot(g,l)));
+    let scatter=vec3f(0.067,0.184,0.197)*daytime();
+    color=mix(color,scatter,min(0.41,coverage*0.34));
+    color=mix(color,froth,bubbles*0.89);
     if under {
         let escape=refract(-v,n,1.333);
         let below=vec3f(0.004,0.147,0.152)*daytime();

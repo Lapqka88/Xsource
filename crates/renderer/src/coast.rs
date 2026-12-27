@@ -373,6 +373,9 @@ fn reconstruct_surface(w: &Sea, g: &Ground, dst: &mut [[f32; 4]], scratch: &mut 
         if !wet && w.solid_thickness(i) < 0.001 && thickness > 0. {
             a[i][0] = flow[i][2] - 0.008;
         }
+        // The bed scratch component is now available to shade residual
+        // bubbles on sand even after the wet front leaves the cell.
+        flow[i][2] = w.stranded_foam(i);
     }
 }
 

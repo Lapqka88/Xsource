@@ -20,7 +20,7 @@ fn table(p:vec2f,base:u32,width:u32,height:u32,scale:f32)->vec4f {
 }
 fn sand(p:vec2f)->vec4f{return table(p,0u,513u,449u,25.);}
 fn sea(p:vec2f)->vec4f{return table(p,water_base,257u,225u,12.5);}
-fn drift(p:vec2f)->vec2f{return table(p,flow_base,257u,225u,12.5).xy;}
+fn flow_field(p:vec2f)->vec4f{return table(p,flow_base,257u,225u,12.5);}
 fn inland(p:vec2f)->f32{
     let edge=half_size-abs(p);
     return smoothstep(-0.02,0.42,min(edge.x,edge.y));
@@ -189,6 +189,33 @@ fn crystal(uv:vec2f,foot:f32)->vec4f {
     return vec4f(delta*mask,mix(-0.09,0.2,mask),seed-0.5)*(1.-smoothstep(0.0007,0.0031,foot));
 }
 
+// A shared pattern in metres for moving foam and the thin residue on the sand.
+// Its coverage comes from entrained air. Noise breaks up the boundary and
+// the last two bands resolve the menisci of millimetre bubbles up close.
+fn foam_cells(x:vec2f,energy:f32,foot:f32)->f32{
+    if energy<0.018 {return 0.;}
+    let warp=vec2f(noise(x*6.2),noise(x.yx*6.9+5.23))-0.5;
+    let v=x+warp*0.069;
+    let broad=noise(v*5.4);
+    let fingers=noise(v*17.3+warp*0.62);
+    let froth=noise(v.yx*53.1);
+    let specks=noise(v*154.);
+    let mask=0.31*broad+0.31*fingers+0.26*froth+0.24*specks-0.06;
+    let aa=0.041+0.1*smoothstep(0.001,0.015,foot);
+    let value=mask+min(1.06,energy)*0.412;
+    let patches=smoothstep(0.79-aa,0.91+aa,value);
+    var detail=1.;
+    if foot<0.006 {
+        let q=v*126.+warp*2.7;
+        let seed=hash(floor(q));
+        let offset=fract(q)-0.5+(vec2f(seed,hash(floor(q)+4.67))-0.5)*0.31;
+        let rad=length(offset)/(0.18+0.23*seed);
+        let rim=1.-smoothstep(0.71,1.,rad);
+        detail=1.-0.76*rim*(1.-smoothstep(0.0012,0.006,foot));
+    }
+    return min(1.,patches*detail+0.12*min(1.,energy)*specks)*smoothstep(0.018,0.31,energy);
+}
+
 fn sand_color(p:vec3f,base:vec3f,foot:f32,depth:f32)->vec3f {
     let uv=p.xy;
     let surface=sand(uv);
@@ -235,7 +262,12 @@ fn sand_color(p:vec3f,base:vec3f,foot:f32,depth:f32)->vec3f {
     let albedo=mix(color,vec3f(0.649,0.493,0.292)*shade,soaked);
     let polish=(0.44*wet*wet+0.56*film)*(1.-0.36*churn);
     let ao=1.-0.081*churn-0.39*concave-0.084*ripple*(1.-sin(small));
-    return finish(p,normal,albedo,mix(0.87,0.154,polish),polish,ao,soaked);
+    let lit=finish(p,normal,albedo,mix(0.87,0.154,polish),polish,ao,soaked);
+    let trail=flow_field(uv).z*factor;
+    if trail<0.043 || depth>0.009 {return lit;}
+    let air=foam_cells(uv,trail*1.52,foot);
+    let bubbles=vec3f(0.19,0.275,0.411)*daytime()+solar()*sun_shadow(p,n1)*0.45*max(0.03,dot(n1,frame.sun.xyz));
+    return mix(lit,bubbles,air*smoothstep(0.043,0.6,trail)*0.82);
 }
 
 // Smooth value noise in local metres. The three-dimensional veins stay
