@@ -202,8 +202,8 @@ fn wild_hud(p: &Painter, view: Rect, sim: &Simulation, w: &xsource::sim::Wildern
     use xsource::{sim::units::to_meters, wild::Species};
     let c = view.center();
     let feet = to_meters(sim.player_pos);
-    let sample = w.world.at(feet.truncate());
-    let icon = if w.focus.is_some() {
+    let sample = w.surface(feet.truncate());
+    let icon = if w.focus.is_some() || w.sand_focus.is_some() {
         VITAL
     } else {
         Color32::from_white_alpha(187)
@@ -238,13 +238,24 @@ fn wild_hud(p: &Painter, view: Rect, sim: &Simulation, w: &xsource::sim::Wildern
             w.moved.len()
         );
         let lines = format!(
-            "{title}\n{info}\n1 Роща     2 Ручей     3 Поляна     4 Пляж     5 Перевал     6 Снег     7 Панорама\nV Полёт     Shift Быстрее     Пробел Вверх     Ctrl Вниз\nПКМ Рубить     Е Взять     Q Бросить     СКМ Толкнуть     G Сила\nT Погода     J Порывы ветра     L Солнце     H Скрыть"
+            "{title}\n{info}\n1 Роща     2 Ручей     3 Поляна     4 Пляж     5 Перевал     6 Снег     7 Панорама     8 Прибой\nV Полёт     Shift Быстрее     Пробел Вверх     Ctrl Вниз\nПКМ Рубить     Е Взять     Q Бросить     СКМ Толкнуть     G Сила\nB Набрать песок     ПКМ Сыпать     Q Высыпать     Y Волна\nT Погода     J Порывы ветра     L Солнце     H Скрыть"
         );
         draw_badge_centered(p, position - egui::vec2(0., 51.), &lines, BORDER_HUD);
         return;
     }
     if w.message_time > 0. {
         draw_badge_centered(p, position, &w.message, BORDER_HUD);
+    } else if w.grains.hand_m3 > 0.0000001 {
+        draw_badge_centered(
+            p,
+            position,
+            &format!(
+                "Песок  {:.2} л    •    Влажность  {:.0}%       ПКМ   Сыпать     Q   Высыпать",
+                w.grains.hand_m3 * 1000.,
+                w.grains.wet * 100.
+            ),
+            BORDER_HUD,
+        );
     } else if let Some(o) = w.held.and_then(|id| w.moved.get(&id)) {
         draw_badge_centered(
             p,
@@ -254,6 +265,23 @@ fn wild_hud(p: &Painter, view: Rect, sim: &Simulation, w: &xsource::sim::Wildern
                 o.source.kind.name(),
                 o.source.mass_kg()
             ),
+            BORDER_HUD,
+        );
+    } else if let Some(point) = w.sand_focus
+        && let Some(s) = w.shore.as_ref()
+    {
+        let wet = s.ground.wetness(s.local(point.truncate()));
+        let name = if wet > 0.87 {
+            "Мокрый песок"
+        } else if wet > 0.32 {
+            "Влажный песок"
+        } else {
+            "Песок"
+        };
+        draw_badge_centered(
+            p,
+            position,
+            &format!("{name}    B   Набрать      Y   Волна"),
             BORDER_HUD,
         );
     } else if let Some(o) = w.focus
@@ -287,7 +315,7 @@ fn wild_hud(p: &Painter, view: Rect, sim: &Simulation, w: &xsource::sim::Wildern
         draw_badge_centered(
             p,
             position,
-            "1–7   Места      V   Полёт      H   Управление",
+            "1–8   Места      V   Полёт      H   Управление",
             BORDER_HUD,
         );
     }

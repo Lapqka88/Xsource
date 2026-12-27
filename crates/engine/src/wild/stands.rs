@@ -3,7 +3,7 @@ use crate::{Vec2, Vec3};
 use rayon::prelude::*;
 
 pub const TILE: usize = 32;
-pub const VISITS: [Landmark; 7] = [
+pub const VISITS: [Landmark; 8] = [
     Landmark::Forest,
     Landmark::River,
     Landmark::Meadow,
@@ -11,6 +11,7 @@ pub const VISITS: [Landmark; 7] = [
     Landmark::Ridge,
     Landmark::Snow,
     Landmark::Vista,
+    Landmark::Surf,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -23,6 +24,7 @@ pub enum Landmark {
     Ridge,
     Snow,
     Vista,
+    Surf,
 }
 impl Landmark {
     pub fn key(self) -> &'static str {
@@ -34,6 +36,7 @@ impl Landmark {
             Self::Ridge => "ridge",
             Self::Snow => "snow",
             Self::Vista => "vista",
+            Self::Surf => "surf",
         }
     }
     pub fn label(self) -> &'static str {
@@ -41,10 +44,11 @@ impl Landmark {
             Self::Forest => "Роща",
             Self::River => "Ручей",
             Self::Meadow => "Поляна",
-            Self::Beach => "Прибой",
+            Self::Beach => "Пляж",
             Self::Ridge => "Перевал",
             Self::Snow => "Вершина",
             Self::Vista => "Панорама",
+            Self::Surf => "Кромка воды",
         }
     }
 }
@@ -54,7 +58,7 @@ impl std::str::FromStr for Landmark {
         VISITS
             .into_iter()
             .find(|m| m.key() == s)
-            .ok_or("Укажите forest, river, meadow, beach, ridge, snow или vista")
+            .ok_or("Укажите forest, river, meadow, beach, ridge, snow, vista или surf")
     }
 }
 

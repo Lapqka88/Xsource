@@ -146,7 +146,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista | --point X_М Y_М] [--sun 34]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf | --point X_М Y_М] [--sun 34]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -440,6 +440,11 @@ impl PlayerApp {
             if args.surge {
                 coast.water.trigger_surge();
             }
+        }
+        if args.surge
+            && let Some(w) = &mut sim.wilderness
+        {
+            w.surge();
         }
         if args.skip_intro && sim.in_cutscene_camera() {
             sim.skip_cinematic(&mut scene);
@@ -917,10 +922,8 @@ fn main() -> Result<()> {
     ensure!(
         (!args.surge && args.sun.is_none() && args.game.is_none())
             || xsource::coast::is_beach(&scene)
-            || !args.surge
-                && args.game.is_none()
-                && xsource::wild::Config::from_scene(&scene).is_some(),
-        "Для --game и --surge нужна сцена берега, --sun работает и в долине"
+            || args.game.is_none() && xsource::wild::Config::from_scene(&scene).is_some(),
+        "Для --game нужна сцена берега, --sun и --surge работают и в долине"
     );
     if let Some(angle) = args.sun {
         xsource::coast::daylight(&mut scene, angle);

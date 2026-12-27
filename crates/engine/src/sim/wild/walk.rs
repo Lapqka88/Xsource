@@ -14,13 +14,16 @@ impl Simulation {
         let w = self.wilderness.as_mut().unwrap();
         let p = to_meters(self.player_pos);
         let xy = p.truncate();
-        let a = w.world.at(xy);
+        let a = w.surface(xy);
         w.depth = (a.water - p.z).max(0.);
         w.swimming = w.depth > if w.swimming { 0.95 } else { 1.18 } && a.depth() > 1.1;
-        let normal = w.world.normal(xy);
+        let normal = w
+            .shore
+            .as_ref()
+            .filter(|s| s.contains(xy))
+            .map_or_else(|| w.world.normal(xy), |s| s.ground.normal(s.local(xy)));
         if w.swimming {
-            *target = target.clamp_length_max(to_hammer(1.38))
-                + to_hammer(w.world.current(xy).truncate());
+            *target = target.clamp_length_max(to_hammer(1.38)) + to_hammer(w.flow(xy).truncate());
             let vz = if input.jump {
                 1.8
             } else if input.crouch {
@@ -33,7 +36,7 @@ impl Simulation {
         } else {
             *target *= 1. / (1. + w.depth * 0.77 + a.snow * 0.32 + w.wet * a.wet * 0.17);
             if w.depth > 0. {
-                *target += to_hammer(w.world.current(xy).truncate() * w.depth * 0.5);
+                *target += to_hammer(w.flow(xy).truncate() * w.depth * 0.5);
             }
             if self.grounded {
                 let grip = 0.65 + 0.12 * w.wet + 0.065 * a.snow;
@@ -86,7 +89,7 @@ impl Simulation {
         self.grounded = false;
         for pass in 0..4 {
             let mut changed = false;
-            p.z = p.z.max(w.world.at(p.truncate()).h);
+            p.z = p.z.max(w.surface(p.truncate()).h);
             for &h in &near {
                 let c = &r.colliders[h];
                 if c.is_sensor() || !c.is_enabled() {
@@ -128,7 +131,7 @@ impl Simulation {
                 break;
             }
         }
-        let h = w.world.at(p.truncate()).h;
+        let h = w.surface(p.truncate()).h;
         if p.z < h + 0.001 || was_grounded && v.z <= 0. && p.z < h + 0.138 {
             p.z = h;
             self.grounded = v.z <= 0.;

@@ -129,6 +129,7 @@ impl Config {
         let size = self.span as f32;
         let x = |v: f32| self.channel(v).y;
         let (anchor, yaw, pitch, alt) = match mark {
+            Landmark::Surf => return self.surf(),
             Landmark::Forest => (Vec2::new(0., x(0.) + 21.), -47., 7., 0.),
             Landmark::River => (
                 Vec2::new(0., x(0.) - self.channel(0.).half_width - 1.6),
@@ -180,6 +181,7 @@ impl Config {
                 Landmark::Ridge => a.canopy * 1.65 + a.rock + a.h * 0.003 - a.snow * 4.,
                 Landmark::Snow => a.snow * 6. + a.h * 0.006,
                 Landmark::Vista => -i as f32,
+                Landmark::Surf => unreachable!(),
             } - slope * 1.6
                 - if slope > 0.42 { 24. } else { 0. }
                 - i as f32 * 0.0035
@@ -195,6 +197,37 @@ impl Config {
             yaw
         };
         (p.extend(self.on_grid(p).0.h + alt + 0.07), yaw, pitch)
+    }
+    // Find an exposed beach lip across a bounded set of cross-sections
+    // outside the delta. Do not rely on the nominal unwarped coastline.
+    fn surf(self) -> (Vec3, f32, f32) {
+        let size = self.span as f32;
+        let x = -0.354 * size;
+        let mut best = (f32::NEG_INFINITY, Vec3::ZERO, 0.);
+        for line in 0..15 {
+            let y = self.channel(x).y - 95. - line as f32 * 11.;
+            for k in -39..39 {
+                let p = Vec2::new(x + k as f32 * 2., y);
+                let (a, slope) = self.on_grid(p);
+                if a.water > 0.015 || !(0.076..0.42).contains(&a.h) {
+                    continue;
+                }
+                let wet = self.on_grid(p - Vec2::X * 7.).0;
+                let dry = self.on_grid(p + Vec2::X * 4.).0;
+                let score = wet.depth().min(0.39) + dry.h.min(0.46) * 0.45
+                    - slope * 0.68
+                    - (a.h - 0.155).abs() * 3.
+                    - line as f32 * 0.006;
+                if score > best.0 {
+                    let v = Vec2::new(-1., 0.38).to_angle().to_degrees();
+                    best = (score, p.extend(a.h + 0.07), v);
+                }
+            }
+        }
+        if !best.0.is_finite() {
+            return self.view(Landmark::Beach);
+        }
+        (best.1, best.2, 21.)
     }
     fn on_grid(self, p: Vec2) -> (Sample, f32) {
         let s = if self.span <= 2048 { 1. } else { 2. };

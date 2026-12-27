@@ -1,0 +1,380 @@
+//! Reuse Beach's finite-volume water, grains and yielding bed at a river,
+//! sandbar or coast. All conversions here are translations in SI metres.
+use super::*;
+use crate::{
+    coast::{
+        EXTENT, FLOW_STEP, FLOW_WIDTH, Footprint, Ground, LOAD_WATER, Sea, SoilMemory, WaterSample,
+    },
+    sim::coast::SandTarget,
+    wild::Sample,
+};
+
+#[derive(Clone, Debug)]
+pub struct Shore {
+    pub origin: Vec3,
+    pub ground: Ground,
+    pub water: Sea,
+    stride: f32,
+    left: bool,
+}
+impl Shore {
+    pub fn local(&self, xy: Vec2) -> Vec2 {
+        xy - self.origin.truncate()
+    }
+    pub fn contains(&self, xy: Vec2) -> bool {
+        Ground::contains(self.local(xy))
+    }
+    pub fn elevation(&self, xy: Vec2) -> f32 {
+        self.ground.elevation(self.local(xy)) + self.origin.z
+    }
+    pub fn water_at(&self, xy: Vec2) -> WaterSample {
+        let mut a = self.water.sample(self.local(xy));
+        a.surface += self.origin.z;
+        a
+    }
+    fn create(world: &Landscape, memory: &SoilMemory, center: Vec2, old: Option<&Self>) -> Self {
+        let base = (world.at(center).water / 8.).round() * 8.;
+        let origin = center.extend(base);
+        let ground = memory.load(center, |p| {
+            let a = world.at(center + p);
+            let d = a.h - a.water;
+            let film = ((0.04 - d) * 14.).clamp(0., 1.);
+            let wet = ((0.36 - d) * 2.65).clamp(0., 1.).max(a.wet * 0.17);
+            (a.h - base, wet, film)
+        });
+        // Precompute the grade and tangent once per grid column.
+        let mut discharge = [Vec2::ZERO; FLOW_WIDTH];
+        for (i, velocity) in discharge.iter_mut().enumerate() {
+            let x = (center + Sea::point(i)).x;
+            let lo = world.config.channel(x - 1.);
+            let hi = world.config.channel(x + 1.);
+            let s = (hi.level - lo.level) * 0.5;
+            *velocity = Vec3::new(-2., lo.y - hi.y, -2. * s)
+                .normalize_or_zero()
+                .truncate()
+                * ((9.81 * s.max(0.)).sqrt() * 3.24);
+        }
+        let water = Sea::reach(&ground, origin, old.map(|r| (&r.water, r.origin)), |p| {
+            let a = world.at(center + p);
+            let col = ((p.x + EXTENT.x) / FLOW_STEP).round() as usize;
+            let ocean = a.water < 0.015;
+            let u = if ocean {
+                Vec2::ZERO
+            } else {
+                (discharge[col.min(FLOW_WIDTH - 1)] * a.depth().min(1.7).sqrt())
+                    .clamp_length_max(2.3)
+            };
+            (a.water - base, u, ocean)
+        });
+        Self {
+            origin,
+            ground,
+            water,
+            stride: old.map_or(0., |s| s.stride),
+            left: old.is_some_and(|s| s.left),
+        }
+    }
+    fn obstacle(&mut self, o: Object, pos: Vec3, rotation: Quat) {
+        let p = pos - self.origin;
+        let r = o.radius;
+        let tree = o.kind.tree();
+        let log = o.kind == Species::Driftwood;
+        if o.kind == Species::Shrub
+            || (p.truncate().abs() - EXTENT).max_element() > o.height + o.width
+        {
+            return;
+        }
+        if tree || log {
+            let axis = rotation * if tree { Vec3::Z } else { Vec3::X };
+            let near = if tree { 0.38 } else { 0. };
+            let step = (o.height - near) / ((o.height - near) / r.max(0.13)).ceil().max(1.);
+            let mut s = near + step * 0.5;
+            while s < o.height {
+                let t = if tree { s } else { s - o.height * 0.5 };
+                let q = p
+                    + axis * t
+                    + if log {
+                        rotation * Vec3::Z * r
+                    } else {
+                        Vec3::ZERO
+                    };
+                let a = if tree {
+                    r * (1. - 0.65 * s / o.height)
+                } else {
+                    r
+                };
+                if Ground::contains(q.truncate())
+                    && q.z - a < self.water.sample(q.truncate()).surface + 0.12
+                {
+                    self.water.obstacle(
+                        &self.ground,
+                        q,
+                        Vec3::new(a.max(step * 0.72), a, a),
+                        axis.truncate(),
+                    );
+                }
+                s += step;
+            }
+        } else {
+            let z = o.height * 0.52;
+            let q = p + rotation * Vec3::Z * z;
+            if (q.truncate().abs() - EXTENT).max_element() > o.width.max(r) {
+                return;
+            }
+            self.water.obstacle(
+                &self.ground,
+                q,
+                Vec3::new(r, o.width, z),
+                (rotation * Vec3::X).truncate(),
+            );
+        }
+    }
+
+    fn step_foot(&mut self, p: Vec3, v: Vec3, dt: f32) {
+        let xy = self.local(p.truncate());
+        if !Ground::contains(xy) {
+            return;
+        }
+        let a = self.water.sample(xy);
+        let depth = a.surface - (p.z - self.origin.z);
+        let vel = v.truncate();
+        self.stride += vel.length() * dt;
+        let mut impact = (-v.z - 0.8).max(0.);
+        if self.stride >= 0.58
+            && p.z - self.origin.z < self.ground.elevation(xy) + 0.04
+            && v.z <= 0.1
+        {
+            self.stride %= 0.58;
+            self.left = !self.left;
+            let axis = vel.try_normalize().unwrap_or(Vec2::Y);
+            let pos = xy + axis.perp() * if self.left { 0.11 } else { -0.11 };
+            for (shift, r, weight) in [
+                (-0.079, Vec2::new(0.063, 0.051), 0.38),
+                (0.059, Vec2::new(0.102, 0.058), 0.62),
+            ] {
+                self.ground.compress(
+                    Footprint {
+                        center: pos + axis * shift,
+                        axis,
+                        radii: r,
+                        impulse: 78. * 9.81 * dt * weight,
+                        slip: vel,
+                    },
+                    dt,
+                );
+            }
+            impact += 1.55;
+        }
+        if depth > 0. && a.depth > 0.001 {
+            let relative = vel - a.velocity;
+            let momentum = relative * (38. * relative.length() * depth.min(0.74) * dt);
+            self.water.disturb(xy, 0.31, momentum, impact.min(4.));
+            // Two lower limbs displace water even when the swimmer is still.
+            let across = vel.try_normalize().unwrap_or(Vec2::X).perp();
+            for side in [-0.105, 0.105] {
+                self.water.obstacle(
+                    &self.ground,
+                    (xy + across * side).extend(p.z - self.origin.z + 0.46),
+                    Vec3::new(0.092, 0.09, 0.49),
+                    across,
+                );
+            }
+        }
+    }
+}
+
+impl Wilderness {
+    pub fn surface(&self, p: Vec2) -> Sample {
+        let mut a = self.world.at(p);
+        if let Some(s) = self.shore.as_ref().filter(|s| s.contains(p)) {
+            let water = s.water_at(p);
+            a.h = s.elevation(p);
+            a.water = if water.depth > 0.0001 {
+                water.surface
+            } else {
+                a.h.min(a.water)
+            };
+            a.wet = s.ground.wetness(s.local(p));
+        }
+        a
+    }
+    pub fn flow(&self, p: Vec2) -> Vec3 {
+        if let Some(s) = self.shore.as_ref().filter(|s| s.contains(p)) {
+            return s.water_at(p).velocity.extend(0.);
+        }
+        self.world.current(p)
+    }
+    pub fn soil_pages(&self) -> usize {
+        self.memory.len()
+    }
+    pub fn surge(&mut self) -> bool {
+        self.shore.as_mut().is_some_and(|s| s.water.trigger_surge())
+    }
+
+    pub(super) fn shift_shore(&mut self, feet: Vec3) {
+        let p = feet.truncate();
+        let active = self
+            .shore
+            .as_ref()
+            .is_some_and(|s| s.local(p).abs().max_element() <= 3.35);
+        if active && feet.z < self.world.at(p).h + 8. {
+            return;
+        }
+        let center = SoilMemory::snap(p);
+        let a = self.world.at(p);
+        let wanted = feet.z <= a.h.max(a.water) + 7.
+            && a.depth() < 3.8
+            && (a.h - a.water < 2.4
+                || a.h < 3.
+                || [-8., 0., 8.].iter().any(|&x| {
+                    [-7., 0., 7.].iter().any(|&y| {
+                        let b = self.world.at(center + Vec2::new(x, y));
+                        b.h <= b.water + 0.15
+                    })
+                }));
+        if !wanted && self.shore.is_none() {
+            return;
+        }
+        if let Some(old) = &self.shore {
+            self.memory.store(old.origin.truncate(), &old.ground);
+        }
+        let overlapping = self.shore.as_deref().filter(|s| s.contains(center));
+        if overlapping.is_none() {
+            // A teleport must not transport airborne sand to a different
+            // continent. Resolve it on the departure bed before unloading.
+            if let Some(s) = &mut self.shore {
+                for mut packet in self.grains.falling.drain(..) {
+                    let xy = s
+                        .local(packet.position.truncate())
+                        .clamp(-EXTENT + Vec2::splat(0.2), EXTENT - Vec2::splat(0.2));
+                    let (v, water) =
+                        s.ground
+                            .transfer_load(xy, 0.16, packet.volume_m3, Some(packet.wet));
+                    self.grains.returned_m3 += f64::from(v);
+                    s.water
+                        .release_pores(xy, v * LOAD_WATER * packet.wet - water);
+                    packet.volume_m3 -= v;
+                    self.grains.hand_m3 += packet.volume_m3.max(0.);
+                }
+                self.memory.store(s.origin.truncate(), &s.ground);
+            }
+        }
+        self.shore = wanted.then(|| {
+            Box::new(Shore::create(
+                &self.world,
+                &self.memory,
+                center,
+                self.shore.as_deref().filter(|s| s.contains(center)),
+            ))
+        });
+    }
+
+    pub(super) fn sand_hand(
+        &mut self,
+        input: PlayerInput,
+        eye: Vec3,
+        dir: Vec3,
+        velocity: Vec3,
+        distance: f32,
+    ) -> bool {
+        self.sand_focus = None;
+        let Some(s) = &mut self.shore else {
+            return false;
+        };
+        let axis = dir.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::NEG_Y);
+        let palm = eye + dir * 0.55 + axis * 0.116 - axis.cross(dir) * 0.132;
+        for i in 1..=92 {
+            let t = i as f32 * 0.04;
+            if t >= distance {
+                break;
+            }
+            let p = eye + dir * t;
+            if !s.contains(p.truncate()) {
+                break;
+            }
+            if p.z <= s.elevation(p.truncate()) {
+                let a = self.world.at(p.truncate());
+                if a.rock < 0.53 && a.snow < 0.4 && (a.h < 2.85 || a.h - a.water < 1.32) {
+                    self.sand_focus = Some(p);
+                }
+                break;
+            }
+        }
+        self.grains.work(
+            &mut s.ground,
+            input,
+            velocity,
+            SandTarget {
+                palm,
+                f: dir,
+                origin: s.origin.truncate(),
+                occupied: self.held.is_some(),
+                focus: self.sand_focus,
+                sand: self.sand_focus,
+            },
+        )
+    }
+
+    pub(in crate::sim) fn step_shore(
+        &mut self,
+        feet: Vec3,
+        velocity: Vec3,
+        no_clip: bool,
+        dt: f32,
+    ) {
+        let Some(s) = &mut self.shore else { return };
+        let grains = &mut self.grains;
+        grains.falling.retain_mut(|p| {
+            let limit = EXTENT - Vec2::splat(0.15);
+            let xy = s.local(p.position.truncate()).clamp(-limit, limit);
+            let a = s.water.sample(xy);
+            let submerged = a.depth > 0.001 && p.position.z <= a.surface + s.origin.z;
+            if submerged {
+                p.velocity = p.velocity.lerp(a.velocity.extend(-0.49), dt * 8.6);
+                let mass = s.water.suspend(xy, p.volume_m3);
+                s.water.release_pores(xy, mass * LOAD_WATER * p.wet);
+                grains.suspended_m3 += f64::from(mass);
+                p.volume_m3 -= mass;
+                if p.volume_m3 <= 1e-10 {
+                    return false;
+                }
+            }
+            p.velocity.z -= if submerged { 1.3 } else { 9.81 } * dt;
+            p.position += p.velocity * dt;
+            let xy = s.local(p.position.truncate()).clamp(-limit, limit);
+            if p.position.z <= s.origin.z + s.ground.elevation(xy) {
+                let (v, water) = s.ground.transfer_load(xy, 0.091, p.volume_m3, Some(p.wet));
+                s.water.release_pores(xy, v * LOAD_WATER * p.wet - water);
+                grains.returned_m3 += f64::from(v);
+                p.volume_m3 -= v;
+            }
+            p.volume_m3 > 1e-10
+        });
+
+        s.water.clear_obstacles();
+        for a in self.active.values() {
+            let o = a.object;
+            if !o.kind.tree() && (o.pos.truncate() - s.origin.truncate()).length_squared() < 250. {
+                let (p, r) = o.rest_pose(&self.world);
+                s.obstacle(o, p, r);
+            }
+        }
+        for f in self.moved.values() {
+            if f.handle.is_some() {
+                s.obstacle(f.source, f.pos, f.rotation);
+            }
+        }
+        if !no_clip {
+            s.step_foot(feet, velocity, dt)
+        }
+        s.ground.settle();
+        s.water.rain(self.weather.rain() * dt * 0.000024);
+        if s.water.peak_depth() > 0.00001
+            || self.weather.rain() > 0.
+            || s.water.surge_time().is_some()
+            || self.world.at(s.origin.truncate()).h < 0.48
+        {
+            s.water.step(&mut s.ground, dt);
+        }
+    }
+}

@@ -1,6 +1,8 @@
 //! Sand is shared by the player controller, Rapier, the water solver and the GPU.
 mod bed_contact;
+pub(super) use bed_contact::BedQueries;
 mod grains;
+pub(super) use grains::SandTarget;
 pub use grains::{Coating, Grains, Packet};
 mod hand;
 mod lab;
@@ -28,11 +30,11 @@ use std::time::Instant;
 pub use water::Immersion;
 
 const TILE: usize = 64;
-const COLS: usize = (WIDTH - 1) / TILE;
-const ROWS: usize = (HEIGHT - 1) / TILE;
-const SIZE: f32 = TILE as f32 * CELL;
+pub(super) const COLS: usize = (WIDTH - 1) / TILE;
+pub(super) const ROWS: usize = (HEIGHT - 1) / TILE;
+pub(super) const SIZE: f32 = TILE as f32 * CELL;
 
-fn field(tile: usize, sand: &Ground) -> SharedShape {
+pub(super) fn field(tile: usize, sand: &Ground) -> SharedShape {
     let n = TILE + 1;
     let x0 = tile % COLS * TILE;
     let y1 = (tile / COLS + 1) * TILE;
@@ -153,42 +155,45 @@ impl Coast {
     }
 
     pub(super) fn sync_bed(&mut self, rigids: &mut RigidWorld) {
-        let mut dirty = [false; COLS * ROWS];
-        self.ground.take_changes(|x, y, n| {
-            let x0 = x.saturating_sub(1) / TILE;
-            let y0 = y.saturating_sub(1) / TILE;
-            for ty in y0..=((y + n - 1) / TILE).min(ROWS - 1) {
-                for tx in x0..=((x + n - 1) / TILE).min(COLS - 1) {
-                    dirty[ty * COLS + tx] = true;
+        sync_field(&mut self.ground, &self.tiles, rigids);
+    }
+}
+pub(super) fn sync_field(ground: &mut Ground, tiles: &[ColliderHandle], rigids: &mut RigidWorld) {
+    let mut dirty = [false; COLS * ROWS];
+    ground.take_changes(|x, y, n| {
+        let x0 = x.saturating_sub(1) / TILE;
+        let y0 = y.saturating_sub(1) / TILE;
+        for ty in y0..=((y + n - 1) / TILE).min(ROWS - 1) {
+            for tx in x0..=((x + n - 1) / TILE).min(COLS - 1) {
+                dirty[ty * COLS + tx] = true;
+            }
+        }
+    });
+    for (t, &changed) in dirty.iter().enumerate() {
+        if changed {
+            let tile = &mut rigids.world.colliders[tiles[t]];
+            let x0 = t % COLS * TILE;
+            let y1 = (t / COLS + 1) * TILE;
+            // Sediment is exchanged in micrometres. Accumulate sub-mm
+            // changes against the last collider to avoid waking an island
+            // or rebuilding its manifolds for roundoff alone.
+            if let Some(old) = tile.shape().as_heightfield() {
+                let z = old.heights();
+                let mut diff = 0_f32;
+                for y in 0..=TILE {
+                    let start = (y1 - y) * WIDTH + x0;
+                    for x in 0..=TILE {
+                        diff = diff.max((z[(y, x)] - ground.heights()[start + x]).abs());
+                    }
+                    if diff >= 0.0007 {
+                        break;
+                    }
+                }
+                if diff < 0.0007 {
+                    continue;
                 }
             }
-        });
-        for (t, &changed) in dirty.iter().enumerate() {
-            if changed {
-                let tile = &mut rigids.world.colliders[self.tiles[t]];
-                let x0 = t % COLS * TILE;
-                let y1 = (t / COLS + 1) * TILE;
-                // Sediment is exchanged in micrometres. Accumulate sub-mm
-                // changes against the last collider to avoid waking an island
-                // or rebuilding its manifolds for roundoff alone.
-                if let Some(old) = tile.shape().as_heightfield() {
-                    let z = old.heights();
-                    let mut diff = 0_f32;
-                    for y in 0..=TILE {
-                        let start = (y1 - y) * WIDTH + x0;
-                        for x in 0..=TILE {
-                            diff = diff.max((z[(y, x)] - self.ground.heights()[start + x]).abs());
-                        }
-                        if diff >= 0.0007 {
-                            break;
-                        }
-                    }
-                    if diff < 0.0007 {
-                        continue;
-                    }
-                }
-                tile.set_shape(field(t, &self.ground));
-            }
+            tile.set_shape(field(t, ground));
         }
     }
 }

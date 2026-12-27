@@ -19,7 +19,15 @@ pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
                 ..Default::default()
             };
             if args.surge {
-                sim.coast.as_mut().unwrap().water.trigger_surge();
+                if let Some(c) = &mut sim.coast {
+                    c.water.trigger_surge();
+                }
+                if let Some(w) = &mut sim.wilderness {
+                    anyhow::ensure!(
+                        w.surge(),
+                        "Выберите --start surf или --start river для волны"
+                    );
+                }
             }
             for _ in 0..(args.at / FIXED_STEP).round() as u32 {
                 sim.step(scene, input, FIXED_STEP);

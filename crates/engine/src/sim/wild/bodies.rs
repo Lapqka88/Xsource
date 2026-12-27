@@ -7,7 +7,7 @@ use std::f32::consts::FRAC_PI_2;
 
 #[derive(Clone, Debug)]
 pub(super) struct Chunk {
-    ground: ColliderHandle,
+    pub(super) ground: ColliderHandle,
     objects: Vec<u32>,
 }
 #[derive(Clone, Debug)]
@@ -15,7 +15,7 @@ pub(super) struct Active {
     pub object: Object,
     pub handle: ColliderHandle,
 }
-fn ground(w: &Landscape, i: usize) -> ColliderBuilder {
+pub(super) fn ground(w: &Landscape, i: usize) -> ColliderBuilder {
     let cells = TILE / w.step as usize;
     let x0 = (i % w.tile_count()) * cells;
     let y1 = (i / w.tile_count() + 1) * cells;
@@ -275,7 +275,7 @@ impl Wilderness {
         let n = (t / 0.18).ceil() as i32;
         for i in 1..n {
             let p = eye + dir * (t * i as f32 / n as f32);
-            if p.z + 0.006 < self.world.at(p.truncate()).h {
+            if p.z + 0.006 < self.surface(p.truncate()).h {
                 return None;
             }
         }
@@ -324,7 +324,20 @@ impl Wilderness {
                     Vec3::Z * o.height * 0.5
                 };
                 let p = *b.position() * local;
-                let a = w.at(p.truncate());
+                let region = self.shore.as_mut().filter(|s| s.contains(p.truncate()));
+                let mut a = w.at(p.truncate());
+                let current = if let Some(s) = region.as_ref() {
+                    let water = s.water_at(p.truncate());
+                    a.h = s.elevation(p.truncate());
+                    a.water = if water.depth > 0.0001 {
+                        water.surface
+                    } else {
+                        a.h
+                    };
+                    water.velocity.extend(0.)
+                } else {
+                    w.current(p.truncate())
+                };
                 if a.depth() <= 0. {
                     continue;
                 }
@@ -341,7 +354,7 @@ impl Wilderness {
                 let height = (p.z - a.h).max(0.).min(a.depth());
                 let profile =
                     (height / roughness).ln_1p() / (0.5 * a.depth() / roughness).ln_1p().max(0.01);
-                let velocity = self.world.current(p.truncate()) * profile - b.velocity_at_point(p);
+                let velocity = current * profile - b.velocity_at_point(p);
                 let axis = f.rotation * if tree { Vec3::Z } else { Vec3::X };
                 let lengthwise = axis * velocity.dot(axis);
                 let cross = velocity - lengthwise;
@@ -361,6 +374,17 @@ impl Wilderness {
                 let up = Vec3::Z * (9.81 * 1000. / o.kind.density());
                 if !b.is_sleeping() || o.kind.density() < 1000. {
                     b.apply_impulse_at_point((up + drag) * scale * mass * dt, p, true);
+                    if let Some(s) = region {
+                        let j = -drag.truncate() * scale * mass * dt;
+                        let entry =
+                            (-b.velocity_at_point(p).z).max(0.) * (1. - fraction) * fraction * 2.7;
+                        s.water.disturb(
+                            s.local(p.truncate()),
+                            (width * 1.35).clamp(0.13, 0.9),
+                            j,
+                            entry,
+                        );
+                    }
                 }
             }
             f.submerged = submerged;

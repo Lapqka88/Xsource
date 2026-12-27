@@ -202,3 +202,175 @@ fn map_click_roundtrips_as_a_flight_camera_and_rejects_bad_coordinates() {
     assert!((pos.z - a.h.max(a.water) - 3.6).abs() < 0.001);
     assert!(to_meters(s.camera.pos - m.camera(66.).pos).length() < 0.001);
 }
+
+#[test]
+fn scoop_a_real_hole_carry_the_load_and_revisit_the_same_shore() {
+    let (mut scene, mut sim) = start(Landmark::Beach);
+    let look = PlayerInput {
+        pitch: 66.,
+        yaw: 135.,
+        ..Default::default()
+    };
+    tick(&mut scene, &mut sim, look, 21);
+    let w = sim.wilderness.as_ref().unwrap();
+    let p = w.sand_focus.expect("dry sand under the aim").truncate();
+    let original = w.surface(p).h;
+    let dig = PlayerInput {
+        coast: CoastInput {
+            scoop: true,
+            ..Default::default()
+        },
+        ..look
+    };
+    tick(&mut scene, &mut sim, dig, 20);
+    let w = sim.wilderness.as_ref().unwrap();
+    let dug = w.surface(p).h;
+    let volume = w.grains.hand_m3;
+    assert!((0.00365..0.00371).contains(&volume), "{volume} m3");
+    assert!(dug < original - 0.032, "{} m", original - dug);
+    let pour = PlayerInput {
+        yaw: -45.,
+        coast: CoastInput {
+            throw: true,
+            ..Default::default()
+        },
+        ..look
+    };
+    tick(&mut scene, &mut sim, pour, 1);
+    let pour = PlayerInput {
+        coast: CoastInput::default(),
+        ..pour
+    };
+    tick(&mut scene, &mut sim, pour, 8);
+    let w = sim.wilderness.as_ref().unwrap();
+    assert!(w.grains.falling.len() > 4);
+    let q = w.sand_focus.unwrap().truncate();
+    let old = w.world.at(q).h;
+    tick(&mut scene, &mut sim, pour, 97);
+    let w = sim.wilderness.as_ref().unwrap();
+    let mound = w.surface(q).h;
+    println!(
+        "hole {:.3} m, pile {:.3} m, transferred {:.4} L, carried {:.6} L, residual {:.8} L",
+        original - dug,
+        mound - old,
+        volume * 1000.,
+        w.grains.inventory_m3() * 1000.,
+        w.grains.residual_m3() * 1000.
+    );
+    assert!(mound > old + 0.022);
+    assert!(w.grains.inventory_m3() < 0.000002);
+    assert!(w.grains.residual_m3().abs() < 0.000001);
+    let before = w.surface(p);
+    let region = w.shore.as_ref().unwrap();
+    assert!(region.ground.volume_error().abs() < 0.00001);
+    let mut copy = sim.clone();
+    tick(&mut scene, &mut sim, PlayerInput { slot: 6, ..look }, 2);
+    assert!(sim.wilderness.as_ref().unwrap().soil_pages() > 1);
+    tick(&mut scene, &mut sim, PlayerInput { slot: 4, ..look }, 1);
+    tick(&mut scene, &mut copy, look, 1);
+    let w = sim.wilderness.as_ref().unwrap();
+    let after = w.surface(p);
+    println!(
+        "height after travel {:.5} m, original edit {:.5} m",
+        after.h, before.h
+    );
+    assert!((after.h - before.h).abs() < 0.0005);
+    assert!((after.h - copy.wilderness.as_ref().unwrap().surface(p).h).abs() < 0.0005);
+    assert!((w.surface(q).h - mound).abs() < 0.0005);
+}
+
+#[test]
+fn moving_river_window_preserves_a_wake_and_exchanges_mass_at_open_edges() {
+    let (mut scene, mut sim) = start(Landmark::River);
+    let w = sim.wilderness.as_mut().unwrap();
+    let s = w.shore.as_mut().unwrap();
+    let x = s.origin.x;
+    let p = Vec2::new(x, w.world.config.channel(x).y);
+    let xy = s.local(p);
+    let h = s.water_at(p).surface;
+    assert!(s.contains(p));
+    assert!(s.water_at(p).depth > 0.19);
+    s.water.disturb(xy, 0.84, Vec2::new(54., 27.), 3.8);
+    let first = s.water_at(p).velocity;
+    assert!(s.water_at(p).foam > 0.001);
+    let old = s.origin;
+    let to = old.truncate() + Vec2::new(4.05, 0.);
+    sim.player_pos = to_hammer(to.extend(w.world.at(to).h));
+    tick(&mut scene, &mut sim, PlayerInput::default(), 1);
+    let s = sim.wilderness.as_ref().unwrap().shore.as_ref().unwrap();
+    assert_ne!(s.origin, old);
+    let wake = s.water_at(p);
+    println!("old u={first:?}, shifted wake {wake:?}");
+    assert!(wake.foam > 0.001);
+    let mut range = (h.min(wake.surface), h.max(wake.surface));
+    for _ in 0..55 {
+        tick(&mut scene, &mut sim, PlayerInput::default(), 1);
+        let s = sim.wilderness.as_ref().unwrap().shore.as_ref().unwrap();
+        let level = s.water_at(p).surface;
+        range = (range.0.min(level), range.1.max(level));
+    }
+    let s = sim.wilderness.as_ref().unwrap().shore.as_ref().unwrap();
+    println!(
+        "surface range {:.3} m, flow {:?}, boundary {:.5} m³, residual {:.7} m³",
+        range.1 - range.0,
+        s.water_at(p).velocity,
+        s.water.ocean_exchange_m3(),
+        s.water.mass_error_m3()
+    );
+    assert!(range.1 - range.0 > 0.012);
+    assert!(s.water_at(p).velocity.x < -0.05);
+    assert!(s.water.mass_error_m3().abs() < 0.00008);
+    assert!(s.water.ocean_exchange_m3().abs() > 0.0001);
+}
+
+#[test]
+fn surge_on_the_generated_coast_crosses_the_swash_line_and_soaks_the_beach() {
+    let (mut scene, mut sim) = start(Landmark::Surf);
+    let point = to_meters(sim.player_pos).truncate() - Vec2::X * 0.52;
+    let w = sim.wilderness.as_mut().unwrap();
+    let start = w.surface(point);
+    let s = w.shore.as_ref().unwrap();
+    let origin = s.origin;
+    let soil = s.ground.wetness(s.local(point));
+    println!("surf {point:?} initial {start:?} wet={soil}");
+    assert!(start.depth() < 0.00001);
+    let mut peak = 0f32;
+    let mut foam = 0f32;
+    let mut wet = soil;
+    let mut last = 0.;
+    let mut arrival = None;
+    for k in 0..680 {
+        let coast = CoastInput {
+            unpin: k == 1,
+            ..Default::default()
+        };
+        tick(
+            &mut scene,
+            &mut sim,
+            PlayerInput {
+                coast,
+                ..Default::default()
+            },
+            1,
+        );
+        let s = sim.wilderness.as_ref().unwrap().shore.as_ref().unwrap();
+        assert_eq!(s.origin, origin);
+        let water = s.water_at(point);
+        if water.depth > 0.015 {
+            arrival.get_or_insert(k);
+        }
+        last = water.depth;
+        peak = peak.max(last);
+        foam = foam.max(water.foam);
+        wet = wet.max(s.ground.wetness(s.local(point)));
+    }
+    let s = sim.wilderness.as_ref().unwrap().shore.as_ref().unwrap();
+    let balance = s.water.coupled_error_m3(&s.ground, 0.);
+    println!(
+        "arrival {arrival:?} peak {peak:.4} m -> {last:.4} m, foam={foam:.3}, wet={wet:.4}, residual {balance:.7} m3"
+    );
+    assert!(arrival.is_some_and(|i| i > 80));
+    assert!(peak > 0.09 && last < peak * 0.6 && foam > 0.012);
+    assert!(wet > soil + 0.02);
+    assert!(balance.abs() < 0.00045);
+}

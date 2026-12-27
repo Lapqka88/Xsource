@@ -247,7 +247,18 @@ impl Simulation {
             }
         }
         if let Some(w) = &mut self.wilderness {
+            let start = Instant::now();
             w.couple(&mut self.rigids, dt);
+            w.step_shore(
+                to_meters(self.player_pos),
+                to_meters(self.player_vel),
+                self.noclip,
+                dt,
+            );
+            self.clock.stats.water_ms += start.elapsed().as_secs_f64() * 1000.;
+            let start = Instant::now();
+            w.sync_shore(&mut self.rigids);
+            self.clock.stats.ground_ms += start.elapsed().as_secs_f64() * 1000.;
         }
         if self.props.is_empty() && self.wilderness.as_ref().is_none_or(|w| !w.simulating()) {
             self.update_beach(dt);
@@ -271,6 +282,9 @@ impl Simulation {
             self.clock.stats.solver_ms += c.solver_time_ms();
             self.clock.stats.ccd_ms += c.ccd_time_ms();
             self.collect_contacts();
+            if let Some(w) = &mut self.wilderness {
+                w.press_shore(&self.rigids, dt / rigid::SUBSTEPS as f32);
+            }
         }
         for p in &self.props {
             let b = &mut self.rigids.world.bodies[p.handle];

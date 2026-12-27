@@ -198,23 +198,64 @@ impl Grains {
 impl Coast {
     pub(super) fn work_sand(&mut self, camera: Camera, velocity: Vec3, input: PlayerInput) -> bool {
         let h = &self.hand;
-        let g = &mut self.grains;
-        let cmd = input.coast;
         let eye = to_meters(camera.pos);
         let f = camera.forward();
         let right = camera.right();
         let up = right.cross(f);
         let palm = eye + f * 0.55 + right * 0.116 - up * 0.132;
+        self.grains.work(
+            &mut self.ground,
+            input,
+            velocity,
+            SandTarget {
+                palm,
+                f,
+                origin: Vec2::ZERO,
+                occupied: h.grip.is_some(),
+                sand: h
+                    .focus
+                    .filter(|p| p.entity == self.ground_id)
+                    .map(|p| p.point),
+                focus: h.focus.map(|p| p.point),
+            },
+        )
+    }
+}
+pub(in crate::sim) struct SandTarget {
+    pub palm: Vec3,
+    pub f: Vec3,
+    pub origin: Vec2,
+    pub occupied: bool,
+    pub sand: Option<Vec3>,
+    pub focus: Option<Vec3>,
+}
+impl Grains {
+    pub(in crate::sim) fn work(
+        &mut self,
+        ground: &mut Ground,
+        input: PlayerInput,
+        velocity: Vec3,
+        target: SandTarget,
+    ) -> bool {
+        let SandTarget {
+            palm,
+            f,
+            origin,
+            occupied,
+            sand,
+            focus,
+        } = target;
+        let g = self;
+        let cmd = input.coast;
         let filtered = if g.hand_m3 > 0. && palm.distance_squared(g.palm) < 0.19 {
             g.palm.lerp(palm, 0.54)
         } else {
             palm
         };
         g.palm = filtered;
-        if h.grip.is_some() {
+        if occupied {
             return false;
         }
-        let sand = h.focus.filter(|p| p.entity == self.ground_id);
         let carrying = g.hand_m3 > 0.;
         let dig = cmd.grab || cmd.scoop || input.interact;
         let tapped = cmd.grab || input.interact;
@@ -230,10 +271,10 @@ impl Coast {
         if g.scooping
             && let Some(s) = sand
         {
-            let p = s.point.truncate();
+            let p = s.truncate() - origin;
             let take = (CAPACITY - g.hand_m3).min(if input.interact { CAPACITY } else { 0.000275 });
             if take > 1e-9_f32 {
-                let (volume, water) = self.ground.transfer_load(p, 0.179, -take, Some(0.));
+                let (volume, water) = ground.transfer_load(p, 0.179, -take, Some(0.));
                 let got = -volume;
                 if got > 0. {
                     g.wet = ((g.wet * g.hand_m3 - water / LOAD_WATER) / (g.hand_m3 + got))
@@ -245,9 +286,7 @@ impl Coast {
         }
         if g.hand_m3 > 0. && (cmd.press || cmd.tap || cmd.scrape || g.pouring) {
             g.scooping = false;
-            let aim = h
-                .focus
-                .map_or_else(|| g.palm + f * 1.76 - Vec3::Z * 0.48, |s| s.point);
+            let aim = focus.unwrap_or(g.palm + f * 1.76 - Vec3::Z * 0.48);
             g.emit(aim, velocity, g.pouring);
         }
         carrying || g.hand_m3 > 0. || g.scooping

@@ -123,7 +123,7 @@ struct Map {
     custom: bool,
     message: String,
     time: f32,
-    pins: [Vec2; 7],
+    pins: [Vec2; VISITS.len()],
 }
 impl Map {
     fn new(ctx: &egui::Context, params: Config) -> Self {

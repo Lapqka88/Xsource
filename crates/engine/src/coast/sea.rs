@@ -1,7 +1,8 @@
 //! Conservative shallow-water flow with wet/dry hydrostatic reconstruction.
-//! The seaward boundary is the only external connection. Its integrated
-//! discharge is recorded separately from sand infiltration and solid volume.
+//! The lab has a single open sea face. A streamed region has four exterior
+//! faces connected to the surrounding macro-scale ocean or watershed.
 mod flow;
+mod reach;
 mod residue;
 use super::{
     CELL, EXTENT, Ground, HEIGHT, SandResponse, WIDTH,
@@ -9,6 +10,7 @@ use super::{
     interpolate,
 };
 use crate::{Vec2, Vec3};
+use reach::OpenEdges;
 const W: usize = (WIDTH - 1) / 2 + 1;
 const H: usize = (HEIGHT - 1) / 2 + 1;
 const N: usize = W * H;
@@ -64,6 +66,7 @@ pub struct Sea {
     pub(super) time: f32,
     pub(super) surge_start: Option<f32>,
     pub(super) open: bool,
+    edges: Option<Box<OpenEdges>>,
     pub(super) datum: f32,
     pub(super) initial: f64,
     pub(super) exchange: f64,
@@ -114,6 +117,7 @@ impl Sea {
             time: 0.,
             surge_start: None,
             open,
+            edges: None,
             datum,
             initial,
             exchange: 0.,

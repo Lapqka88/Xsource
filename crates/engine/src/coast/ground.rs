@@ -1,5 +1,7 @@
+mod patch;
 use super::{EXTENT, interpolate};
 use crate::{Vec2, Vec3};
+pub(crate) use patch::SoilMemory;
 
 pub const WIDTH: usize = 513;
 pub const HEIGHT: usize = 449;

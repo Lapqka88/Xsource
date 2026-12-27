@@ -308,6 +308,11 @@ impl StudioApp {
         }
         if args.play {
             app.toggle_play(&cc.egui_ctx);
+            if args.surge
+                && let Some(w) = app.sim.as_mut().and_then(|s| s.wilderness.as_mut())
+            {
+                w.surge();
+            }
             if let Some(coast) = app.sim.as_mut().and_then(|s| s.coast.as_mut()) {
                 coast.take = args.take;
                 if args.surge {

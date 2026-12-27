@@ -72,9 +72,15 @@ fn sweep_spawn_and_continuous_downhill_channel() {
             let (p, _, _) = view;
             assert!(p.is_finite() && p.truncate().abs().max_element() < c.span as f32 * 0.5 - 2.);
             assert!(
-                p.z > c.channel(p.x).level || m == Landmark::Beach,
+                p.z > c.channel(p.x).level || matches!(m, Landmark::Beach | Landmark::Surf),
                 "{c:?} {m:?} {p:?}"
             );
+            if m == Landmark::Surf {
+                assert!(
+                    p.z > 0.14 && p.z < 0.49 && c.at(p.truncate() - Vec2::X * 8.).h < 0.13,
+                    "{c:?} {p:?}"
+                );
+            }
             key = hash(key, p.x.to_bits() as i32, p.z.to_bits() as i32);
         }
         assert!(distinct.insert(key));

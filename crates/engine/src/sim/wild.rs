@@ -1,6 +1,9 @@
 //! Stream the same seeded terrain and trees that the viewport sees. Only objects
 //! with a history need an entry after their original tile has gone out of range.
 mod bodies;
+mod contact;
+mod shore;
+pub use shore::Shore;
 mod walk;
 use super::{
     FIXED_STEP, PlayerInput, Simulation,
@@ -85,6 +88,11 @@ impl FieldBody {
 #[derive(Clone, Debug)]
 pub struct Wilderness {
     pub world: Arc<Landscape>,
+    pub shore: Option<Box<Shore>>,
+    pub sand_focus: Option<Vec3>,
+    pub grains: super::Grains,
+    memory: crate::coast::SoilMemory,
+    bed: contact::Bed,
     pub shapes: Option<Arc<crate::wild::Collection>>,
     chunks: BTreeMap<usize, Chunk>,
     active: BTreeMap<u32, Active>,
@@ -114,6 +122,11 @@ impl Wilderness {
     pub(super) fn new(config: Config, feet: Vec3, r: &mut RigidWorld) -> Option<Self> {
         let mut result = Self {
             world: Landscape::shared(config).ok()?,
+            shore: None,
+            sand_focus: None,
+            grains: Default::default(),
+            memory: Default::default(),
+            bed: Default::default(),
             shapes: crate::wild::Collection::local(),
             chunks: BTreeMap::new(),
             active: BTreeMap::new(),
@@ -139,7 +152,13 @@ impl Wilderness {
             cooldown: 0.,
             time: 0.,
         };
+        r.world
+            .narrow_phase
+            .set_query_dispatcher(super::coast::BedQueries);
+        r.world.integration_parameters.max_ccd_substeps = 2;
         result.stream(r, to_meters(feet));
+        result.shift_shore(to_meters(feet));
+        result.sync_shore(r);
         Some(result)
     }
     pub fn resident_tiles(&self) -> usize {
@@ -175,6 +194,13 @@ impl Wilderness {
             self.weather = self.weather.next();
             self.note(self.weather.label());
         }
+        if k.unpin {
+            if self.surge() {
+                self.note("Идёт волна");
+            } else {
+                self.note("Подойди к воде или дождись спада волны");
+            }
+        }
         if k.wind {
             self.gusts = !self.gusts;
         }
@@ -187,11 +213,21 @@ impl Wilderness {
             + FIXED_STEP * (self.weather.rain() * (1. - self.wet) * 0.18 - 0.007 * self.wet))
             .clamp(0., 1.);
     }
-    fn action(&mut self, r: &mut RigidWorld, input: PlayerInput, eye: Vec3, dir: Vec3) {
+    fn action(
+        &mut self,
+        r: &mut RigidWorld,
+        input: PlayerInput,
+        eye: Vec3,
+        dir: Vec3,
+        velocity: Vec3,
+    ) {
         let key = input.coast;
         let hit = self.trace(r, eye, dir);
         self.focus = hit.map(|(o, _)| o);
         self.distance = hit.map_or(0., |(_, d)| d);
+        if self.sand_hand(input, eye, dir, velocity, hit.map_or(4., |h| h.1)) {
+            return;
+        }
         if let Some(id) = self.held {
             if key.throw || input.interact || key.release {
                 if key.throw
@@ -302,13 +338,20 @@ impl Simulation {
         }
         let feet = to_meters(self.player_pos);
         w.stream(&mut self.rigids, feet);
+        w.shift_shore(feet);
         w.update_air(input.coast);
         let eye = feet + Vec3::Z * to_meters(self.eye_height);
         let dir = rotation(Vec3::new(self.pitch, self.yaw, 0.)) * Vec3::X;
-        w.action(&mut self.rigids, input, eye, dir);
+        w.action(
+            &mut self.rigids,
+            input,
+            eye,
+            dir,
+            to_meters(self.player_vel),
+        );
         if self.noclip {
             w.swimming = false;
-            w.depth = (w.world.at(feet.truncate()).water - feet.z).max(0.);
+            w.depth = (w.surface(feet.truncate()).water - feet.z).max(0.);
         }
     }
 }

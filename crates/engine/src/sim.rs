@@ -10,7 +10,7 @@ pub use coast::{
     BeachGame, BeachTrials, Coast, CoastInput, Coating, Grains, Hand, Immersion, MAX_WET_SAMPLES,
     Packet, Touch, WetMap,
 };
-pub use wild::{FieldBody, Weather, Wilderness};
+pub use wild::{FieldBody, Shore, Weather, Wilderness};
 mod colliders;
 pub use colliders::ColliderKind;
 pub(crate) use colliders::weathered_hull;

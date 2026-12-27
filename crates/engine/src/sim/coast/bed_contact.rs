@@ -15,7 +15,7 @@ use rapier3d::{
 };
 
 #[derive(Clone, Copy)]
-pub(super) struct BedQueries;
+pub(in crate::sim) struct BedQueries;
 
 impl query::WorkspaceData for BedQueries {
     fn as_typed_workspace_data(&self) -> query::TypedWorkspaceData<'_> {
@@ -61,6 +61,12 @@ fn contacts(
             return;
         }
         let (i, j) = (z as usize, x as usize);
+        if bed
+            .cell_status(i, j)
+            .contains(rapier3d::parry::shape::HeightFieldCellStatus::CELL_REMOVED)
+        {
+            return;
+        }
         let (u, v) = (x - j as f32, z - i as f32);
         let (h00, h01, h10, h11) = (
             heights[(i, j)],

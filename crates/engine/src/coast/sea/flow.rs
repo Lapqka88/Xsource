@@ -112,12 +112,42 @@ impl Sea {
         let axis = usize::from(!X);
         let k = dt / DX;
         let limit = 0.4999 / k;
+        let mut near = [Flux::default(); W];
+        let mut offshore = [Flux::default(); W];
+        let regional = self.edges.is_some();
+        if regional {
+            let count = if X { H } else { W };
+            for j in 0..count {
+                let (lo, hi) = if X {
+                    (j * W, j * W + W - 1)
+                } else {
+                    (j, j + W * (H - 1))
+                };
+                let exterior = |i, high| {
+                    let (column, velocity) = self.exterior(i, j, X, high);
+                    Cell { column, velocity }
+                };
+                near[j] = interface::<X>(
+                    exterior(lo, false),
+                    Cell::new(self.cells[lo], self.q[lo]),
+                    limit,
+                );
+                offshore[j] = interface::<X>(
+                    Cell::new(self.cells[hi], self.q[hi]),
+                    exterior(hi, true),
+                    limit,
+                );
+                let out = (offshore[j].tracer - near[j].tracer) * k;
+                self.exchange += f64::from((near[j].mass - offshore[j].mass) * k) * f64::from(AREA);
+                self.sand_out += f64::from(out.x) * f64::from(AREA);
+                self.residue_out += Vec2::new(out.z, out.w).as_dvec2() * f64::from(AREA);
+            }
+        }
         let cells = &self.cells;
         let momentum = &self.q;
         let at = |i: usize| Cell::new(cells[i], momentum[i]);
-        let mut offshore = [Flux::default(); W];
-        if !X && self.open {
-            // Sum the only external flux in a fixed order on every machine.
+        if !X && self.open && !regional {
+            // Sum the external flux in a fixed order on every machine.
             for (x, face) in offshore.iter_mut().enumerate() {
                 let i = (H - 1) * W + x;
                 *face = interface::<X>(at(i), self.boundary(i), limit);
@@ -141,7 +171,9 @@ impl Sea {
                 if !X {
                     for (x, below) in incoming.iter_mut().enumerate() {
                         let i = start + x;
-                        *below = if start == 0 {
+                        *below = if start == 0 && regional {
+                            near[x]
+                        } else if start == 0 {
                             wall::<X>(at(i))
                         } else {
                             interface::<X>(at(i - W), at(i), limit)
@@ -158,7 +190,11 @@ impl Sea {
                 {
                     let first = start + y * W;
                     let mut a = at(first);
-                    let mut last = wall::<X>(a);
+                    let mut last = if X && regional {
+                        near[first / W]
+                    } else {
+                        wall::<X>(a)
+                    };
                     for (x, ((c, q), below)) in
                         row.iter_mut().zip(q_row).zip(&mut incoming).enumerate()
                     {
@@ -170,7 +206,9 @@ impl Sea {
                         let enter = if X { last } else { *below };
                         let edge = if X { x + 1 == W } else { first == (H - 1) * W };
                         let exit = if edge {
-                            if !X && open {
+                            if regional {
+                                offshore[if X { first / W } else { x }]
+                            } else if !X && open {
                                 offshore[x]
                             } else {
                                 wall::<X>(a)
