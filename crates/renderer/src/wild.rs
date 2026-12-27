@@ -3,6 +3,7 @@
 mod bank;
 mod canopy;
 mod light;
+mod meadow;
 mod mesh;
 mod plants;
 mod scans;
@@ -30,7 +31,9 @@ const SHADER: &str = concat!(
     "\n",
     include_str!("sunshade.wgsl"),
     "\n",
-    include_str!("river.wgsl")
+    include_str!("river.wgsl"),
+    "\n",
+    include_str!("grass.wgsl")
 );
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -141,6 +144,7 @@ pub(super) struct Valley {
     solid: RenderPipeline,
     shapes: Option<mesh::Shapes>,
     herbs: plants::GroundCover,
+    meadow: meadow::Meadow,
     sun: light::Sun,
 }
 
@@ -227,6 +231,7 @@ impl Valley {
             solid: make("wild_scan", "scan_color"),
             shapes,
             herbs: plants::GroundCover::default(),
+            meadow: meadow::Meadow::new(d, &module),
             sun: light::Sun::new(d, &module),
         })
     }
@@ -283,6 +288,7 @@ impl Valley {
         } else {
             Default::default()
         };
+        let grass = self.meadow.upload(q, w, eye, forest, inside);
         let (shore, grains) = self.bank.upload(q, forest);
         let waterline = forest.map_or_else(
             || w.at(eye.truncate()).water,
@@ -408,6 +414,7 @@ impl Valley {
         resources.push(Res::TextureView(color));
         resources.push(Res::TextureView(z));
         resources.push(self.bank.buffer.as_entire_binding());
+        resources.push(self.meadow.instances.as_entire_binding());
         let group = |pipe: &RenderPipeline, bindings: &[u32]| {
             let entries = bindings
                 .iter()
@@ -444,6 +451,13 @@ impl Valley {
                 pass.set_bind_group(0, &group(flora, &[0, 1, 6, 10, 12, 13, 14, 17]), &[]);
                 for b in set {
                     pass.draw_indexed(b.indices, 0, b.instances);
+                }
+                if k == 0 && !grass[0].is_empty() {
+                    let g = &self.meadow;
+                    pass.set_pipeline(&g.shadow);
+                    pass.set_bind_group(0, &group(&g.shadow, &[0, 1, 25]), &[]);
+                    pass.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(g.ranges[0].clone(), 0, grass[0].clone());
                 }
             }
         }
@@ -489,6 +503,21 @@ impl Valley {
                 triangles += b.indices.len() / 3 * b.instances.len();
                 count += b.instances.len();
                 p.draw_indexed(b.indices.clone(), 0, b.instances.clone());
+            }
+        }
+        if grass.iter().any(|r| !r.is_empty()) {
+            let g = &self.meadow;
+            p.set_pipeline(&g.visible);
+            p.set_bind_group(0, &group(&g.visible, &[0, 1, 5, 10, 20, 21, 25]), &[]);
+            p.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
+            for (instances, indices) in grass.into_iter().zip(&g.ranges) {
+                if instances.is_empty() {
+                    continue;
+                }
+                triangles += instances.len() * indices.len() / 3;
+                count += instances.len();
+                draws += 1;
+                p.draw_indexed(indices.clone(), 0, instances);
             }
         }
         if grains > 0 {

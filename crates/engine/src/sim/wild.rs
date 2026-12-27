@@ -1,5 +1,6 @@
 //! Stream the same seeded terrain and trees that the viewport sees. Only objects
 //! with a history need an entry after their original tile has gone out of range.
+mod bend;
 mod bodies;
 mod contact;
 mod shore;
@@ -89,6 +90,8 @@ impl FieldBody {
 pub struct Wilderness {
     pub world: Arc<Landscape>,
     pub shore: Option<Box<Shore>>,
+    brush: bend::Brush,
+    pub brush_drag: f32,
     pub sand_focus: Option<Vec3>,
     pub grains: super::Grains,
     memory: crate::coast::SoilMemory,
@@ -123,6 +126,8 @@ impl Wilderness {
         let mut result = Self {
             world: Landscape::shared(config).ok()?,
             shore: None,
+            brush: Default::default(),
+            brush_drag: 0.,
             sand_focus: None,
             grains: Default::default(),
             memory: Default::default(),
@@ -340,6 +345,7 @@ impl Simulation {
         w.stream(&mut self.rigids, feet);
         w.shift_shore(feet);
         w.update_air(input.coast);
+        w.push_brush(feet, to_meters(self.player_vel), self.noclip, FIXED_STEP);
         let eye = feet + Vec3::Z * to_meters(self.eye_height);
         let dir = rotation(Vec3::new(self.pitch, self.yaw, 0.)) * Vec3::X;
         w.action(

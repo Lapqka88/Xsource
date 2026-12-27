@@ -34,7 +34,12 @@ impl Simulation {
             self.player_vel.z += (to_hammer(vz) - self.player_vel.z) * (9. * dt).min(1.);
             self.grounded = false;
         } else {
-            *target *= 1. / (1. + w.depth * 0.77 + a.snow * 0.32 + w.wet * a.wet * 0.17);
+            *target *= 1.
+                / (1.
+                    + w.brush_drag.min(1.34)
+                    + w.depth * 0.77
+                    + a.snow * 0.32
+                    + w.wet * a.wet * 0.17);
             if w.depth > 0. {
                 *target += to_hammer(w.flow(xy).truncate() * w.depth * 0.5);
             }

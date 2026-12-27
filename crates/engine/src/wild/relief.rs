@@ -10,7 +10,7 @@ pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
 }
 
 #[inline]
-fn noise(seed: u32, p: Vec2) -> f32 {
+pub(super) fn noise(seed: u32, p: Vec2) -> f32 {
     let q = p.floor();
     let v = p - q;
     let u = v * v * (3. - 2. * v);

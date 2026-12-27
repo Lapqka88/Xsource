@@ -11,6 +11,7 @@ pub use kinds::Model;
 pub use library::{Collection, Detail, Form, LEVELS, Point, SCULPT, habitat_path};
 mod relief;
 mod stands;
+mod tuft;
 use crate::{
     Camera, Entity, Kind, Scene, Vec2, Vec3,
     sim::{STAND_EYE, units::to_hammer},
@@ -19,6 +20,7 @@ use rayon::prelude::*;
 pub use relief::{Channel, smooth};
 pub use stands::{Landmark, Object, Species, TILE, Tile, VISITS};
 use std::sync::{Arc, Mutex, Weak};
+pub use tuft::Tuft;
 
 pub const VERSION: &str = "valley1";
 #[derive(Clone, Copy, Debug, PartialEq)]

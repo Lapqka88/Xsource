@@ -17,6 +17,7 @@ fn outdoor_bindings_and_host_layout_match() {
         };
         let expected = match ty.name.as_deref() {
             Some("Uniform") => size_of::<crate::Uniform>(),
+            Some("Stem") => size_of::<meadow::Stem>(),
             Some("Region") => size_of::<Meta>(),
             Some("Inst") => size_of::<Item>(),
             Some("Placement") => size_of::<mesh::Pose>(),
@@ -26,5 +27,5 @@ fn outdoor_bindings_and_host_layout_match() {
         assert_eq!(span as usize, expected, "{:?}", ty.name);
         matched += 1;
     }
-    assert_eq!(matched, 5);
+    assert_eq!(matched, 6);
 }
