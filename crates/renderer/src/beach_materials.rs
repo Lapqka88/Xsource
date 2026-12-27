@@ -60,6 +60,10 @@ pub const UPLAND: [(&str, u32); 16] = [
     ("rocky_trail_02", 4096),
 ];
 
+pub const CANOPY_MAGIC: &[u8; 8] = b"XCNP\x01\0\0\0";
+/// Eight 2×2 sheets of single leaves followed by eight open lateral shoots.
+pub const CANOPY: [(&str, u32); 16] = [("canopy", 1024); 16];
+
 /// Four banks of sixteen 1K cutouts. Offsets in leaves.wgsl and the mesh
 /// builder are part of this layout. A change of ordering bumps the magic.
 pub const FLORA_MAGIC: &[u8; 8] = b"XFLR\x01\0\0\0";
@@ -153,6 +157,14 @@ pub fn stream_upland(
     upload: impl FnMut(usize, usize, u32, u32, &[u8]),
 ) -> Result<()> {
     stream_named(input, max_side, UPLAND_MAGIC, &UPLAND, upload)
+}
+
+pub fn stream_canopy(
+    input: &mut (impl Read + Seek),
+    max_side: u32,
+    upload: impl FnMut(usize, usize, u32, u32, &[u8]),
+) -> Result<()> {
+    stream_named(input, max_side, CANOPY_MAGIC, &CANOPY, upload)
 }
 
 pub fn stream_flora(

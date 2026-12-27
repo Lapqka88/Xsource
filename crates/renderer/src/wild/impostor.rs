@@ -211,7 +211,7 @@ impl View {
 }
 fn views(plan: &Architecture, masks: &[Vec<Pixel>]) -> [Crown; 3] {
     let (mut points, mut indices) = (Vec::new(), Vec::new());
-    timber::grow(&mut points, &mut indices, plan, 0);
+    timber::grow(&mut points, &mut indices, plan, 0, false);
     std::array::from_fn(|e| {
         let mut v = View::new(plan, e);
         v.raster(&points, &indices, masks);

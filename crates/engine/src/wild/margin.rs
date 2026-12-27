@@ -113,6 +113,92 @@ impl Landscape {
             });
         }
         self.trail_margin(tile, corner, emit);
+        if self.config.woodland() {
+            self.understory(corner, emit);
+        }
+    }
+
+    // Each 8 m cell can host a clump of elders or hazel, with smaller
+    // satellite shoots. The grid extends across tile boundaries. Evaluate
+    // the neighbour strip too, but only emit roots owned by this tile.
+    fn understory(&self, corner: Vec2, emit: &mut impl FnMut(Object)) {
+        let c = self.config;
+        if c.density <= 0. {
+            return;
+        }
+        let first = (corner / 8.).round().as_ivec2();
+        let size = TILE as f32;
+        for y in first.y - 1..=first.y + 4 {
+            for x in first.x - 1..=first.x + 4 {
+                let key = hash(c.seed ^ 0xf2789, x, y);
+                let r = |k| unit(hash(key, 29, k));
+                let center = (Vec2::new(x as f32, y as f32) + Vec2::new(r(1), r(2))) * 8.;
+                let stand = self.at(center);
+                let edge =
+                    smooth(0.019, 0.32, stand.canopy) * (1. - smooth(0.61, 0.997, stand.canopy));
+                let stream = smooth(2.4, 0.21, stand.h - stand.water)
+                    * smooth(0.005, 0.21, stand.h - stand.water);
+                let gap = smooth(-0.15, 0.63, noise(c.seed ^ 0x4912, center * 0.072));
+                let chance = 0.075 * stand.canopy
+                    + 0.723 * edge
+                    + 0.594 * stream
+                    + 0.31 * stand.canopy * gap;
+                if r(3) >= chance * c.density || stand.h < 3.6 {
+                    continue;
+                }
+                let axis = Vec2::from_angle(std::f32::consts::TAU * r(4));
+                let mature = 1.17 + 1.93 * r(5) + 0.87 * edge;
+                let count = 3 + (r(6) * 4.) as i32;
+                for k in 0..count {
+                    let f = |i| unit(hash(key, k + 64, i));
+                    let dist = (k as f32 / count as f32).sqrt();
+                    let dir = Vec2::from_angle(2.39996 * k as f32 + f(0) * 0.43);
+                    let p = center
+                        + axis.rotate(dir * Vec2::new(4.2, 2.1)) * (dist * (0.6 + f(1) * 0.74));
+                    if (p - corner).min_element() < 0. || (p - corner).max_element() >= size {
+                        continue;
+                    }
+                    let a = self.at(p);
+                    let height = mature * (1. - 0.638 * dist) * (0.778 + 0.38 * f(2));
+                    let width = height * 0.54;
+                    let radius = height * 0.21;
+                    if a.h < 4.2
+                        || a.h - a.water < 0.116
+                        || a.rock > 0.38
+                        || a.snow > 0.119
+                        || c.path_offset(p) < width + 0.89
+                        || self.normal(p).z < 0.664
+                        || self
+                            .clearings
+                            .iter()
+                            .any(|q| q.distance_squared(p) < (width + 1.58).powi(2))
+                        || self.tile_ids(p, 1.8).any(|i| {
+                            self.trees_in(i).iter().any(|t| {
+                                t.pos.truncate().distance_squared(p)
+                                    < (radius + t.radius + 0.245).powi(2)
+                            })
+                        })
+                    {
+                        continue;
+                    }
+                    // 11 bits per signed cell coordinate cover all supported
+                    // spans plus the guard strip. Leave the low bits for shoots.
+                    let id = 0x9000_0000
+                        | (((y + 1024) as u32) << 14)
+                        | (((x + 1024) as u32) << 3)
+                        | k as u32;
+                    emit(Object {
+                        id,
+                        kind: Species::Shrub,
+                        pos: p.extend(a.h),
+                        height,
+                        width,
+                        radius,
+                        yaw: f(7) * std::f32::consts::TAU,
+                    });
+                }
+            }
+        }
     }
 
     /// Reserve separate ids for verge recruits and gravel clusters. Each

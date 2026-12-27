@@ -166,7 +166,7 @@ fn sward_point(i:u32,j:u32)->View{
 }
 @vertex fn wild_shadow_sward(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->Caster{
     let t=sward_point(i,j);
-    return Caster(region.cascade[0]*vec4f(t.pos,1.),t.uv,u32(t.tint.x));
+    return Caster(region.cascade[0]*vec4f(t.pos,1.),t.uv,u32(t.tint.x),0.);
 }
 @fragment fn sward_alpha(i:Caster){
     if textureSample(flora_color,lin,i.uv,i32(i.layer)).a < 0.428 {discard;}
@@ -185,7 +185,10 @@ fn sward_point(i:u32,j:u32)->View{
     let bump=tangent_normal(normalize(i.n),i.pos,dx,dy,xy*select(0.49,0.83,broad));
     let variance=hash(floor(i.pos.xy*14.73)+floor(i.uv*73.));
     let threshold=select(mix(0.42,0.304+variance*0.391,far),0.491,broad);
-    if c.a<threshold {discard;}
+    // Break up the last broad silhouette of a tussock before it
+    // becomes a few pixels. Preserve coverage on the close leaves.
+    let thin=smoothstep(30.,93.,i.tint.w)*select(0.79,0.,broad);
+    if c.a<threshold || variance<thin {discard;}
     let n=normalize(mix(normalize(i.n),bump,1.-far*0.72));
     let canopy=textureSampleLevel(cover,lin,map_uv(i.pos.xy),0.).r;
     let shade=forest_light(i.pos,n,1.-0.87*canopy);
@@ -203,7 +206,7 @@ fn sward_point(i:u32,j:u32)->View{
     let gloss=pow(max(0.,dot(n,normalize(light+v))),28.)*select(0.031,0.058,broad);
     let sun=direct_sun(i.pos)*(diffuse+gloss)*shade;
     let sky=base*vec3f(0.31,0.387,0.43)*day()*(1.-canopy*0.39);
-    let soft=(0.747+0.491*fresh)*vec3f(0.056,0.096,0.014)
+    let soft=(0.747+0.491*fresh)*vec3f(0.044,0.077,0.013)
         *(direct_sun(i.pos)*shade*0.481+vec3f(0.352,0.419,0.454)*day());
     let col=mix((sun+sky)*occlusion,soft,far*0.818);
     return finish(i.pos,select(col,n*0.5+0.5,frame.flags.x==2u));

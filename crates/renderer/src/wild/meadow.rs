@@ -164,6 +164,32 @@ impl Meadow {
                     if h < 0.021 {
                         continue;
                     }
+                    // When a photographic bank is available, reuse the planted
+                    // roots and the very same deflection from the simulation.
+                    // Keep the ribbon version for worlds without this bank.
+                    if herb.kind == 1 && self.swaths.is_some() {
+                        let group = if herb.shade < 0.39 {
+                            56
+                        } else if herb.color < 0.574 {
+                            60
+                        } else {
+                            48
+                        };
+                        let leaf = group + ((herb.seed * 4.) as u32).min(3);
+                        self.slots[3].push(Stem {
+                            origin: (root - Vec3::Z * 0.020)
+                                .extend(h * (0.61 + 0.29 * choice))
+                                .to_array(),
+                            shape: [
+                                herb.seed,
+                                herb.color * (1. - 0.49 * wet),
+                                herb.shade,
+                                leaf as f32,
+                            ],
+                            state: [bend.x, bend.y, 0.239, d],
+                        });
+                        continue;
+                    }
                     self.slots[level].push(Stem {
                         origin: root.extend(h).to_array(),
                         shape: [herb.seed, herb.color, herb.shade, herb.kind as f32],

@@ -7,21 +7,28 @@ struct Caster{
     @builtin(position) clip:vec4f,
     @location(0) uv:vec2f,
     @location(1) @interpolate(flat) layer:u32,
+    @location(2) @interpolate(flat) transition:f32,
 }
 fn casting(i:u32,j:u32,k:u32)->Caster{
     let v=vegetation_vertex(i,j);
     let clip=region.cascade[k]*vec4f(v.pos,1.);
-    return Caster(clip,v.uv,u32(v.tint.x));
+    let fading=v.tint.y>=1.&&v.tint.y<4.;
+    return Caster(clip,v.uv,u32(v.tint.x),select(0.,placement[j].state.w,fading));
 }
 @vertex fn wild_shadow_near(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->Caster{return casting(i,j,0u);}
 @vertex fn wild_shadow_far(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->Caster{return casting(i,j,1u);}
 @fragment fn shadow_alpha(i:Caster){
     let id=i32(i.layer&4095u);
+    if reject_level(i.transition,i.clip.xy) {discard;}
     let dx=dpdx(i.uv);let dy=dpdy(i.uv);
     if (i.layer&4096u)!=0u{
         var a=1.;
         let leaf=leaf_photo(id);
-        if leaf>=0 {a=textureSampleGrad(flora_color,lin,i.uv,leaf,dx,dy).a;}
+        if leaf>=0 {
+            let st=leaf_coords(id,i.uv);
+            a=textureSampleGrad(flora_color,lin,st.xy,leaf,dx*st.z,dy*st.z).a;
+        }
+        else if id>=3072 && id<3104 {a=blade_mask(i.uv);}
         else if id>=1024 {a=textureSampleGrad(sprigs,lin,i.uv,select(id-1024,id%4,id>=2048),dx,dy).a;}
         else if id<19 && textureDimensions(paint).x>1u{a=textureSampleGrad(paint,lin,i.uv,id,dx,dy).a;}
         else if id>=19 && id<43 && textureDimensions(large_color).x>1u{a=textureSampleGrad(large_color,lin,i.uv,id-19,dx,dy).a;}

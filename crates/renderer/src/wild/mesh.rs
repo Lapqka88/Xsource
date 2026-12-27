@@ -72,7 +72,7 @@ impl Shapes {
         for plan in growth::stock() {
             for lod in 0..LEVELS {
                 let first = idx.len() as u32;
-                super::timber::grow(&mut v, &mut idx, plan, lod);
+                super::timber::grow(&mut v, &mut idx, plan, lod, true);
                 ranges.push(first..idx.len() as u32);
             }
         }

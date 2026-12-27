@@ -8,7 +8,45 @@ use xsource::{
     wild::{Herb, Model, Object, Species},
 };
 
-pub(super) const GEOMETRY_END: f32 = 107.;
+// The fade is stored in state.w. 0 and 1 retain their meaning for standing
+// and felled trees. 2+t and 4+t use complementary tests on a pixel hash.
+const TREE_BANDS: [(f32, f32); 3] = [(18.3, 24.3), (46.4, 56.4), (96., 118.)];
+pub(super) const GEOMETRY_END: f32 = TREE_BANDS[2].1;
+
+fn transition(d: f32, (a, b): (f32, f32)) -> f32 {
+    let t = ((d - a) / (b - a)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+pub(super) fn impostor_weight(d2: f32) -> f32 {
+    let band = TREE_BANDS[2];
+    if d2 >= band.1 * band.1 {
+        1.
+    } else if d2 <= band.0 * band.0 {
+        0.
+    } else {
+        transition(d2.sqrt(), band)
+    }
+}
+
+fn tree_levels(d: f32, mut add: impl FnMut(usize, f32)) {
+    for (level, band) in TREE_BANDS.into_iter().enumerate() {
+        if d >= band.1 {
+            continue;
+        }
+        if d <= band.0 {
+            add(level, 0.);
+        } else {
+            let t = transition(d, band);
+            add(level, 2. + t);
+            if level < 2 {
+                add(level + 1, 4. + t);
+            }
+        }
+        break;
+    }
+}
+
 #[derive(Default, Clone)]
 pub(super) struct GroundCover {
     patches: std::collections::BTreeMap<(i32, i32), Vec<Herb>>,
@@ -161,10 +199,20 @@ impl Plants<'_> {
             p - self.eye + Vec3::Z * (size * 0.44),
             if loose { size * 1.52 } else { r },
         );
-        if d > end || (!visible && (self.sun.is_none() || d > 126.)) {
+        // A felled trunk has no standing-tree impostor.
+        if (d > end && !(tree && loose && d < 280.))
+            || (!visible && (self.sun.is_none() || d > 126.))
+        {
             return;
         }
         let (origin, rot) = b.map_or_else(|| o.rest_pose(self.world), |f| f.pose(self.alpha));
+        // Small saplings occupy fewer pixels at the same distance. The
+        // root of a large tree can be far below its visible upper branches.
+        let detail_d = if tree {
+            d * (15. / size).clamp(1., 2.15)
+        } else {
+            d
+        };
         let near = if tree {
             21.3
         } else if o.stone_id().is_some() {
@@ -179,7 +227,7 @@ impl Plants<'_> {
         } else {
             (size * 19. + 4.).min(32.)
         };
-        let lod = usize::from(d > near) + usize::from(d > far);
+        let lod = usize::from(detail_d > near) + usize::from(detail_d > far);
         let (source, scale) = if let Some(index) = o.architecture() {
             (Shape::Timber(index), Vec3::new(o.width, o.width, o.height))
         } else if let Some(index) = o.stone_id() {
@@ -278,13 +326,64 @@ impl Plants<'_> {
                 if k == 1 && size < 0.25 {
                     continue;
                 }
-                let shadow_lod = if k == 0 { lod } else { lod.max(1) };
-                self.shapes.queue(source, shadow_lod, pose, k + 1);
+                if tree && !loose {
+                    // Hold the final mesh in the shadow map until the
+                    // next cascade takes over. Never draw the impostor
+                    // transition into a geometry-only cascade.
+                    let shadow_d = if k == 0 {
+                        detail_d
+                    } else {
+                        detail_d.max(TREE_BANDS[0].1)
+                    };
+                    tree_levels(shadow_d.min(TREE_BANDS[1].1), |level, fade| {
+                        let mut item = pose;
+                        item.state[3] = fade;
+                        self.shapes.queue(source, level, item, k + 1);
+                    });
+                } else {
+                    let shadow_lod = if k == 0 { lod } else { lod.max(1) };
+                    self.shapes.queue(source, shadow_lod, pose, k + 1);
+                }
             }
         }
         if !visible {
             return;
         }
-        self.shapes.queue(source, lod, pose, 0);
+        if tree && !loose {
+            tree_levels(detail_d.min(d.max(TREE_BANDS[1].1)), |level, fade| {
+                let mut item = pose;
+                item.state[3] = fade;
+                self.shapes.queue(source, level, item, 0);
+            });
+        } else {
+            self.shapes.queue(source, lod, pose, 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn canopy_crossfades_are_complementary_everywhere() {
+        for step in 0..=1400 {
+            let d = step as f32 * 0.1;
+            let mut meshes = Vec::new();
+            tree_levels(d, |lod, fade| meshes.push((lod, fade)));
+            let bill = impostor_weight(d * d);
+            assert!(meshes.len() <= 2);
+            let mut sum = bill;
+            for &(lod, fade) in &meshes {
+                assert!(lod < 3 && fade != 1.);
+                sum += if fade < 2. {
+                    1.
+                } else if fade < 4. {
+                    3. - fade
+                } else {
+                    fade - 4.
+                };
+            }
+            assert!((sum - 1.).abs() < 1e-5, "coverage at {d} = {sum}");
+        }
     }
 }

@@ -4,6 +4,7 @@ param(
     [string] $Cache = ".local/polyhaven-world",
     [string] $AtlasCache = ".local/ambientcg-plants",
     [string] $OutDir = ".local/Wilds/materials",
+    [switch] $CanopyOnly,
     [switch] $Offline,
     [switch] $PrepareOnly,
     [switch] $VerifyOnly
@@ -14,13 +15,19 @@ try {
     $out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
     $ground = Join-Path $out 'upland.xmat'
     $green = Join-Path $out 'flora.xmat'
-    if (!$VerifyOnly -and !$PrepareOnly -and ((Test-Path -LiteralPath $ground) -or (Test-Path -LiteralPath $green))) {
+    $canopy = Join-Path $out 'canopy.xmat'
+    $baseExists = (Test-Path -LiteralPath $ground) -or (Test-Path -LiteralPath $green)
+    if (!$VerifyOnly -and !$PrepareOnly -and ((Test-Path -LiteralPath $canopy) -or (!$CanopyOnly -and $baseExists))) {
         throw 'В этой папке уже есть новый комплект. Укажите пустой каталог через -OutDir.'
     }
     $ph = New-Item -ItemType Directory -Force -Path $Cache
     $acg = New-Item -ItemType Directory -Force -Path $AtlasCache
     $agent = 'Xsource/0.1 (https://github.com/Lapqka88/Xsource; offline material import for terrain and forest)'
     $sources = Get-Content -LiteralPath "$PSScriptRoot/woodland.sha256"
+    if ($CanopyOnly) {
+        $sources = @($sources | Where-Object { $_ -match '\.zip$' })
+        if ($sources.Count -ne 13) { throw 'Проверьте список архивов листвы' }
+    }
     foreach ($line in $sources) {
         if ($line -cmatch '^([a-f0-9]{64})  (Textures/jpg/4k/[a-z_0-9]+/([a-z0-9_]+\.jpg))$') {
             $checksum, $remote, $file = $Matches[1], $Matches[2], $Matches[3]
@@ -79,11 +86,15 @@ try {
     }
     Write-Output ("Проверены все файлы, " + $sources.Count)
     if ($VerifyOnly -or $PrepareOnly) { return }
-    & cargo run --release --locked -p xsource-renderer --example pack_beach -- $ph.FullName $ground --upland
-    if ($LASTEXITCODE -ne 0) { throw "Не удалось собрать грунт долины" }
-    & cargo run --release --locked -p xsource-renderer --example pack_beach -- $acg.FullName $green --flora
-    if ($LASTEXITCODE -ne 0) { throw "Не удалось собрать листву" }
-    Write-Output "Поместите upland.xmat и flora.xmat рядом с world.xmat"
+    if (!$CanopyOnly) {
+        & cargo run --release --locked -p xsource-renderer --example pack_beach -- $ph.FullName $ground --upland
+        if ($LASTEXITCODE -ne 0) { throw "Не удалось собрать грунт долины" }
+        & cargo run --release --locked -p xsource-renderer --example pack_beach -- $acg.FullName $green --flora
+        if ($LASTEXITCODE -ne 0) { throw "Не удалось собрать листву" }
+    }
+    & cargo run --release --locked -p xsource-renderer --example pack_beach -- $acg.FullName $canopy --canopy
+    if ($LASTEXITCODE -ne 0) { throw "Не удалось собрать листья ближнего плана" }
+    Write-Output "Поместите upland.xmat, flora.xmat и canopy.xmat рядом с world.xmat"
 } finally {
     Pop-Location
 }

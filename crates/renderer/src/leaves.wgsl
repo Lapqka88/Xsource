@@ -17,12 +17,27 @@ struct Placement { origin:vec4f, rotation:vec4f, size:vec4f, state:vec4f }
 @group(0) @binding(30) var flora_ao:texture_2d_array<f32>;
 // Two sets each of oak/birch shoots. Needles use the procedural bank.
 // Keep the mapping shared between the colour and cascaded shadow passes.
+// Bank 3072..3103 packs four single blades per layer. The next eight
+// layers are open side shoots. Older libraries can still render the meshes.
 fn leaf_photo(id:i32)->i32{
     if textureDimensions(flora_color).x<2u {return -1;}
+    if id>=3104 {return select(id-3104,72+id-3104,textureNumLayers(flora_color)>=80u);}
+    if id>=3072 {return select(52+(id-3072)%4,64+(id-3072)/4,textureNumLayers(flora_color)>=80u);}
     if id>=2048 {return id-2048;}
     let shoot=id-1024;
     if shoot<0 || shoot%12>=8 {return -1;}
     return shoot%12+(shoot/12)*8;
+}
+fn leaf_coords(id:i32,uv:vec2f)->vec3f{
+    if id>=3072 && id<3104 && textureNumLayers(flora_color)>=80u{
+        let spot=vec2f(f32(id&1),f32((id>>1u)&1));
+        return vec3f(spot*0.5+0.006+uv*0.488,0.488);
+    }
+    return vec3f(uv,1.);
+}
+fn blade_mask(uv:vec2f)->f32{
+    let t=clamp(uv.y,0.,1.);
+    return 1.-smoothstep(-0.02,0.02,abs(uv.x-0.5)-0.398*pow(max(0.,sin(t*3.14159)),0.78));
 }
 fn spin_axis(q:vec4f,v:vec3f)->vec3f{return v+2.*cross(q.xyz,cross(q.xyz,v)+v*q.w);}
 struct ScanView{
@@ -34,21 +49,46 @@ struct ScanView{
     @location(4) @interpolate(flat) pose_id:u32,
 }
 fn vegetation_vertex(i:u32,j:u32)->ScanView{
-    let t=placement[j];let v=vertices[i];
-    let rel=v.point.xyz;
+    let t=placement[j];
+    let corner=i>>24u;
+    let v=vertices[i&0x00ffffffu];
+    var rel=v.point.xyz;
     let kind=t.origin.w;
     let foliage=(u32(v.point.w)&4096u)!=0u;
-    let h=clamp(rel.z,0.,1.);
     let trunk=kind>0.5&&kind<3.5;
+    let fallen=t.state.w==1.;
+    var uv=v.uv;
+    var sheet_normal=unpack4x8snorm(v.normal).xyz/t.size.xyz;
     var scaled=rel*t.size.xyz;
+    if corner!=0u{
+        // Five vertex fan. A tilted midrib, asymmetric roll and sag give
+        // actual thickness to a silhouette seen parallel to the parent shoot.
+        let ref_size=select(vec3f(4.75,4.75,15.),vec3f(2.86,2.86,14.),kind==2.);
+        let adjust=t.size.xyz/ref_size;
+        let compact=(u32(v.point.w)&4095u)<3104u;
+        let scale=select(adjust,clamp(adjust,vec3f(0.82),vec3f(1.19)),compact);
+        let direction=unpack4x8snorm(v.normal).xyz;
+        let lateral=unpack4x8snorm(v.pad).xyz;
+        let face=normalize(cross(lateral,direction));
+        let axis=select(face,-face,face.z<0.);
+        uv=array<vec2f,5>(vec2f(0.,1.),vec2f(1.,1.),vec2f(1.,0.),vec2f(0.,0.),vec2f(0.5,0.509))[corner-1u];
+        let f=1.-uv.y; let u=uv.x*2.-1.;
+        let tilt=f*u*select(0.26,0.139,compact);
+        let spine=(1.-abs(u))*select(0.201,0.129,compact);
+        let bend=(spine+tilt)*v.uv.y;
+        scaled+=scale*(direction*f*v.uv.x+lateral*u*v.uv.y*0.5+axis*bend-vec3f(0.,0.,0.116*v.uv.x*f*f));
+        sheet_normal=(axis+lateral*(u*0.36-tilt)+direction*(f-0.18)*0.46)/scale;
+        rel=scaled/t.size.xyz;
+    }
+    let h=clamp(rel.z,0.,1.);
     if trunk{
         let nominal=select(select(0.249/4.75,0.162/2.86,kind==2.),0.069,kind==3.);
         let delta=t.state.x-nominal*t.size.x;
-        scaled+=unpack4x8snorm(v.pad).xyz*(delta*2.5);
+        if !foliage{scaled+=unpack4x8snorm(v.pad).xyz*(delta*2.5);}
         let notch=max(0.,1.-abs(scaled.z-0.39)/0.31);
-        let shrink=select(1.-0.67*notch*t.state.z,1.,t.state.w>0.5);
+        let shrink=select(1.-0.67*notch*t.state.z,1.,fallen);
         scaled=vec3f(scaled.xy*shrink,scaled.z);
-        if t.state.w>0.5&&scaled.z<0.39{
+        if fallen&&scaled.z<0.39{
             scaled=vec3f(scaled.xy*max(0.,scaled.z/0.39),0.39);
         }
     }
@@ -57,7 +97,7 @@ fn vegetation_vertex(i:u32,j:u32)->ScanView{
     let root=t.origin.xy;
     // Fit buttress roots to the same bilinear ground as the physics body.
     // The felled trunk is transformed rigidly, with no remaining anchors.
-    if trunk && !foliage && t.state.w<0.5 && rel.z<0.052 {
+    if trunk && !foliage && !fallen && rel.z<0.052 {
         let fit=1.-smoothstep(0.002,0.038,rel.z);
         p.z+=fit*(heights(p.xy).x-t.origin.z);
     }
@@ -66,7 +106,7 @@ fn vegetation_vertex(i:u32,j:u32)->ScanView{
     let pulse=sin(dot(root,vec2f(0.35,0.17))-wave*2.013);
     let wiggle=sin(p.x*3.79+p.y*2.8+wave*4.2+p.z*1.6);
     let air_dir=normalize(breeze+vec2f(0.001));
-    let stiffness=select(select(0.,t.state.x,kind==4.||kind==5.),0.42*(1.-t.state.w),trunk);
+    let stiffness=select(select(0.,t.state.x,kind==4.||kind==5.),select(0.42,0.,fallen),trunk);
     let sway=h*h*stiffness;
     if kind==4.||kind==5.{
         let tilt=t.state.zw;
@@ -76,8 +116,8 @@ fn vegetation_vertex(i:u32,j:u32)->ScanView{
     let offset=(breeze*(0.6+pulse*0.36)*min(t.size.z*0.023,0.078)+air_dir*tip)*sway;
     p+=vec3f(offset,-dot(offset,offset)/max(0.015,t.size.z));
     let pos=frame.vp*vec4f(p/metre,1.);
-    let n=normalize(spin_axis(t.rotation,unpack4x8snorm(v.normal).xyz/t.size.xyz));
-    return ScanView(pos,p,n,v.uv,vec4f(v.point.w,kind+t.size.w*0.48,h,t.state.y),j);
+    let n=normalize(spin_axis(t.rotation,sheet_normal));
+    return ScanView(pos,p,n,uv,vec4f(v.point.w,kind+t.size.w*0.48,h,t.state.y),j);
 }
 @vertex fn wild_scan(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->ScanView{
     return vegetation_vertex(i,j);
@@ -85,10 +125,14 @@ fn vegetation_vertex(i:u32,j:u32)->ScanView{
 fn scan_maps(id:i32,uv:vec2f,dx:vec2f,dy:vec2f)->Surface{
     let leaf=leaf_photo(id);
     if leaf>=0 {
-        let c=textureSampleGrad(flora_color,aniso,uv,leaf,dx*0.747,dy*0.747);
-        let b=textureSampleGrad(flora_normal,aniso,uv,leaf,dx,dy);
-        let a=textureSampleGrad(flora_ao,aniso,uv,leaf,dx,dy);
+        let st=leaf_coords(id,uv);
+        let c=textureSampleGrad(flora_color,aniso,st.xy,leaf,dx*(0.62*st.z),dy*(0.62*st.z));
+        let b=textureSampleGrad(flora_normal,aniso,st.xy,leaf,dx*st.z,dy*st.z);
+        let a=textureSampleGrad(flora_ao,aniso,st.xy,leaf,dx*st.z,dy*st.z);
         return Surface(c.rgb,b.xy*2.-1.,a.r,a.g,c.a);
+    }
+    if id>=3072 && id<3104 {
+        return Surface(vec3f(0.054,0.108,0.024),vec2f((uv.x-0.5)*0.31,0.),0.86,0.58,blade_mask(uv));
     }
     if id>=1024{
         let twig=select(id-1024,id%4,id>=2048);
@@ -145,12 +189,29 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
         m=Surface(select(select(vec3f(0.223,0.196,0.162),vec3f(0.135,0.077,0.046),kind!=0),vec3f(0.114,0.226,0.034),leafy),
             vec2f(0.),0.86,0.84,1.);
     }
+    if kind==1 && !leafy && index>=512 && textureDimensions(paint).x>1u {
+        // Older broadleaves develop longitudinal fissures. Keep the
+        // species' original lichens, variegation and large scale normals.
+        let grain_uv=vec2f(2.,1.26);
+        let old=scan_maps(6,uv*grain_uv+vec2f(rnd,0.),dx*grain_uv,dy*grain_uv);
+        let age=smoothstep(0.088,0.294,placement[i.pose_id].state.x);
+        let mix_in=(0.164+0.453*age)*(1.-0.5*smoothstep(0.3,0.68,i.tint.z));
+        m=Surface(mix(m.albedo,old.albedo,mix_in),
+            mix(m.normal,old.normal,mix_in)*1.13,mix(m.ao,old.ao,mix_in),
+            mix(m.r,old.r,mix_in),m.h);
+    }
     let unlit=i.n*select(1.,-1.,index<1024&&dot(i.n,v)<0.);
     let bump=tangent_normal(normalize(unlit),p,dx,dy,m.normal*0.71);
     let leaf_lod=smoothstep(7.,102.,length(to_eye));
     let photo=leaf_photo(index)>=0;
-    let edge_cut=select(select(mix(0.41,0.284,leaf_lod),0.49+0.163*leaf_lod,index>=1024),mix(0.465,0.348,leaf_lod),photo);
+    var edge_cut=select(select(mix(0.41,0.284,leaf_lod),0.49+0.163*leaf_lod,index>=1024),mix(0.465,0.348,leaf_lod),photo);
+    if tree&&alpha {
+        let footprint=max(length(dx),length(dy));
+        let leaf_hash=hash(floor(uv*219.)+rnd*33.);
+        edge_cut=mix(0.479,0.163+leaf_hash*0.652,smoothstep(0.009,0.147,footprint));
+    }
     if alpha&&m.h<edge_cut{discard;}
+    if tree&&reject_level(placement[i.pose_id].state.w,i.clip.xy){discard;}
     let cover_here=textureSampleLevel(cover,lin,map_uv(p.xy),0.).r;
     let shadow=textureSampleLevel(cover,lin,map_uv(p.xy+l.xy*max(0.,11.-select(0.,i.tint.z*14.,tree))/max(l.z,0.19)),0.).r;
     let z=i.tint.z;
@@ -160,6 +221,29 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
     let shade=forest_light(p,normalize(i.n),1.-smoothstep(0.04,0.96,shadow)*0.92*(1.-exposed));
     let contact=smoothstep(-0.02,0.27,z);
     var n=select(normalize(unlit),bump,frame.shading.x!=0u);
+    if tree&&leafy{
+        let pose=placement[i.pose_id];
+        let centre=pose.origin.xyz+spin_axis(pose.rotation,vec3f(0.,0.,pose.size.z*0.672));
+        let offset=(p-centre)/max(vec3f(0.093),pose.size.xyz*vec3f(1.,1.,0.405));
+        let radial=length(offset);
+        let macro_n=normalize(0.613*offset+normalize(i.n)*0.43+vec3f(0.,0.,0.12));
+        // Keep the continuous colour and veins on a close leaf. A
+        // per-texel random multiplier was magnified into visible squares.
+        let grain=hash(floor(uv*183.)+rnd*114.);
+        let fleck=mix(0.5,grain,smoothstep(0.006,0.044,max(length(dx),length(dy))));
+        let chroma=clamp(m.albedo/max(m.albedo.g,0.013),vec3f(0.17),vec3f(1.74));
+        let detail=mix(vec3f(1.),chroma*vec3f(1.97,1.,3.12),0.235);
+        let family=select(kind-1,3,kind==3&&pose.size.z/pose.size.x>5.87);
+        let stem=1.-smoothstep(0.854,1.136,m.albedo.g/max(0.003,m.albedo.r));
+        let variation=clamp(0.204+5.25*m.albedo.g,0.296,1.386)*(0.727+0.546*fleck);
+        let under=mix(0.77,1.,smoothstep(0.08,0.957,radial));
+        let shelter=under*mix(0.78,1.,m.ao)*(1.-cover_here*(1.-exposed)*0.21);
+        let pigment=canopy_base(family,rnd)*detail*variation;
+        let leaf=mix(pigment,m.albedo*0.683,stem);
+        let face=normalize(n*0.831+macro_n*0.241+vec3f(0.,0.,0.063));
+        let lit=canopy_light(p,v,face,macro_n,leaf,z,shelter,shade,wet);
+        return finish(p,select(lit,0.5+0.5*face,frame.flags.x==2u));
+    }
     var pigment=m.albedo*mix(0.83,1.15,rnd)*(1.-wet*0.31);
     if index>=1024 && !photo {
         let flecks=noise(p.xy*37.+p.z*17.);
@@ -168,7 +252,7 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
         let glint=hash(floor(uv*637.)+rnd*68.);
         n=normalize(n+vec3f(glint-0.5,flecks-0.5,shoot-0.5)*0.67);
     }
-    if kind==1&&!leafy { pigment*=vec3f(1.21,1.168,1.016); }
+    if kind==1 {pigment*=vec3f(0.813,0.845,0.864);}
     if kind==2&&!leafy {
         let a=vec2f(uv.x*2.23,p.z);
         let micro=noise(a*vec2f(126.,171.));
@@ -182,17 +266,29 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
         let film=mix(mix(ivory,pigment*0.43,flake*0.84),moss,lichen);
         pigment=mix(pigment,film,white*(0.66+0.291*rnd)*(1.-wet*0.32));
     }
+    if tree{
+        let inner=1.-0.42*smoothstep(0.15,0.74,z);
+        let h=z*placement[i.pose_id].size.z;
+        let favour=clamp(0.52-0.31*dot(n.xy,l.xy)+0.23*wet,0.,1.);
+        let spores=noise(p.xy*3.63+p.z*1.15)+0.39*noise(p.zy*19.+p.x*8.);
+        let moss=smoothstep(0.742,1.27,spores+favour*0.36)
+            *(1.-smoothstep(0.05,0.44+favour*0.88,h));
+        pigment=mix(pigment,vec3f(0.051,0.079,0.019)*(0.43+0.51*spores),moss*0.78);
+        let bark=vec3f(0.064,0.048,0.035);
+        pigment=mix(pigment,bark,select(0.27,0.053,kind==2))*inner;
+    }
     if leafy {
         let warm=mix(vec3f(0.83,0.937,0.93),vec3f(1.16,1.04,0.92),rnd);
-        pigment*=warm*select(0.85,0.84,tree)*select(vec3f(0.95,0.92,1.02),vec3f(0.879,0.94,1.16),tree);
-        if photo&&tree {
-            n=normalize(n*0.82+normalize(i.n)*0.18);
-        }
+        pigment*=warm*0.775*vec3f(0.95,0.92,1.02);
         n=normalize(n+vec3f(0.,0.,select(0.31,0.67,kind==5)));
     }
     let local=mix(select(0.34,0.68,tree),1.,contact);
     let ao=clamp(m.ao,0.17,1.)*local;
     var col=shade_floor(p,n,pigment,ao,mix(m.r,0.21,wet),shade,occlusion);
+    if !leafy && tree {
+       let bounce=day()*(1.-shade)*mix(0.09,0.248,cover_here)*ao;
+       col+=pigment*vec3f(0.87,1.,0.74)*bounce;
+    }
     if leafy {
         let through=pow(max(0.,dot(-v,l)),4.);
         let scatter=0.053+0.16*max(0.,dot(-n,l))+through*0.273;

@@ -389,6 +389,19 @@ impl Valley {
             || w.at(eye.truncate()).water,
             |w| w.surface(eye.truncate()).water,
         );
+        // Use the area of the surrounding stand, so that a single branch
+        // does not change exposure as the camera moves close to a tree.
+        let mut shelter = 0.;
+        if shadows {
+            for y in -2..=2 {
+                for x in -2..=2 {
+                    let foot = w.at(eye.truncate() + Vec2::new(x as f32, y as f32) * 3.8);
+                    let weight = ((15. - (eye.z - foot.h)) / 9.).clamp(0., 1.);
+                    shelter += foot.canopy * weight * 0.04;
+                }
+            }
+        }
+        let underwood = ((shelter - 0.31) * 1.79).clamp(0., 1.);
         let meta = Meta {
             shore,
             size: [w.extent(), w.step, w.side as f32, time],
@@ -401,7 +414,7 @@ impl Valley {
             sky: [
                 shadows as u32 as f32,
                 waterline - eye.z,
-                0.,
+                underwood * underwood * (3. - 2. * underwood),
                 self.skyline.as_ref().map_or(0., |r| r.stride as f32),
             ],
             cascade: matrices.map(|m| m.to_cols_array_2d()),
@@ -449,9 +462,13 @@ impl Valley {
                 if forest.is_some_and(|s| s.moved.contains_key(&tree.id)) {
                     continue;
                 }
+                let weight = if self.shapes.is_none() {
+                    1.
+                } else {
+                    plants::impostor_weight(tree.pos.distance_squared(eye))
+                };
                 let visible = draw
-                    && (self.shapes.is_none()
-                        || tree.pos.distance_squared(eye) > plants::GEOMETRY_END.powi(2))
+                    && weight > 0.
                     && inside(
                         tree.pos + Vec3::Z * (tree.height * 0.5) - eye,
                         tree.height * 0.78,
@@ -465,7 +482,7 @@ impl Valley {
                     visible,
                     Item {
                         pos: tree.pos.extend(variant as f32).to_array(),
-                        shape: [tree.width, tree.height, tree.random(41), tree.random(96)],
+                        shape: [tree.width, tree.height, tree.random(67), weight],
                     },
                 );
             }
@@ -718,7 +735,7 @@ impl Valley {
         if let Some(far) = &self.skyline {
             p.set_pipeline(&far.pipe);
             p.set_index_buffer(far.indices.slice(..), wgpu::IndexFormat::Uint32);
-            p.set_bind_group(0, &group(&far.pipe, &[0, 1, 10, 31, 32]), &[]);
+            p.set_bind_group(0, &group(&far.pipe, &[0, 1, 10, 20, 21, 31, 32]), &[]);
             p.draw_indexed(0..far.count, 0, 0..1);
             triangles += far.count as usize / 3;
             draws += 1;

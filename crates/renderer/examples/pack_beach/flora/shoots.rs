@@ -119,8 +119,34 @@ impl Card<'_> {
         }
     }
 
+    const TREE_LEAVES: [usize; 8] = [OAK, OAK, HORNBEAM, MAPLE, BIRCH, BIRCH, ASPEN, WILLOW];
+
+    pub(super) fn canopy(&mut self, i: usize) {
+        let set = Self::TREE_LEAVES[i % 8];
+        if i < 8 {
+            // Reserve a gutter even for the arched midrib. Mip filtering
+            // must not introduce a second silhouette along a quad edge.
+            for k in 0..4 {
+                let root = Vec2::new(256. + 512. * (k % 2) as f32, 492. + 512. * (k / 2) as f32);
+                self.selected = Some(k + i * 4);
+                self.blade(set, root, 0., 472., 436., 1.);
+            }
+        } else {
+            // An open, three-tip twig. The spaces between the laterals let
+            // the next shoot behind it contribute to the silhouette.
+            let skew = self.rand(-70., 70.);
+            let leader = Vec2::new(506. + skew, 187.);
+            self.twig(ROOT, leader, 213., set, 0.96, false);
+            for k in 0..2 {
+                let t = self.rand(0.18, 0.34) + 0.16 * k as f32;
+                let tip = Vec2::new(192. + 634. * k as f32, self.rand(261., 490.));
+                self.twig(ROOT.lerp(leader, t), tip, 184., set, 1., false);
+            }
+        }
+    }
+
     pub(super) fn crown(&mut self, i: usize) {
-        let set = [OAK, OAK, HORNBEAM, MAPLE, BIRCH, BIRCH, ASPEN, WILLOW][i % 8];
+        let set = Self::TREE_LEAVES[i % 8];
         let distant = i >= 8;
         let len = if distant { 74. } else { 124. } * if i % 8 >= 4 { 0.91 } else { 1. };
         let count = if distant { 20 } else { 13 };

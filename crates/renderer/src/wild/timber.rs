@@ -20,6 +20,7 @@ struct Grow<'a> {
     shoot: u32,
     family: u32,
     phase: f32,
+    individual: bool,
 }
 impl Grow<'_> {
     fn connect(&mut self, a: u32, b: u32, c: u32, d: u32) {
@@ -110,6 +111,99 @@ impl Grow<'_> {
             }
         }
     }
+    // A vertex pull in leaves.wgsl expands this record to a twisted blade
+    // with an elevated midrib. Top byte = corner 1..5, lower 24 bits = record.
+    // The triangle fan is shared by the colour and cascaded shadow passes.
+    fn blade(&mut self, root: Vec3, axis: Vec3, side: Vec3, size: Vec2, code: u32) {
+        let v = self.points.len() as u32;
+        assert!(v < (1 << 24));
+        self.points.push(Vertex::from_parts(
+            root / self.span,
+            4096 | code,
+            size,
+            axis,
+            side * 2.5,
+        ));
+        let [a, b, c, d, e] = [1, 2, 3, 4, 5].map(|i| (i << 24) | v);
+        self.indices
+            .extend_from_slice(&[a, b, e, b, c, e, c, d, e, d, a, e]);
+    }
+
+    fn tips(&mut self, start: Vec3, aim: Vec3, reach: f32, turn: f32, seed: u32) {
+        let r = |i| unit(hash(seed, 719, i));
+        let base = aim.any_orthonormal_vector();
+        let other = aim.cross(base);
+        let sheet = self.family * 4 + self.shoot;
+        let aspect = [0.66, 0.71, 0.52, 0.93, 0.74, 0.68, 0.78, 0.438][sheet as usize];
+        let length = if self.family == 1 { 0.079 } else { 0.121 };
+        // Alternate open, three-tip side shoots along the parent branch.
+        // The last one continues along the terminal axis.
+        for k in 0..4 {
+            let frac = 0.202 + 0.179 * k as f32 + 0.1 * r(20 + k);
+            let azimuth = turn + 2.4 * k as f32;
+            let radial = base * azimuth.cos() + other * azimuth.sin();
+            let axis = (aim + radial * (1.84 - 0.55 * k as f32) + Vec3::Z * (r(k) - 0.58))
+                .normalize_or_zero();
+            let along = axis.any_orthonormal_vector();
+            let twist = r(k + 31) * TAU;
+            let width = along * twist.sin() + axis.cross(along) * twist.cos();
+            let h = (0.31 + 0.211 * r(k + 50)) * (0.46 + reach * 0.52);
+            self.blade(
+                start + aim * (reach * frac),
+                axis,
+                width,
+                Vec2::new(h, h * 0.92),
+                3104 + sheet,
+            );
+        }
+        // Real blades alternate around the terminal shoot, individually
+        // rolled about the petiole. Upward bias favours sky-facing laminae.
+        let count = if r(187) > 0.42 { 7 } else { 4 };
+        for k in 0..count {
+            let frac = 0.51 + 0.466 * k as f32 / (count - 1) as f32 + 0.022 * r(k + 73);
+            let azimuth = turn + 2.39996 * k as f32 + r(k + 102) * 0.46;
+            let radial = base * azimuth.cos() + other * azimuth.sin();
+            let axis = (radial * (1.36 - 0.086 * k as f32)
+                + aim * (0.37 + 0.69 * r(k + 128))
+                + Vec3::Z * (0.6 * r(k + 145) - 0.22))
+                .normalize_or_zero();
+            let upward = axis
+                .cross(Vec3::Z)
+                .try_normalize()
+                .unwrap_or_else(|| axis.any_orthonormal_vector());
+            let roll = (r(k + 171) - 0.5) * 1.69;
+            let side = upward * roll.cos() + axis.cross(upward) * roll.sin();
+            let h = length * (0.72 + r(k + 188) * 0.47);
+            self.blade(
+                start + aim * (reach * frac),
+                axis,
+                side,
+                Vec2::new(h, h * aspect),
+                3072 + sheet * 4 + (k as u32 + seed % 4) % 4,
+            );
+        }
+    }
+
+    fn stem(&mut self, p: Vec3, axis: Vec3, length: f32) {
+        let side = axis.any_orthonormal_vector() * 0.004;
+        let first = self.points.len() as u32;
+        for i in 0..2 {
+            let end = i as f32;
+            for k in 0..2 {
+                let t = k as f32;
+                let v = p + axis * (length * end) + side * ((1. - 0.74 * end) * (t * 2. - 1.));
+                self.points.push(Vertex::from_parts(
+                    v / self.span,
+                    self.bark,
+                    Vec2::new(t * 0.011, end * length * 0.3),
+                    axis.cross(side).normalize_or_zero(),
+                    Vec3::ZERO,
+                ));
+            }
+        }
+        self.connect(first, first + 1, first + 2, first + 3);
+    }
+
     fn spray(&mut self, base: Vec3, tip: Vec3, turn: f32, layer: u32) {
         let ray = tip - base;
         let len = ray.length();
@@ -125,27 +219,41 @@ impl Grow<'_> {
         } else {
             0.52 + 0.12 * (turn * 2.7).sin()
         };
-        let weight = if self.lod == 0 { 0.162 } else { 0. };
+        let weight = if self.family == 2 {
+            0.087
+        } else {
+            0.182 + 0.06 * (turn * 2.7).sin()
+        };
         let half = lateral * len * width;
-        let mid = self.lod == 0;
-        let folds = if mid { 2 } else { 1 };
+        let folds = if self.family == 2 && self.lod != 0 {
+            1
+        } else {
+            2
+        };
+        let bends = if self.family != 2 && self.lod != 2 {
+            2
+        } else {
+            1
+        };
         let first = self.points.len() as u32;
-        // A non-planar fold and outward normals let neighbouring shoots read
-        // as part of one crown. The leaf texture supplies the finer normals.
         let dome = (tip - Vec3::Z * self.span.z * 0.656).normalize_or_zero();
         for row in 0..=folds {
             let u = row as f32 / folds as f32;
             let skew = (u - 0.5) * 2.;
-            for k in 0..2 {
-                let along = k as f32;
+            for k in 0..=bends {
+                let along = k as f32 / bends as f32;
+                let twist = (along - 0.42) * (0.97 + 0.43 * turn.cos());
+                let arch = 4. * along * (1. - along);
+                let rise =
+                    weight * (skew.abs() * (0.64 + 0.31 * along) + skew * twist) - 0.087 * arch;
                 let p = base.lerp(tip, along)
-                    + half * skew
-                    + up * (skew.abs() * len * weight * (0.78 + 0.22 * along));
-                let normal = (dome * 0.558
-                    + outward * 0.604
-                    + lateral * skew * 0.66
-                    + Vec3::Z * 0.176
-                    + up * 0.21)
+                    + half * (skew * (1. - 0.21 * (along - 0.5).abs()) + 0.098 * arch * turn.sin())
+                    + up * (len * rise);
+                let normal = (dome * 0.68
+                    + outward * 0.49
+                    + lateral * (skew * 0.68 + 0.23 * twist)
+                    + Vec3::Z * 0.103
+                    + up * (0.13 + 0.39 * (along - 0.5)))
                     .normalize_or_zero();
                 let uv = Vec2::new(if turn > TAU * 0.5 { 1. - u } else { u }, 1. - along);
                 self.points.push(Vertex::from_parts(
@@ -158,8 +266,11 @@ impl Grow<'_> {
             }
         }
         for f in 0..folds {
-            let a = first + 2 * f;
-            self.connect(a, a + 1, a + 2, a + 3);
+            for b in 0..bends {
+                let a = first + (bends + 1) * f + b;
+                let c = a + bends + 1;
+                self.connect(a, a + 1, c, c + 1);
+            }
         }
     }
     fn lobe(&mut self, arm: &[Joint], seed: u32) {
@@ -169,12 +280,14 @@ impl Grow<'_> {
         let n = if needle {
             [6, 3, 1][self.lod]
         } else {
-            [10, 7, 5][self.lod]
+            [10, 8, 6][self.lod]
         };
         let direction = (arm[4].at - arm[0].at).truncate().normalize_or_zero();
         let scale = self.span.x;
-        for i in 0..n {
-            let f = (i as f32 + 0.64 * r(31 + i)) / n as f32;
+        for lobe in 0..n {
+            // Fixed stations make coarser levels a subset of the fine tree.
+            let i = if needle { lobe } else { (lobe * 3 + 1) % 10 };
+            let f = (i as f32 + 0.64 * r(31 + i)) / if needle { n as f32 } else { 10. };
             let first = if needle {
                 0.1
             } else if arm[0].radius > 0.63 {
@@ -194,7 +307,7 @@ impl Grow<'_> {
             let branch_span = if needle {
                 0.137 + 0.146 * r(i + 91)
             } else if self.lod == 2 {
-                0.218 + 0.154 * r(i + 91)
+                0.167 + 0.18 * r(i + 91)
             } else {
                 0.152 + 0.181 * r(i + 91)
             };
@@ -232,11 +345,13 @@ impl Grow<'_> {
             let sprays = if needle {
                 [5, 3, 3][self.lod]
             } else {
-                [12, 6, 3][self.lod]
+                [12, 6, 4][self.lod]
             };
-            for k in 0..sprays {
-                let f2 = 0.047
-                    + 0.953 * ((k as f32 + 0.73 * r(211 + i * 40 + k)) / sprays as f32).sqrt();
+            for shoot in 0..sprays {
+                let k = if needle { shoot } else { (shoot * 5 + 4) % 12 };
+                let stations = if needle { sprays as f32 } else { 12. };
+                let f2 =
+                    0.047 + 0.953 * ((k as f32 + 0.73 * r(211 + i * 40 + k)) / stations).sqrt();
                 let g = |index| unit(hash(seed ^ (i as u32 * 719), k, index));
                 let fan = (if k % 2 == 0 { 1. } else { -1. }) * (0.26 + 1.74 * g(11));
                 let angle = Vec2::from_angle(fan).rotate(dir);
@@ -254,9 +369,9 @@ impl Grow<'_> {
                 let length = if needle {
                     [0.655, 1.04, 1.8][self.lod]
                 } else if birch {
-                    [0.693, 0.94, 1.44][self.lod]
+                    [0.693, 0.84, 1.21][self.lod]
                 } else {
-                    [0.952, 1.256, 1.835][self.lod]
+                    [0.952, 1.081, 1.42][self.lod]
                 };
                 let reach = length
                     * (0.743 + 0.37 * g(15))
@@ -273,7 +388,16 @@ impl Grow<'_> {
                         self.shoot
                     }
                     + if self.lod > 0 { 12 } else { 0 };
-                let bend = if self.lod == 2 { 0.218 } else { 0.086 };
+                if self.individual && !needle && self.lod == 0 && (k % 3 != 1 || f2 > 0.85) {
+                    self.stem(pos, aim, reach);
+                    self.tips(pos, aim, reach, TAU * g(19), hash(seed, i, k));
+                    // Lodge a curved secondary branch deeper inside the crown.
+                    if g(88) < 0.59 {
+                        self.spray(pos, pos + aim * reach * 0.73, TAU * g(19), layer);
+                    }
+                    continue;
+                }
+                let bend = if self.lod == 2 { 0.161 } else { 0.086 };
                 self.spray(
                     pos - aim * reach * bend,
                     pos + aim * reach * (1. - bend),
@@ -289,6 +413,7 @@ pub(super) fn grow(
     indices: &mut Vec<u32>,
     plan: &Architecture,
     lod: usize,
+    individual: bool,
 ) {
     let (width, height, girth, family) = match plan.species {
         Species::Oak => (4.75, 15., 0.249, 0),
@@ -312,6 +437,7 @@ pub(super) fn grow(
         },
         family,
         phase: r(3) * TAU,
+        individual,
     };
     let leader = |keys: &[usize]| keys.iter().map(|&i| plan.leader[i]).collect::<Vec<_>>();
     match lod {
@@ -365,5 +491,51 @@ pub(super) fn grow(
             mesh.wood(&[arm[0], arm[3]], 3, false);
         }
         mesh.lobe(arm, hash(plan.seed, i as i32, 881));
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn individual_leaf_indices_encode_valid_fans_and_species() {
+        let mut v = vec![];
+        let mut idx = vec![];
+        let mut leaves = 0;
+        for plan in xsource::wild::growth::stock() {
+            let first = idx.len();
+            grow(&mut v, &mut idx, plan, 0, true);
+            let broad = matches!(plan.species, Species::Oak | Species::Birch);
+            let before = leaves;
+            for k in first..idx.len() {
+                let i = idx[k];
+                let corner = i >> 24;
+                let slot = (i & 0x00ff_ffff) as usize;
+                assert!(slot < v.len());
+                if corner == 0 {
+                    continue;
+                }
+                assert!((1..=5).contains(&corner));
+                let leaf = &v[slot];
+                let layer = leaf.point[3] as u32 & 4095;
+                assert!((3072..3112).contains(&layer));
+                assert!(leaf.normal[0] > 0. && leaf.normal[1] > 0.);
+                let sheet = if layer >= 3104 {
+                    layer - 3104
+                } else {
+                    (layer - 3072) / 4
+                };
+                assert_eq!(sheet / 4, u32::from(plan.species == Species::Birch));
+                if corner == 1 && idx[k + 1] >> 24 == 2 {
+                    assert!(
+                        idx[k..k + 12]
+                            .iter()
+                            .all(|j| (*j & 0x00ff_ffff) == slot as u32)
+                    );
+                    leaves += 1;
+                }
+            }
+            assert_eq!(broad, leaves > before);
+        }
+        assert!(leaves > 100_000);
     }
 }

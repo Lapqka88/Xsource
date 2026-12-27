@@ -94,3 +94,41 @@ fn the_footpath_remains_walkable_through_the_groves() {
         }
     }
 }
+#[test]
+fn woodland_preserves_the_upland_relief_and_assigns_each_thicket_to_one_tile() {
+    use std::collections::BTreeSet;
+    let c = Config {
+        span: 1024,
+        ..Config::default()
+    };
+    let prior = Config {
+        layout: Layout::Highlands,
+        ..c
+    };
+    let scene = c.scene(Landmark::Trail).unwrap();
+    assert_eq!(Config::from_scene(&scene), Some(c));
+    assert_eq!(scene.entities[0].property("xsource_world"), Some("valley4"));
+    let w = Landscape::generate(c).unwrap();
+    let old = Landscape::generate(prior).unwrap();
+    assert_eq!(w.grid, old.grid);
+    let mut ids = BTreeSet::new();
+    let mut sizes = [0; 3];
+    for (i, tile) in w.tiles.iter().enumerate() {
+        w.scatter(i, |o| {
+            if o.id >> 28 != 9 {
+                return;
+            }
+            assert!(ids.insert(o.id));
+            let p = o.pos.truncate();
+            let offset = p - tile.center;
+            assert!(offset.min_element() >= -16. && offset.max_element() < 16.);
+            let ground = w.at(p);
+            assert_eq!(ground.h, o.pos.z);
+            assert!(ground.depth() <= 0. && c.path_offset(p) >= o.width + 0.88);
+            assert_eq!(o.kind, Species::Shrub);
+            sizes[usize::from(o.height > 1.) + usize::from(o.height > 2.)] += 1;
+        });
+        old.scatter(i, |o| assert_ne!(o.id >> 28, 9));
+    }
+    assert!(sizes.iter().all(|n| *n > 30), "{sizes:?}");
+}

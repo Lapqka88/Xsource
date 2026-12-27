@@ -131,24 +131,28 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().collect();
     ensure!(
         args.len() == 3
-            || ((4..=5).contains(&args.len()) && args[3] == "--flora")
+            || ((4..=5).contains(&args.len()) && (args[3] == "--flora" || args[3] == "--canopy"))
             || (args.len() == 4
                 && (args[3] == "--world" || args[3] == "--habitats" || args[3] == "--upland")),
-        "Укажите каталог JPEG и имя нового файла .xmat [--world | --habitats | --upland | --flora [обзор.png]]"
+        "Укажите каталог JPEG и имя нового файла .xmat [--world | --habitats | --upland | --flora | --canopy [обзор.png]]"
     );
     let dir = Path::new(&args[1]);
     let path = Path::new(&args[2]);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let greens = args.len() >= 4 && args[3] == "--flora";
+    let canopy = args.len() >= 4 && args[3] == "--canopy";
+    let greens = canopy || (args.len() >= 4 && args[3] == "--flora");
     let library = greens.then(|| flora::Herbarium::load(dir)).transpose()?;
-    let mut preview = (args.len() == 5).then(|| image::RgbaImage::new(1536, 1536));
+    let mut preview =
+        (args.len() == 5).then(|| image::RgbaImage::new(1536, if canopy { 384 } else { 1536 }));
     let mut out = BufWriter::new(File::create_new(path)?);
     let habitats = args.len() == 4 && args[3] == "--habitats";
     let world = args.len() == 4 && args[3] == "--world";
     let upland = args.len() == 4 && args[3] == "--upland";
-    let (magic, sets) = if greens {
+    let (magic, sets) = if canopy {
+        (pack::CANOPY_MAGIC, pack::CANOPY.as_slice())
+    } else if greens {
         (pack::FLORA_MAGIC, pack::FLORA.as_slice())
     } else if habitats {
         (pack::HABITAT_MAGIC, SCANS.as_slice())
@@ -170,7 +174,7 @@ fn main() -> Result<()> {
             side
         };
         let mut pixels = if let Some(h) = &library {
-            h.layer(i)
+            h.layer(if canopy { i + pack::FLORA.len() } else { i })
         } else {
             source(dir, name, original, mask)?
         };
@@ -211,7 +215,9 @@ fn main() -> Result<()> {
         sheet.write_to(&mut target, image::ImageFormat::Png)?;
         target.flush()?;
     }
-    if greens {
+    if canopy {
+        pack::stream_canopy(&mut File::open(path)?, 1024, |_, _, _, _, _| {})?;
+    } else if greens {
         pack::stream_flora(&mut File::open(path)?, 1024, |_, _, _, _, _| {})?;
     } else if upland {
         pack::stream_upland(&mut File::open(path)?, 4096, |_, _, _, _, _| {})?;

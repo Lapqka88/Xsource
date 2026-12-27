@@ -104,7 +104,24 @@ fn leaves(d: &Device, q: &Queue, path: &Path) -> Result<[TextureView; 3]> {
         f.metadata()?.len() == pack::catalog_len(&pack::FLORA),
         "Неверный размер библиотеки растений"
     );
-    let maps = textures(d, 1024, pack::FLORA.len() as u32);
+    // Validate the optional extension before allocating a larger array. A
+    // broken sidecar must not make the main 64-layer library disappear.
+    let mut extra = File::open(path.with_file_name("canopy.xmat"))
+        .ok()
+        .and_then(|mut source| {
+            if let Err(e) = pack::stream_canopy(&mut source, 1024, |_, _, _, _, _| {}) {
+                eprintln!("Пропущены отдельные листья. {e:#}");
+                return None;
+            }
+            Some(source)
+        });
+    let count = pack::FLORA.len()
+        + if extra.is_some() {
+            pack::CANOPY.len()
+        } else {
+            0
+        };
+    let maps = textures(d, 1024, count as u32);
     let mut queued = 0;
     pack::stream_flora(&mut f, 1024, |id, map, lod, width, data| {
         upload_plane(q, &maps[map], id as u32, lod, width, data);
@@ -117,10 +134,20 @@ fn leaves(d: &Device, q: &Queue, path: &Path) -> Result<[TextureView; 3]> {
     if queued > 0 {
         q.submit([]);
     }
-    eprintln!(
-        "Ветви и травы · ambientCG CC0 · {} × 1024 · BC3/BC5",
-        pack::FLORA.len()
-    );
+    if let Some(source) = &mut extra {
+        pack::stream_canopy(source, 1024, |id, map, lod, width, data| {
+            upload_plane(
+                q,
+                &maps[map],
+                (pack::FLORA.len() + id) as u32,
+                lod,
+                width,
+                data,
+            );
+        })?;
+        q.submit([]);
+    }
+    eprintln!("Ветви и травы · ambientCG CC0 · {count} × 1024 · BC3/BC5");
     Ok(maps.map(|t| t.create_view(&Default::default())))
 }
 

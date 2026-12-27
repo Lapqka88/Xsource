@@ -83,9 +83,27 @@ impl Landscape {
                     noise(s ^ 0x9a71, p * 0.058) + noise(s ^ 0x27f, p * 0.097) * 0.3,
                 );
                 allow *= 1. - 0.891 * openings * edge;
+                if self.config.woodland() {
+                    // Older stands have patches of windthrow, generally
+                    // larger than a mature crown. A fringe of survivors lets
+                    // sunlight reach the forest floor on either side.
+                    let gaps = noise(s ^ 0x7d45, p * 0.033) + noise(s ^ 0xd8ae, p * 0.092) * 0.269;
+                    let gap = smooth(0.273, 0.711, gaps);
+                    allow *= 1. - 0.989 * gap * edge;
+                }
                 min_normal = 0.578;
             }
-            if u(6) >= allow * self.config.density
+            // Recruit young trees in the irregular strip bordering a stand.
+            // Keep the exact same competition test and ids as mature trees.
+            let recruit = self.config.woodland()
+                && u(6) >= allow * self.config.density
+                && u(6)
+                    < (allow
+                        + 0.57 * margin * thicket
+                        + 0.194 * bank * young
+                        + 0.14 * verge * thicket)
+                        * self.config.density;
+            if (!recruit && u(6) >= allow * self.config.density)
                 || self.normal(p).z < min_normal
                 || self.clearings.iter().any(|q| q.distance_squared(p) < 5.4)
                 || path < 2.13
@@ -124,7 +142,10 @@ impl Landscape {
             // trees out on the grass retain deep, spreading, sunlit crowns.
             let pioneer = (1. - edge).max(margin).max(bank);
             let juvenile = u(12) < 0.098 + 0.43 * pioneer + 0.131 * young;
-            let age = if juvenile {
+            let juvenile = juvenile || recruit;
+            let age = if recruit {
+                0.227 + 0.27 * u(13)
+            } else if juvenile {
                 0.152 + u(13).powi(2) * 0.384
             } else {
                 0.658 + u(13) * 0.457

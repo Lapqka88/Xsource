@@ -212,12 +212,14 @@ impl Herbarium {
             photos: self,
             pixels: vec![BLANK; SIDE * SIDE],
             state: hash(779, i as i32, 99),
+            selected: None,
         };
         match i {
             0..16 => card.crown(i),
             16..32 => card.shrub(i - 16),
             32..48 => card.meadow(i - 32),
             48..64 => card.single(i - 48),
+            64..80 => card.canopy(i - 64),
             _ => unreachable!(),
         }
         card.pixels
@@ -228,6 +230,7 @@ struct Card<'a> {
     photos: &'a Herbarium,
     pixels: Vec<Pixel>,
     state: u32,
+    selected: Option<usize>,
 }
 
 fn along(rad: f32) -> Vec2 {
@@ -272,8 +275,13 @@ impl Card<'_> {
     /// with the cutout; retain individual tilt even when shoots share a mesh.
     fn blade(&mut self, set: usize, root: Vec2, angle: f32, length: f32, width: f32, light: f32) {
         let s = &SHEETS[set];
-        let (x0, x1) = s.x[(self.state as usize % 269) % s.x.len()];
-        let (y0, y1) = s.y[(self.state as usize >> 15) % s.y.len()];
+        let column = self.selected.unwrap_or(self.state as usize % 269);
+        let row = self
+            .selected
+            .map(|k| k / s.x.len())
+            .unwrap_or(self.state as usize >> 15);
+        let (x0, x1) = s.x[column % s.x.len()];
+        let (y0, y1) = s.y[row % s.y.len()];
         let dir = along(angle);
         let side = dir.perp();
         let arch = if set == GRASS {

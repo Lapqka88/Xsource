@@ -28,7 +28,8 @@ pub use stands::{Landmark, Object, Species, TILE, Tile, VISITS};
 use std::sync::{Arc, Mutex, Weak};
 pub use tuft::Tuft;
 
-pub const VERSION: &str = "valley3";
+pub const VERSION: &str = "valley4";
+const HIGHLANDS: &str = "valley3";
 const LOWLANDS: &str = "valley2";
 const PREVIOUS: &str = "valley1";
 
@@ -38,15 +39,17 @@ const PREVIOUS: &str = "valley1";
 pub enum Layout {
     Original,
     Lowlands,
-    #[default]
     Highlands,
+    #[default]
+    Woodland,
 }
 impl Layout {
     pub fn marker(self) -> &'static str {
         match self {
             Self::Original => PREVIOUS,
             Self::Lowlands => LOWLANDS,
-            Self::Highlands => VERSION,
+            Self::Highlands => HIGHLANDS,
+            Self::Woodland => VERSION,
         }
     }
 }
@@ -74,7 +77,10 @@ impl Config {
         self.layout == Layout::Original
     }
     pub fn highlands(self) -> bool {
-        self.layout == Layout::Highlands
+        matches!(self.layout, Layout::Highlands | Layout::Woodland)
+    }
+    pub fn woodland(self) -> bool {
+        self.layout == Layout::Woodland
     }
     pub fn checked(self) -> Result<Self, &'static str> {
         if !matches!(self.span, 1024 | 2048 | 4096 | 8192) {
@@ -93,14 +99,15 @@ impl Config {
             e.kind == Kind::World
                 && matches!(
                     e.property("xsource_world"),
-                    Some(VERSION | LOWLANDS | PREVIOUS)
+                    Some(VERSION | HIGHLANDS | LOWLANDS | PREVIOUS)
                 )
         })?;
         Self {
             layout: match e.property("xsource_world")? {
                 PREVIOUS => Layout::Original,
                 LOWLANDS => Layout::Lowlands,
-                VERSION => Layout::Highlands,
+                HIGHLANDS => Layout::Highlands,
+                VERSION => Layout::Woodland,
                 _ => return None,
             },
             seed: e.property("seed")?.parse().ok()?,
