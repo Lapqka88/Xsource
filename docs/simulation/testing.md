@@ -91,3 +91,7 @@ cargo run --release --locked -p xsource --example coast -- --camp --take douse -
 ## Струя и перелив
 
 `--test workshop` сравнивает массу каждой составляющей струи с порциями в полёте, приёмниками и стоком. Допуск 0,00002 кг на компонент. Тест `surge_extinguishes_timber_and_returns_displaced_liquid_to_the_shore` сравнивает запас жидкости до и после прихода волны. К поступлению и выносу добавляется ещё не переданный на берег остаток. Для подробностей включите `-- --nocapture`. [Результаты и ракурсы](../devlog/08-circuit.md).
+
+## Сгенерированный мир
+
+`cargo test --release --locked -p xsource --test wild_play -- --nocapture` проверяет перемещение камеры, падение дерева, перенос грунта, плавание и расход на границах. Для повторения с геометрией установите [локальный комплект](../world-materials.md). Дополнительная проверка 200 карт запускается отдельно через `cargo test --release --locked -p xsource --test wild -- --ignored --nocapture`.

@@ -117,3 +117,15 @@ cargo build --release --locked -p xsource-studio
 ## Проверка Beach5
 
 `cargo test --release --locked -p xsource --test workshop -- --nocapture` проверяет подбор ткани, контрольную точку пожара, переливание и тушение прибоем. Сопоставьте [контрольные кадры](devlog/08-circuit.md) и численную [проверку баланса](simulation/testing.md#струя-и-перелив).
+
+## Долина
+
+```sh
+cargo build --release --locked -p xsource-studio --bins
+cargo test --release --locked -p xsource --test wild --test wild_play
+cargo test --release --locked -p xsource --test wild -- --ignored --nocapture
+cargo run --release --locked --bin xsource-world -- --map valley.png
+cargo run --release --locked --bin xsource -- --forest --start river --sun 34 --size 1280x720 --render river.png
+```
+
+Большая проверка проходит 200 миров со стороной 1024 м. Отдельно запустите Player, проверьте взятие предмета и падение дерева, затем перейдите к прибою по **8**. [Условия проверки](devlog/09-valley.md) · [Комплект для проверки с моделями](world-materials.md).

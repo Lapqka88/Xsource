@@ -29,6 +29,12 @@ cargo run --release --locked --bin xsource
 
 `cargo run --release --locked --bin xsource-world` открывает [интерактивную карту](docs/guide.md#карта-мира) с выбором рельефа, густоты деревьев и номера мира. Пример `cargo run --release --locked -p xsource --example forest -- --seed 731 --span 4096` выводит статистику без окна. [Материалы 4K для ландшафта](docs/world-materials.md).
 
+### Wilds 3
+
+Соберите все три приложения командой `cargo build --release --locked -p xsource-studio --bins`. Откройте в генераторе **Играть в 3D** или запустите `cargo run --release --locked --bin xsource-player -- --forest --seed 731 --start river`. В готовой сборке оставьте каталог `materials` рядом с приложениями. Для сборки из исходников есть [инструкция по установке лесного комплекта](docs/world-materials.md).
+
+У воды нажмите **8**, посмотрите под ноги и удерживайте **B**. Высыпьте песок правой кнопкой мыши и пустите волну клавишей **Y**. Земля и мелкая вода рассчитываются подробно в окрестности игрока. [Управление и ограничения](docs/guide.md#карта-мира) · [Ручей, луг и прибой](docs/devlog/09-valley.md).
+
 ## Beach5
 
 В [мастерской](docs/devlog/08-circuit.md) можно перелить масло, пропитать полотно рассолом и затопить костёр. В Player наведите прицел на чашу и нажмите **I**, удерживайте **Z** для полива, нажмите **N** для пресной воды.
@@ -87,6 +93,8 @@ cargo run --release --locked --bin xsource-player -- "$game" --level d1_trainsta
 ![Меню паузы Xsource Player на встроенной сцене «Док 07»](docs/images/player.png)
 
 ## Дневник разработки
+
+[09 · От ручья до прибоя](docs/devlog/09-valley.md) — прогулка по сгенерированной долине.
 
 [08 · Волна гасит костёр](docs/devlog/08-circuit.md) — переливание и тушение волной.
 
