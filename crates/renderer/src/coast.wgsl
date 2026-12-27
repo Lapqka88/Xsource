@@ -136,6 +136,9 @@ struct BeachOut {
     @location(6) prev:vec4f,
     @location(7) curr:vec4f,
     @location(8) @interpolate(flat) style:u32,
+    @location(9) @interpolate(flat) axis_x:vec3f,
+    @location(10) @interpolate(flat) axis_y:vec3f,
+    @location(11) @interpolate(flat) axis_z:vec3f,
 }
 struct Opaque {
     @location(0) color:vec4f,
@@ -168,7 +171,7 @@ fn deform(i:BeachVertex)->vec3f {
     let prev=mat4x4f(i.pa,i.pb,i.pc,i.pd)*vec4f(i.pos,1.);
     let style=u32(field[item+1u].w);
     return BeachOut(frame.vp*world,p,n,i.pos*meter*size,i.uv,item,i.tint,
-        frame.prev_vp*select(prev,world,style==20u),frame.vp_unjittered*world,style);
+        frame.prev_vp*select(prev,world,style==20u),frame.vp_unjittered*world,style,normalize(i.a.xyz),normalize(i.b.xyz),normalize(i.c.xyz));
 }
 
 // Resolve millimetre-scale grains near the camera. Four neighbouring
@@ -217,7 +220,7 @@ fn foam_cells(x:vec2f,energy:f32,foot:f32)->f32{
     return min(1.,patches*detail+0.12*min(1.,energy)*specks)*smoothstep(0.018,0.31,energy);
 }
 
-fn sand_color(p:vec3f,base:vec3f,foot:f32,depth:f32)->vec3f {
+fn sand_color(p:vec3f,base:vec3f,foot:f32,depth:f32,pixel:Span)->vec3f {
     let uv=p.xy;
     let surface=sand(uv);
     let factor=inland(uv);
@@ -263,7 +266,29 @@ fn sand_color(p:vec3f,base:vec3f,foot:f32,depth:f32)->vec3f {
     let albedo=mix(color,vec3f(0.649,0.493,0.292)*shade,soaked);
     let polish=(0.44*wet*wet+0.56*film)*(1.-0.36*churn);
     let ao=1.-0.081*churn-0.39*concave-0.084*ripple*(1.-sin(small));
-    let lit=finish(p,normal,albedo,mix(0.87,0.154,polish),polish,ao,soaked);
+    var sun_n=normal;
+    var reflectance=albedo;
+    var rough=mix(0.87,0.154,polish);
+    var shadow=ao;
+    if have_scans() {
+        let v=normalize(frame.eye.xyz*meter-p);
+        let sample=sand_scan(p,v,pixel,detail*(1.-film));
+        // Retain the mineral colour of this shore and the scanned distribution
+        // of quartz and darker fines. Pore water and the surface film act separately.
+        let sand_rgb=sample.diffuse*vec3f(4.01,3.54,3.17);
+        let blend=clamp(sand_rgb,vec3f(0.048,0.029,0.012),vec3f(0.975));
+        let form=1.+0.139*patches-0.085*churn+0.107*fine;
+        let tint=mix(vec3f(1.),vec3f(0.456,0.397,0.343),wet);
+        let grains=clamp(1.+0.35*minerals*(1.-0.51*wet),0.52,1.52);
+        let packed=blend*form*grains;
+        reflectance=mix(packed*tint,packed*vec3f(0.85,0.99,1.06),soaked);
+        let slope3=sample.gradient*(0.682-0.153*wet-0.417*film);
+        let forms=vec3f(wind*(0.082*ripple*slope)+bump*0.46*detail+quartz.xy*0.38,0.);
+        sun_n=normalize(n1+forms*(1.-0.69*film)+slope3-n1*dot(slope3,n1));
+        shadow=ao*mix(0.36,1.,sample.ao);
+        rough=mix(clamp(sample.rough,0.46,0.971),0.137+0.063*(1.-sample.height),polish);
+    }
+    let lit=finish(p,sun_n,reflectance,rough,polish,shadow,soaked);
     let trail=flow_field(uv).z*factor;
     if trail<0.043 || depth>0.009 {return lit;}
     let air=foam_cells(uv,trail*1.52,foot);
@@ -308,7 +333,7 @@ fn wet_map(item:u32,local:vec3f,profile:vec4f,z:f32)->vec2f {
     let id=g.x+n*(g.y+n*g.z);
     return mix(wet_slice(offset,id,n,f.xy),wet_slice(offset,id+n*n,n,f.xy),f.z);
 }
-fn stone_color(i:BeachOut,p:vec3f,base:vec3f,foot:f32,depth:f32)->vec3f {
+fn stone_color(i:BeachOut,p:vec3f,base:vec3f,foot:f32,depth:f32,pixel:Span)->vec3f {
     let sub=smoothstep(0.001,0.025,depth);
     let profile=field[i.item];
     let moisture=wet_map(i.item,i.local,profile,p.z);
@@ -337,6 +362,22 @@ fn stone_color(i:BeachOut,p:vec3f,base:vec3f,foot:f32,depth:f32)->vec3f {
     var bump=vec3f(f+g-1.,n+h-1.,g+h-1.)*0.118+vec3f(h-0.5,grit-0.5,g-0.5)*detail*0.131;
     var rough=mix(0.73-0.227*wet,0.148+0.13*g,film);
     var ao=(1.-seam*0.65)*(1.-pore*0.27);
+    if have_scans() && i.style==21u {
+        let axes=mat3x3f(i.axis_x,i.axis_y,i.axis_z);
+        let nlocal=transpose(axes)*base;
+        let offset=vec3f(2.395,1.673,5.886)*i.uv.y;
+        let m=stone_scan(v+offset,nlocal,pixel);
+        let layer=m.diffuse*vec3f(5.96,7.44,9.23);
+        let mineral_tint=pow(field[i.item+1u].rgb,vec3f(2.2));
+        let strata=0.923+0.149*l+0.21*(f-0.5)+0.23*(g-0.5)+0.12*(n-0.5);
+        let crystal_light=0.081*vein+0.116*spot;
+        let rock=min(mineral_tint*layer*strata+crystal_light,vec3f(0.91));
+        let algae=moss*clamp(0.71+0.69*(0.56-m.height)+0.461*(g-0.5),0.,1.);
+        color=mix(rock,rock*vec3f(0.316,0.591,0.154)+vec3f(0.037,0.065,0.005)*n,algae)*(1.-seam*0.68);
+        bump=axes*m.gradient*0.91+bump*0.25;
+        ao=(1.-seam*0.63)*(0.128+0.872*m.ao);
+        rough=mix(clamp(m.rough-0.242*wet,0.29,0.94),0.153+0.125*m.rough,film);
+    }
     if i.style==22u {
         color=vec3f(0.97,0.82,0.69)*(0.91+0.13*cos(i.uv.y*39.+n)+0.12*sin(i.uv.x*3.2));
         bump*=0.17;
@@ -355,16 +396,19 @@ fn stone_color(i:BeachOut,p:vec3f,base:vec3f,foot:f32,depth:f32)->vec3f {
 @fragment fn strand_fragment(i:BeachOut)->Opaque {
     let p=i.pos;
     let n=normalize(i.n);
-    let foot=max(length(dpdx(p)),length(dpdy(p)));
+    let pixel=Span(dpdx(p),dpdy(p));
+    let local_span=Span(dpdx(i.local),dpdy(i.local));
+    let uv_span=mat2x2f(dpdx(i.uv),dpdy(i.uv));
+    let foot=max(length(pixel.x),length(pixel.y));
     let surface=sea(p.xy);
     let depth=select(0.,surface.x-p.z,surface.y>0.0002);
     var c=vec3f(0.);
     if i.style==20u {
-        c=sand_color(p,n,foot,depth);
+        c=sand_color(p,n,foot,depth,pixel);
     } else if i.style==23u || i.style>=25u {
-        c=camp_surface(i,n,foot,depth);
+        c=camp_surface(i,n,foot,depth,pixel,local_span,uv_span);
     } else {
-        c=stone_color(i,p,n,foot,depth);
+        c=stone_color(i,p,n,foot,depth,local_span);
     }
     let motion=coast_uv(i.prev)-coast_uv(i.curr);
     return Opaque(vec4f(c*i.tint.rgb,1.+i.tint.a),motion);

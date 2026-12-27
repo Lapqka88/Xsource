@@ -7,7 +7,12 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+crc32fast = "1"
 bytemuck.workspace = true
 glam.workspace = true
 wgpu.workspace = true
 xsource.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+rayon = "1"

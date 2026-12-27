@@ -41,7 +41,7 @@ fn timber_state(id:u32,local:vec3f)->vec4f{
     let k=(j+1u)%10u;
     return mix(mix(field[start+j],field[start+k],fract(f)),mix(field[start+10u+j],field[start+10u+k],fract(f)),fract(x));
 }
-fn log_color(i:BeachOut,n:vec3f,foot:f32,depth:f32)->vec3f{
+fn log_color(i:BeachOut,n:vec3f,foot:f32,depth:f32,pixel:Span)->vec3f{
     let p=i.local;
     let id=u32(max(0.,field[i.item].w));
     let state=timber_state(id,p);
@@ -64,11 +64,26 @@ fn log_color(i:BeachOut,n:vec3f,foot:f32,depth:f32)->vec3f{
     let coal=vec3f(0.024,0.021,0.023)*(0.7+0.31*plate+0.6*small);
     let albedo=mix(shade,coal,carbon)*(1.-0.65*wet);
     let normal=normalize(n+vec3f(fibre-0.5,plate-0.5,groove-0.5)*0.286);
+    if have_scans() {
+        let axes=mat3x3f(i.axis_x,i.axis_y,i.axis_z);
+        let m=trunk_scan(p,pixel,fract(f32(i.item)*0.76841));
+        let exposed=1.-cap;
+        let rind=m.diffuse*vec3f(1.38,1.19,1.04)*(0.851+0.27*plate+0.067*fibre);
+        let bark_colour=mix(heart,rind,exposed)*(1.-0.142*cap*groove);
+        let crack=exposed*(1.-smoothstep(0.33,0.59,m.height))*smoothstep(0.05,0.64,carbon);
+        let char=mix(coal,vec3f(0.075,0.056,0.041),m.height*0.36)*mix(0.48,1.,m.ao);
+        let blackened=mix(bark_colour,char,carbon)*(1.-0.616*wet);
+        let delta=axes*m.gradient;
+        let surface=normalize(n+(delta-n*dot(n,delta))*exposed*0.87+0.12*(normal-n));
+        let rough=clamp(mix(0.73,m.rough,exposed)+0.13*carbon-0.435*wet,0.129,0.98);
+        let lit=finish(i.pos,surface,blackened,rough,wet,mix(1.,m.ao,exposed),smoothstep(0.,0.046,depth));
+        return lit+glowing(state.x,state.w)*(0.075+1.41*fissure+crack*3.48+0.28*small);
+    }
     let lit=finish(i.pos,normal,albedo,0.659-0.408*wet,wet,0.94-0.31*groove,smoothstep(0.,0.046,depth));
     return lit+glowing(state.x,state.w)*(0.098+fissure*2.35+0.41*groove+0.29*small);
 }
 
-fn textile_color(p:vec3f,normal:vec3f,uv:vec2f,state:vec4f,base:vec3f,foot:f32)->vec3f{
+fn textile_color(p:vec3f,normal:vec3f,uv:vec2f,state:vec4f,base:vec3f,foot:f32,pixel:Span,d:mat2x2f)->vec3f{
     if field[lab_base].x>0.5 {return thermometer(state.x);}
     let view=normalize(frame.eye.xyz*meter-p);
     let n=select(-normal,normal,dot(view,normal)>0.);
@@ -90,20 +105,33 @@ fn textile_color(p:vec3f,normal:vec3f,uv:vec2f,state:vec4f,base:vec3f,foot:f32)-
     let dyed=mix(base,vec3f(0.58,0.209,0.06),trim*0.75);
     let cloth=dyed*(weave+slub-0.18*edge+0.221*stitch)*(1.-0.664*wet);
     let brown=1.-smoothstep(0.43,0.99,state.y+0.151*fleck-0.07*smoothstep(173.,330.,state.x));
-    let burnt=mix(cloth,vec3f(0.026,0.012,0.008)*(1.+0.6*fleck+fuzz*0.39),brown);
-    let fiber=normalize(n+vec3f(fine*y1,fine*y2,across)*0.034);
-    let lit=finish(p,fiber,burnt,0.814-0.544*wet,wet*0.51,0.91-0.15*edge,0.);
+    var burnt=mix(cloth,vec3f(0.026,0.012,0.008)*(1.+0.6*fleck+fuzz*0.39),brown);
+    var fiber=normalize(n+vec3f(fine*y1,fine*y2,across)*0.034);
+    var rough=0.814-0.544*wet;
+    var occlusion=0.91-0.15*edge;
+    if have_scans() {
+        let knit=jersey_scan(uv,pixel,d,n);
+        let discolour=clamp(knit.diffuse*vec3f(1.83,2.46,2.92),vec3f(0.16),vec3f(1.6));
+        let basecloth=dyed*discolour*(1.+slub-0.22*edge+0.31*stitch+0.061*fleck);
+        let water_dark=mix(vec3f(1.),vec3f(0.309,0.372,0.391),wet);
+        let dark_burn=mix(vec3f(0.041,0.016,0.008),vec3f(0.007),brown*0.83)*knit.ao;
+        burnt=mix(basecloth*water_dark,dark_burn,brown);
+        fiber=normalize(n+knit.gradient*(0.94-0.27*wet)+0.19*(fiber-n));
+        rough=clamp(knit.rough-0.446*wet,0.285,0.961);
+        occlusion=knit.ao*(1.-0.24*edge);
+    }
+    let lit=finish(p,fiber,burnt,rough,wet*0.51,occlusion,0.);
     let fuzz_light=pow(1.-clamp(dot(n,view),0.,1.),3.)*(0.13-0.091*wet);
     let transmission=solar()*max(0.,dot(-n,frame.sun.xyz))*0.094*(1.-0.63*wet);
     let rim=glowing(state.x,state.w)*(0.36+1.48*brown+fleck+0.61*fuzz);
     return lit+burnt*(transmission+fuzz_light)+max(rim,vec3f(0.));
 }
 
-fn camp_surface(i:BeachOut,n:vec3f,foot:f32,depth:f32)->vec3f{
+fn camp_surface(i:BeachOut,n:vec3f,foot:f32,depth:f32,pixel:Span,local_span:Span,uv_grad:mat2x2f)->vec3f{
     let p=i.local;
-    if i.style==23u {return log_color(i,n,foot,depth);}
+    if i.style==23u {return log_color(i,n,foot,depth,local_span);}
     let base=pow(field[i.item+1u].rgb,vec3f(2.2));
-    if i.style==25u {return textile_color(i.pos,n,i.uv,vec4f(22.,1.,0.,0.),base,foot);}
+    if i.style==25u {return textile_color(i.pos,n,i.uv,vec4f(22.,1.,0.,0.),base,foot,pixel,uv_grad);}
     let tarnish=mineral(p*26.);
     let speckle=mineral(p*108.);
     let corrosion=smoothstep(0.64,0.826,tarnish*0.68+speckle*0.32);
@@ -148,7 +176,7 @@ struct YarnPoint {
 }
 @fragment fn fabric_fragment(i:YarnPoint)->Opaque{
     let foot=max(length(dpdx(i.pos)),length(dpdy(i.pos)));
-    let c=textile_color(i.pos,normalize(i.n),i.uv,i.state,i.base,foot);
+    let c=textile_color(i.pos,normalize(i.n),i.uv,i.state,i.base,foot,Span(dpdx(i.pos),dpdy(i.pos)),mat2x2f(dpdx(i.uv),dpdy(i.uv)));
     return Opaque(vec4f(c,1.),coast_uv(i.prev)-coast_uv(i.curr));
 }
 

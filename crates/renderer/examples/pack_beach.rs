@@ -1,0 +1,164 @@
+//! Offline conversion from verified Poly Haven JPEGs. See tools/fetch-beach.ps1.
+#[path = "pack_beach/bc.rs"]
+mod bc;
+
+use anyhow::{Context, Result, ensure};
+use glam::Vec3;
+use image::{ImageDecoder, ImageReader};
+use rayon::prelude::*;
+use std::{
+    fs::{self, File},
+    io::{BufWriter, Write},
+    path::Path,
+};
+use xsource_renderer::beach_materials as pack;
+
+type Pixel = [u8; 8];
+
+fn source(dir: &Path, name: &str, side: u32) -> Result<Vec<Pixel>> {
+    let mut surface = vec![[0; 8]; side as usize * side as usize];
+    for (tag, start, n) in [
+        ("diff", 0, 3),
+        ("disp", 3, 1),
+        ("nor_gl", 4, 2),
+        ("arm", 6, 2),
+    ] {
+        let path = dir.join(format!("{name}_{tag}_{}k.jpg", side / 1024));
+        let decoder = ImageReader::open(&path)
+            .with_context(|| path.display().to_string())?
+            .into_decoder()?;
+        // All four Cotton Jersey sources are 4096 x 4099. Resample together
+        // rather than dropping the three bottom rows at the tile boundary.
+        let height = if name == "cotton_jersey" { 4099 } else { side };
+        ensure!(
+            decoder.dimensions() == (side, height),
+            "Ожидается {side}×{height} пикселей в {}",
+            path.display()
+        );
+        let image = image::DynamicImage::from_decoder(decoder)?;
+        let img = if height == side {
+            image.into_rgb8()
+        } else {
+            image
+                .resize_exact(side, side, image::imageops::FilterType::Triangle)
+                .into_rgb8()
+        };
+        surface
+            .par_iter_mut()
+            .zip(img.as_raw().par_chunks_exact(3))
+            .for_each(|(p, rgb)| p[start..start + n].copy_from_slice(&rgb[..n]));
+    }
+    Ok(surface)
+}
+
+fn linear(x: u8) -> f32 {
+    let u = x as f32 / 255.;
+    if u <= 0.04045 {
+        u / 12.92
+    } else {
+        ((u + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn srgb(u: f32) -> u8 {
+    let x = if u <= 0.0031308 {
+        12.92 * u
+    } else {
+        1.055 * u.powf(1. / 2.4) - 0.055
+    };
+    (x * 255.).round() as u8
+}
+
+// Filter albedo in linear light and unit normals in tangent space. Increase
+// the microfacet width where the smaller footprint hides normal variance.
+fn downsample(src: &[Pixel], side: usize) -> Vec<Pixel> {
+    let linear: [f32; 256] = std::array::from_fn(|i| linear(i as u8));
+    let mut out = vec![[0; 8]; side * side / 4];
+    out.par_chunks_mut(side / 2)
+        .enumerate()
+        .for_each(|(y, row)| {
+            for (x, p) in row.iter_mut().enumerate() {
+                let j = 2 * y * side + 2 * x;
+                let block = [src[j], src[j + 1], src[j + side], src[j + side + 1]];
+                let mut average = Vec3::ZERO;
+                let mut alpha = 0.;
+                for v in block {
+                    let x = v[4] as f32 / 127.5 - 1.;
+                    let y = v[5] as f32 / 127.5 - 1.;
+                    average += Vec3::new(x, y, (1. - x * x - y * y).max(0.).sqrt());
+                    alpha += (v[7] as f32 / 255.).powi(4);
+                }
+                average *= 0.25;
+                let n = average.try_normalize().unwrap_or(Vec3::Z);
+                let variance = (1. - average.length()).clamp(0., 1.);
+                for k in 0..3 {
+                    p[k] = srgb(block.iter().map(|v| linear[v[k] as usize]).sum::<f32>() * 0.25);
+                }
+                for k in [3, 6] {
+                    p[k] = ((block.iter().map(|v| u16::from(v[k])).sum::<u16>() + 2) / 4) as u8;
+                }
+                p[4] = ((n.x + 1.) * 127.5).round() as u8;
+                p[5] = ((n.y + 1.) * 127.5).round() as u8;
+                p[7] = ((alpha * 0.25 + variance).min(1.).sqrt().sqrt() * 255.).round() as u8;
+            }
+        });
+    out
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().collect();
+    ensure!(
+        args.len() == 3,
+        "Укажите каталог JPEG и имя нового файла beach.xmat"
+    );
+    let dir = Path::new(&args[1]);
+    let path = Path::new(&args[2]);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut out = BufWriter::new(File::create_new(path)?);
+    out.write_all(pack::MAGIC)?;
+    for (name, side) in pack::SURFACES {
+        let mut pixels = source(dir, name, side)?;
+        println!("{name} {side}×{side}");
+        for w in pack::levels(side) {
+            for map in 0..pack::MAPS {
+                pack::write_map(&mut out, w, &bc::encode(&pixels, w, map))?;
+            }
+            if w > 1 {
+                pixels = downsample(&pixels, w as usize);
+            }
+        }
+        let v = pixels[0];
+        println!(
+            "  Среднее sRGB/H/XY/AO/R {v:?}, линейный цвет {:?}",
+            [linear(v[0]), linear(v[1]), linear(v[2])]
+        );
+    }
+    out.flush()?;
+    drop(out);
+    pack::stream(&mut File::open(path)?, 8192, |_, _, _, _, _| {})?;
+    println!("Материалы проверены, {} байт", pack::length());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mip_keeps_neutral_normal_and_averages_in_linear_space() {
+        let a = [0, 0, 0, 0, 128, 128, 220, 100];
+        let b = [255, 255, 255, 255, 128, 128, 220, 100];
+        assert_eq!(
+            downsample(&[a, b, b, a], 2)[0],
+            [188, 188, 188, 128, 128, 128, 220, 100]
+        );
+    }
+    #[test]
+    fn unresolved_normal_variation_increases_roughness() {
+        let a = [3, 4, 5, 120, 190, 128, 230, 60];
+        let b = [3, 4, 5, 120, 65, 128, 230, 60];
+        let p = downsample(&[a, b, b, a], 2)[0];
+        assert!(p[4].abs_diff(128) <= 1 && p[7] > 100);
+    }
+}

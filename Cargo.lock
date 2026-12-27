@@ -3855,7 +3855,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytemuck",
+ "crc32fast",
  "glam 0.33.12",
+ "image",
+ "rayon",
  "wgpu",
  "xsource",
 ]

@@ -1,5 +1,6 @@
 //! Forward HDR renderer with optional wgpu hardware ray tracing (RTX) and TAAU upscaling.
 mod atlas;
+pub mod beach_materials;
 mod coast;
 mod dlss;
 mod geometry;
@@ -140,7 +141,8 @@ pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'sta
     };
     wgpu::DeviceDescriptor {
         label: Some("Xsource Device"),
-        required_features,
+        required_features: required_features
+            | (adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC),
         required_limits: limits,
         experimental_features,
         ..Default::default()
@@ -615,7 +617,14 @@ impl Renderer {
         s.validate()?;
         let d = &self.device;
         let q = &self.queue;
-        let coast = xsource::coast::is_beach(s).then(|| coast::Shore::new(d, s));
+        let coast = xsource::coast::is_beach(s).then(|| {
+            coast::Shore::new(
+                d,
+                q,
+                s,
+                self.scene.as_ref().and_then(|scene| scene.coast.as_ref()),
+            )
+        });
         let geometry =
             geometry::Geometry::new(d, q, s, self.capabilities.ray_tracing && coast.is_none())?;
         let (atlas, normals, records) = atlas::pack(d, q, &s.materials)?;

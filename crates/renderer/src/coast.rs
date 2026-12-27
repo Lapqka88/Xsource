@@ -2,6 +2,7 @@
 //! intact while sampling their refraction and reflection on a displaced grid.
 mod lab;
 mod particles;
+mod scans;
 use super::{
     Buffer, Camera, DEPTH, Device, Format, HDR, MOTION, Mat4, Options, Queue, RenderPipeline,
     RenderScene, Res, Stats, Targets, TextureView, Vec3, color_clear, depth, geometry, pipeline,
@@ -23,6 +24,8 @@ const RINGS: u32 = 312;
 const _: () = assert!(LAND == 230337 && SEA == 57825);
 const SHADER: &str = concat!(
     include_str!("common.wgsl"),
+    "\n",
+    include_str!("scans.wgsl"),
     "\n",
     include_str!("coast.wgsl"),
     "\n",
@@ -49,6 +52,7 @@ pub(super) fn light_matrix(camera: &Camera, sun: Vec3) -> Mat4 {
 }
 
 pub(super) struct Shore {
+    scans: scans::Scans,
     bed: RenderPipeline,
     shadow: RenderPipeline,
     surf: RenderPipeline,
@@ -80,7 +84,7 @@ pub(super) struct Frame<'a> {
 }
 
 impl Shore {
-    pub fn new(d: &Device, s: &Scene) -> Self {
+    pub fn new(d: &Device, q: &Queue, s: &Scene, previous: Option<&Self>) -> Self {
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Coast"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -122,6 +126,9 @@ impl Shore {
             &data,
         );
         Self {
+            scans: previous
+                .map(|p| p.scans.clone())
+                .unwrap_or_else(|| scans::Scans::new(d, q)),
             bed,
             shadow,
             sky,
@@ -258,6 +265,13 @@ impl Shore {
                 Res::TextureView(color),
                 Res::TextureView(z),
                 Res::Sampler(linear),
+                Res::TextureView(&self.scans.sand[0]),
+                Res::TextureView(&self.scans.sand[1]),
+                Res::TextureView(&self.scans.sand[2]),
+                Res::TextureView(&self.scans.objects[0]),
+                Res::TextureView(&self.scans.objects[1]),
+                Res::TextureView(&self.scans.objects[2]),
+                Res::Sampler(&self.scans.sampler),
             ];
             let entries: Vec<_> = bindings
                 .iter()
@@ -292,7 +306,7 @@ impl Shore {
                 .draw(&mut p, &group(self.grains.bind(true), &[0, 1]), true);
         }
         {
-            let bind = group(&self.bed, &[0, 1, 2, 3]);
+            let bind = group(&self.bed, &[0, 1, 2, 3, 7, 8, 9, 10, 11, 12, 13]);
             let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Wet and dry surfaces"),
                 color_attachments: &[color_clear(color), color_clear(&targets.motion)],
@@ -304,7 +318,11 @@ impl Shore {
             geometry.draw(&mut p, geometry::Layer::World);
             if !self.lab.cloth.is_empty() {
                 p.set_pipeline(&self.lab.textile);
-                p.set_bind_group(0, &group(&self.lab.textile, &[0, 1, 2, 3]), &[]);
+                p.set_bind_group(
+                    0,
+                    &group(&self.lab.textile, &[0, 1, 2, 3, 10, 11, 12, 13]),
+                    &[],
+                );
                 p.draw(0..3, self.lab.cloth.clone());
                 stats.triangles += self.lab.cloth.len();
                 stats.draws += 1;
