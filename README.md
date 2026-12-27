@@ -25,6 +25,10 @@ cargo run --release --locked --bin xsource
 | «Док 07» с меню паузы | `cargo run --release --locked --bin xsource-player -- --paused` |
 | Отчёт по VMF без окна и GPU | `cargo run --release --locked -p xsource --example inspect -- examples/test_chamber.vmf` |
 
+## Генератор мира
+
+`cargo run --release --locked --bin xsource-world` открывает [интерактивную карту](docs/guide.md#карта-мира) с выбором рельефа, густоты деревьев и номера мира. Пример `cargo run --release --locked -p xsource --example forest -- --seed 731 --span 4096` выводит статистику без окна. [Материалы 4K для ландшафта](docs/world-materials.md).
+
 ## Beach5
 
 В [мастерской](docs/devlog/08-circuit.md) можно перелить масло, пропитать полотно рассолом и затопить костёр. В Player наведите прицел на чашу и нажмите **I**, удерживайте **Z** для полива, нажмите **N** для пресной воды.
