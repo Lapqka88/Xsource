@@ -54,12 +54,26 @@ impl Landscape {
                 0.64,
                 noise(s ^ 37, p * 0.042) + noise(s ^ 198, p * 0.11) * 0.27,
             );
-            let knot = smooth(0.5, 0.805, noise(s ^ 521, p * 0.051));
-            let allow = 0.00073 + 0.037 * knot + bank * 0.047 + edge * (0.62 + 0.287 * young);
+            let knot = smooth(
+                0.368,
+                0.85,
+                noise(s ^ 521, p * 0.037) + noise(s ^ 522, p * 0.097) * 0.27,
+            );
+            let across = self.config.path_crossing(p.y);
+            let path = Vec2::new(across.x - p.x, across.y).length();
+            let verge = smooth(2.4, 5.7, path) * smooth(13.4, 7.3, path);
+            let thicket = smooth(-0.15, 0.48, noise(s ^ 127, p * 0.071));
+            let margin = smooth(0.015, 0.31, a.canopy) * (1. - smooth(0.44, 0.93, a.canopy));
+            let pioneer = 0.00107
+                + 0.081 * knot
+                + bank * (0.068 + 0.143 * thicket)
+                + verge * (0.062 + 0.27 * thicket)
+                + margin * 0.33;
+            let allow = pioneer + edge * (0.337 + 0.27 * young);
             if u(6) >= allow * self.config.density
                 || self.normal(p).z < 0.7
                 || self.clearings.iter().any(|q| q.distance_squared(p) < 5.4)
-                || self.config.path_offset(p) < 2.13
+                || path < 2.13
             {
                 continue;
             }
@@ -74,7 +88,7 @@ impl Landscape {
             let cool = noise(s ^ 121, p * 0.0058) * 0.53 + noise(s ^ 53, p * 0.021) * 0.219;
             let fir = smooth(207., 325., a.h / altitude + cool * 79. + a.rock * 9.);
             let light = noise(s ^ 43, p * 0.011) + noise(s ^ 21, p * 0.036) * 0.35;
-            let birch = 0.037 + 0.63 * smooth(0.15, 0.8, light) + 0.21 * bank;
+            let birch = 0.036 + (0.21 + 0.43 * edge) * smooth(0.15, 0.8, light) + 0.16 * bank;
             let kind = if u(7) < fir {
                 if u(9) < 0.42 + cool * 0.38 {
                     Species::Fir
@@ -86,11 +100,14 @@ impl Landscape {
             } else {
                 Species::Oak
             };
-            let juvenile = u(12) < 0.062 + 0.22 * (1. - edge) + 0.14 * young;
+            // Low pioneers tend to clump in the transition band. Sparse older
+            // trees out on the grass retain deep, spreading, sunlit crowns.
+            let pioneer = (1. - edge).max(margin).max(bank);
+            let juvenile = u(12) < 0.098 + 0.43 * pioneer + 0.131 * young;
             let age = if juvenile {
-                0.269 + u(13) * 0.408
+                0.152 + u(13).powi(2) * 0.384
             } else {
-                0.725 + u(13) * 0.383
+                0.658 + u(13) * 0.457
             };
             let (h, w, r) = match kind {
                 Species::Oak => (18.6, 0.326, 0.0168),
@@ -99,7 +116,9 @@ impl Landscape {
                 _ => (21.7, 0.164, 0.0123),
             };
             let height = age * h * (0.86 + 0.128 * edge + 0.15 * u(14)) * (1. - 0.45 * a.snow);
-            let width = height * w * (0.849 + 0.263 * u(15) + 0.21 * (1. - edge));
+            let width = height
+                * w
+                * (0.811 + 0.284 * u(15) + 0.465 * pioneer + if juvenile { 0.146 } else { 0. });
             let radius = height * r * (0.693 + u(16) * 0.628) * (if juvenile { 0.85 } else { 1. });
             trees.push(Object {
                 id: uid,

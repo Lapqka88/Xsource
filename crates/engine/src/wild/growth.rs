@@ -42,9 +42,30 @@ pub fn stock() -> &'static [Architecture] {
 
 impl Object {
     pub fn architecture(self) -> Option<usize> {
-        self.kind
-            .tree()
-            .then(|| self.kind as usize * VARIETIES + hash(self.id, 337, 49) as usize % VARIETIES)
+        if !self.kind.tree() {
+            return None;
+        }
+        let hash = hash(self.id, 337, 49) as usize;
+        // A broad unshaded specimen retains low live limbs. Under competition
+        // the lower shoots die back while the crown reaches above neighbours.
+        let variant = match self.kind {
+            Species::Oak | Species::Birch => {
+                let broad = if self.kind == Species::Oak {
+                    0.377
+                } else {
+                    0.263
+                };
+                if self.width >= self.height * broad {
+                    hash % 4
+                } else if self.height < 9. {
+                    2 + hash % 4
+                } else {
+                    4 + hash % 4
+                }
+            }
+            _ => hash % VARIETIES,
+        };
+        Some(self.kind as usize * VARIETIES + variant)
     }
 }
 
@@ -65,10 +86,19 @@ impl Architecture {
         let birch = species == Species::Birch;
         let fir = species == Species::Fir;
         let needle = !oak && !birch;
+        let open = variety < 4;
         let fork = if oak {
-            0.227 + 0.211 * r(1)
+            if open {
+                0.066 + 0.095 * r(1)
+            } else {
+                0.187 + 0.209 * r(1)
+            }
         } else if birch {
-            0.284 + 0.192 * r(1)
+            if open {
+                0.081 + 0.124 * r(1)
+            } else {
+                0.252 + 0.151 * r(1)
+            }
         } else if fir {
             0.047 + 0.132 * r(1)
         } else {
@@ -118,7 +148,9 @@ impl Architecture {
         let count = if needle {
             if fir { 69 } else { 49 }
         } else if oak {
-            16
+            if open { 26 } else { 22 }
+        } else if open {
+            22
         } else {
             19
         };
@@ -143,17 +175,24 @@ impl Architecture {
                     profile * (0.52 + 0.41 * u(3)),
                 )
             } else {
+                // The end knots occupy a rounded shell, with a handful
+                // of early, low, spreading limbs. Upper limbs compete for light.
+                let first = super::smooth(0., 0.326, f);
                 let d = if oak {
-                    0.108 + 0.166 * u(2)
+                    (0.059 + 0.192 * u(2)) * (0.62 + 0.46 * first)
                 } else {
-                    0.067 + 0.129 * u(2)
+                    0.058 + 0.142 * u(2)
                 };
-                let dz = (d * (1. - 0.55 * f)).min(0.915 - h + 0.031 * u(3));
-                let belly = if birch { 0.28 } else { 0.415 };
-                let radial = (1. - ((f - belly) / (1.022 - belly)).powi(2))
-                    .max(0.03)
-                    .sqrt();
-                (dz, radial * (0.54 + u(4) * 0.34))
+                let z = (h + d * (1. - 0.36 * f)).min(0.908 + 0.047 * u(3));
+                let low = fork + if oak { 0.019 } else { 0.002 };
+                let crown = ((z - low) / (0.984 - low)).clamp(0., 1.);
+                let profile = (4. * crown * (1. - crown)).sqrt();
+                let broad = if oak {
+                    0.716 + u(4) * 0.185
+                } else {
+                    0.526 + u(4) * 0.321
+                };
+                (z - h, (0.24 + 0.76 * profile) * broad)
             };
             let start = joint.at;
             let end = start + (dir * spread).extend(dz);

@@ -1,6 +1,6 @@
 use super::{
     Landscape, Vec3,
-    mesh::{Pose, Shapes},
+    mesh::{Pose, Shape, Shapes},
 };
 use glam::Quat;
 use xsource::{
@@ -8,13 +8,16 @@ use xsource::{
     wild::{Herb, Model, Object, Species},
 };
 
-pub(super) const GEOMETRY_END: f32 = 158.;
+pub(super) const GEOMETRY_END: f32 = 107.;
 #[derive(Default, Clone)]
 pub(super) struct GroundCover {
     patches: std::collections::BTreeMap<(i32, i32), Vec<Herb>>,
 }
 impl GroundCover {
     pub fn gather(&mut self, visible: &mut Plants<'_>) {
+        if !visible.shapes.has_scans() {
+            return;
+        }
         let eye = visible.eye;
         let w = visible.world;
         let center = (eye.truncate() / 8.).floor().as_ivec2();
@@ -55,20 +58,29 @@ impl GroundCover {
                         height *= ((27. + height * 16. - d) * 0.13).clamp(0.01, 1.);
                     }
                     let q = Quat::from_rotation_z(std::f32::consts::TAU * h.random(4));
+                    let bend = visible
+                        .state
+                        .map(|s| s.bend(h.pos.truncate()))
+                        .unwrap_or_default();
                     let pose = Pose::new(
                         h.pos,
                         q,
                         Vec3::splat(height),
                         if near { 5. } else { 4. },
                         h.random(3),
-                        [1. - h.stiffness, 0., 0., 0.],
+                        [1. - h.stiffness, 0., bend.x, bend.y],
                     );
                     if d < 19. && visible.sun.is_some() && height > 0.145 {
-                        visible
-                            .shapes
-                            .cast(h.model, h.random(16), lod.max(1), pose, 0);
+                        visible.shapes.queue(
+                            Shape::Scan(h.model, h.random(16)),
+                            lod.max(1),
+                            pose,
+                            1,
+                        );
                     }
-                    visible.shapes.add(h.model, h.random(16), lod, pose);
+                    visible
+                        .shapes
+                        .queue(Shape::Scan(h.model, h.random(16)), lod, pose, 0);
                 }
             }
         }
@@ -148,18 +160,22 @@ impl Plants<'_> {
         }
         let (origin, rot) = b.map_or_else(|| o.rest_pose(self.world), |f| f.pose(self.alpha));
         let near = if tree {
-            17.2
+            21.3
         } else {
             (size * 6. + 1.4).min(10.)
         };
         let far = if tree {
-            48.5
+            51.4
         } else {
             (size * 19. + 4.).min(32.)
         };
         let lod = usize::from(d > near) + usize::from(d > far);
-        let species = o.model(self.world);
-        let scale = o.model_scale(species);
+        let (source, scale) = if let Some(index) = o.architecture() {
+            (Shape::Timber(index), Vec3::new(o.width, o.width, o.height))
+        } else {
+            let species = o.model(self.world);
+            (Shape::Scan(species, o.random(333)), o.model_scale(species))
+        };
         let seed = o.random(67);
         let kind = match o.kind {
             Species::Birch => 2.,
@@ -190,7 +206,14 @@ impl Plants<'_> {
         } else {
             0.
         };
-        let state = [flex, wet, cut, if loose { 1. } else { 0. }];
+        let state = if tree {
+            [o.radius, wet, cut, if loose { 1. } else { 0. }]
+        } else if o.kind == Species::Shrub {
+            let bend = self.state.map(|s| s.bend(p.truncate())).unwrap_or_default();
+            [flex, wet, bend.x, bend.y]
+        } else {
+            [flex, wet, 0., if loose { 1. } else { 0. }]
+        };
         let pose = Pose::new(origin, rot, scale, kind, seed, state);
         if let Some(matrices) = self.sun {
             let center = origin + rot * (Vec3::Z * size * 0.46);
@@ -204,38 +227,12 @@ impl Plants<'_> {
                     continue;
                 }
                 let shadow_lod = if k == 0 { lod } else { lod.max(1) };
-                self.shapes
-                    .cast(species, o.random(333), shadow_lod, pose, k);
+                self.shapes.queue(source, shadow_lod, pose, k + 1);
             }
         }
         if !visible {
             return;
         }
-        self.shapes.add(species, o.random(333), lod, pose);
-        if tree && d < 25. && !loose {
-            let radius = o.radius;
-            let q = Quat::from_rotation_arc(Vec3::Z, self.world.normal(p.truncate())) * rot;
-            let pos = p - Vec3::Z * 0.041;
-            let s = Vec3::new(radius * 3.94, radius * 3.86, radius * 0.8);
-            let root = if seed < 0.44 {
-                Model::PineRoots
-            } else if seed < 0.63 {
-                Model::RootCluster01
-            } else {
-                Model::RootCluster02
-            };
-            self.shapes.add(
-                root,
-                seed,
-                if d < 4.2 {
-                    0
-                } else if d < 14. {
-                    1
-                } else {
-                    2
-                },
-                Pose::new(pos, q, s, 6., seed, [0.; 4]),
-            );
-        }
+        self.shapes.queue(source, lod, pose, 0);
     }
 }

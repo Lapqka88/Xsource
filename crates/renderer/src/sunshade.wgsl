@@ -20,10 +20,11 @@ fn casting(i:u32,j:u32,k:u32)->Caster{
     let dx=dpdx(i.uv);let dy=dpdy(i.uv);
     if (i.layer&4096u)!=0u{
         var a=1.;
-        if id<19 && textureDimensions(paint).x>1u{a=textureSampleGrad(paint,lin,i.uv,id,dx,dy).a;}
+        if id>=1024 {a=textureSampleGrad(sprigs,lin,i.uv,id-1024,dx,dy).a;}
+        else if id<19 && textureDimensions(paint).x>1u{a=textureSampleGrad(paint,lin,i.uv,id,dx,dy).a;}
         else if id>=19 && id<43 && textureDimensions(large_color).x>1u{a=textureSampleGrad(large_color,lin,i.uv,id-19,dx,dy).a;}
         else if id>=43 && textureDimensions(small_color).x>1u{a=textureSampleGrad(small_color,lin,i.uv,id-43,dx,dy).a;}
-        if a<0.298{discard;}
+        if a<select(0.353,0.591,id>=1024){discard;}
     }
 }
 @vertex fn wild_shadow_earth0(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->@builtin(position) vec4f{
@@ -32,16 +33,54 @@ fn casting(i:u32,j:u32,k:u32)->Caster{
 @vertex fn wild_shadow_earth1(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->@builtin(position) vec4f{
     return region.cascade[1]*vec4f(ground_vertex(i,j,false).pos,1.);
 }
+fn solar_crown(i:u32,j:u32,k:u32)->Caster{
+    let v=crown_face(i,j,frame.sun.xyz);
+    return Caster(region.cascade[k]*vec4f(v.pos,1.),v.uv,u32(v.tint.x));
+}
+@vertex fn wild_shadow_woodland_shadow(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->Caster{return solar_crown(i,j,2u);}
+@vertex fn wild_shadow_mountain_shadow(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->Caster{return solar_crown(i,j,3u);}
+@fragment fn crown_mask(i:Caster){
+    if textureSample(woods,lin,i.uv,i32(i.layer)).a < 0.39 {discard;}
+}
+fn distant_earth(i:u32,j:u32,k:u32)->vec4f{
+    let t=instances[j].pos;
+    let side=u32(t.z)+3u;
+    let a=vec2f(f32(i%side),f32(i/side))-1.;
+    let st=clamp(a,vec2f(0.),vec2f(t.z));
+    let xy=t.xy+(t.w/t.z)*st;
+    let h=heights(xy).x-select(0.,t.w/t.z,any(st!=a));
+    return region.cascade[k]*vec4f(xy,h,1.);
+}
+@vertex fn wild_shadow_woodland_earth(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->@builtin(position) vec4f{
+    return distant_earth(i,j,2u);
+}
+@vertex fn wild_shadow_mountain_earth(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->@builtin(position) vec4f{
+    return distant_earth(i,j,3u);
+}
 fn sample_shadow(p:vec3f,k:i32)->f32{
     let c=region.cascade[k]*vec4f(p,1.);
     let uv=c.xy*vec2f(0.5,-0.5)+0.5;
-    let d=c.z-select(0.000033,0.000117,k==1);
+    let d=c.z-array<f32,4>(0.000033,0.000117,0.000263,0.000413)[k];
+    if k>=2{return textureSampleCompareLevel(cascade_depth,cascade_test,uv,k,d);}
     let step=0.674/2048.;
     let shadow=textureSampleCompareLevel(cascade_depth,cascade_test,uv+vec2f(-step,0.46*step),k,d)+
         textureSampleCompareLevel(cascade_depth,cascade_test,uv+vec2f(0.46*step,step),k,d)+
         textureSampleCompareLevel(cascade_depth,cascade_test,uv+vec2f(step,-0.46*step),k,d)+
         textureSampleCompareLevel(cascade_depth,cascade_test,uv+vec2f(-0.46*step,-step),k,d);
     return 0.25*shadow;
+}
+fn landscape_light(p:vec3f,distant:f32)->f32{
+    if frame.flags.y==0u{return 1.;}
+    if region.sky.x<0.5{return distant;}
+    let c=abs((region.cascade[2]*vec4f(p,1.)).xyz-vec3f(0.,0.,0.5));
+    let u=max(max(c.x,c.y),2.*c.z);
+    if u<0.876{return sample_shadow(p,2);}
+    let d=abs((region.cascade[3]*vec4f(p,1.)).xyz-vec3f(0.,0.,0.5));
+    let v=max(max(d.x,d.y),2.*d.z);
+    if v>=0.997{return distant;}
+    let far=mix(sample_shadow(p,3),distant,smoothstep(0.84,0.997,v));
+    if u>=0.997{return far;}
+    return mix(sample_shadow(p,2),far,smoothstep(0.876,0.997,u));
 }
 fn forest_light(p:vec3f,n:vec3f,distant:f32)->f32{
     if frame.flags.y==0u{return 1.;}
@@ -52,12 +91,13 @@ fn forest_light(p:vec3f,n:vec3f,distant:f32)->f32{
     let q1=abs((region.cascade[1]*vec4f(p,1.)).xy);
     let uv0=max(q0.x,q0.y);let uv1=max(q1.x,q1.y);
     let edge=max(uv1,z/99.);
-    if edge>0.996{return distant;}
+    if edge>0.996{return landscape_light(p+n*0.214,distant);}
     let nl=max(0.,dot(n,frame.sun.xyz));
     let offset=n*(0.6+0.6*(1.-nl));
     let border=max(uv0,z/23.);
     if border<0.82{return sample_shadow(p+offset*0.017,0);}
     var far=sample_shadow(p+offset*0.064,1);
     if border<0.99{far=mix(sample_shadow(p+offset*0.017,0),far,smoothstep(0.82,0.99,border));}
-    return mix(far,distant,smoothstep(0.74,0.993,edge));
+    if edge<0.74{return far;}
+    return mix(far,landscape_light(p+n*0.214,distant),smoothstep(0.74,0.993,edge));
 }

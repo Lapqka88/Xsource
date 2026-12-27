@@ -1,15 +1,34 @@
 //! All LODs share vertex and index storage. Submit one indexed draw per
 //! visible (shape, detail) combination, independent of the number of copies.
 use super::{Arc, Buffer, Device, Pod, Queue, Usage, Vec3, Zeroable, buffer};
-use glam::Quat;
+use glam::{Quat, Vec2};
 use std::ops::Range;
-use xsource::wild::{Collection, LEVELS, Model};
+use xsource::wild::{Collection, LEVELS, Model, growth};
 const CAPACITY: usize = 165_000;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct Vertex {
-    point: [f32; 4],
-    normal: [f32; 4],
+    pub(super) point: [f32; 4],
+    pub(super) normal: [f32; 4],
+}
+impl Vertex {
+    pub fn from_parts(point: Vec3, material: u32, uv: Vec2, normal: Vec3, radial: Vec3) -> Self {
+        let pack = |v: Vec3| {
+            let n = (v.clamp(Vec3::NEG_ONE, Vec3::ONE) * 127.)
+                .round()
+                .as_ivec3();
+            f32::from_bits(((n.x & 255) | ((n.y & 255) << 8) | ((n.z & 255) << 16)) as u32)
+        };
+        Self {
+            point: point.extend(material as f32).to_array(),
+            normal: [uv.x, uv.y, pack(normal), pack(radial / 2.5)],
+        }
+    }
+}
+#[derive(Clone, Copy)]
+pub(super) enum Shape {
+    Timber(usize),
+    Scan(Model, f32),
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -35,7 +54,7 @@ pub(super) struct Batch {
 }
 #[derive(Clone)]
 pub(super) struct Shapes {
-    pub catalog: Arc<Collection>,
+    catalog: Option<Arc<Collection>>,
     pub vertices: Buffer,
     pub indices: Buffer,
     pub instances: Buffer,
@@ -44,36 +63,51 @@ pub(super) struct Shapes {
 }
 impl Shapes {
     pub fn new(d: &Device) -> Option<Self> {
-        let catalog = Collection::local()?;
+        let catalog = Collection::local();
         let mut v = vec![];
         let mut idx = vec![];
         let mut ranges = vec![];
-        for form in &catalog.forms {
+        for plan in growth::stock() {
+            for lod in 0..LEVELS {
+                let first = idx.len() as u32;
+                super::timber::grow(&mut v, &mut idx, plan, lod);
+                ranges.push(first..idx.len() as u32);
+            }
+        }
+        let start = idx.len();
+        let detailed = v.len();
+        for form in catalog.iter().flat_map(|lib| &lib.forms) {
             for m in &form.levels {
                 let base = v.len() as u32;
-                v.extend(m.vertices.iter().map(|p| {
-                    let xy = p.uv.to_array();
-                    let n = (p.normal * 127.).round().as_ivec3();
-                    let bits = ((n.x & 255) | ((n.y & 255) << 8) | ((n.z & 255) << 16)) as u32;
-                    Vertex {
-                        point: p.pos.extend(p.material as f32).to_array(),
-                        normal: [xy[0], xy[1], f32::from_bits(bits), 0.],
-                    }
-                }));
+                v.extend(
+                    m.vertices
+                        .iter()
+                        .map(|p| Vertex::from_parts(p.pos, p.material, p.uv, p.normal, Vec3::ZERO)),
+                );
                 let first = idx.len() as u32;
                 idx.extend(m.indices.iter().map(|&i| i + base));
                 ranges.push(first..idx.len() as u32);
             }
         }
         let bytes = v.len() * size_of::<Vertex>();
-        if bytes as u64 > d.limits().max_storage_buffer_binding_size {
-            return None;
-        }
+        let catalog = if bytes as u64 > d.limits().max_storage_buffer_binding_size {
+            eprintln!("Геометрия превышает размер буфера, остаются деревья");
+            v.truncate(detailed);
+            idx.truncate(start);
+            ranges.truncate(growth::stock().len() * LEVELS);
+            if (v.len() * size_of::<Vertex>()) as u64 > d.limits().max_storage_buffer_binding_size {
+                return None;
+            }
+            None
+        } else {
+            catalog
+        };
         eprintln!(
-            "Геометрия биомов · {} наборов · {} вариантов · {} треугольников во всех LOD",
-            catalog.variants.len(),
-            catalog.forms.len(),
-            idx.len() / 3
+            "Геометрия биомов · {} форм деревьев · {} моделей · {} треугольников во всех LOD · {} МиБ вершин",
+            growth::stock().len(),
+            catalog.as_ref().map_or(0, |c| c.forms.len()),
+            idx.len() / 3,
+            (v.len() * size_of::<Vertex>()) >> 20
         );
         Some(Self {
             catalog,
@@ -89,13 +123,20 @@ impl Shapes {
             ranges,
         })
     }
-    pub fn add(&mut self, model: Model, random: f32, lod: usize, pose: Pose) {
-        let index = self.catalog.variant(model, random);
-        self.slots[0][LEVELS * index + lod].push(pose);
+    pub fn queue(&mut self, model: Shape, lod: usize, pose: Pose, pass: usize) {
+        let index = match model {
+            Shape::Timber(i) => i,
+            Shape::Scan(model, random) => {
+                let Some(lib) = self.catalog.as_ref() else {
+                    return;
+                };
+                growth::stock().len() + lib.variant(model, random)
+            }
+        };
+        self.slots[pass][LEVELS * index + lod].push(pose);
     }
-    pub fn cast(&mut self, model: Model, random: f32, lod: usize, pose: Pose, cascade: usize) {
-        let index = self.catalog.variant(model, random);
-        self.slots[cascade + 1][LEVELS * index + lod].push(pose);
+    pub fn has_scans(&self) -> bool {
+        self.catalog.is_some()
     }
     pub fn upload(&mut self, q: &Queue) -> [Vec<Batch>; 3] {
         let mut packed = Vec::new();

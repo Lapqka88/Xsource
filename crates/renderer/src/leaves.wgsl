@@ -11,6 +11,7 @@ struct Placement { origin:vec4f, rotation:vec4f, size:vec4f, state:vec4f }
 @group(0) @binding(18) var small_normal:texture_2d_array<f32>;
 @group(0) @binding(19) var small_ao:texture_2d_array<f32>;
 
+@group(0) @binding(26) var sprigs:texture_2d_array<f32>;
 fn spin_axis(q:vec4f,v:vec3f)->vec3f{return v+2.*cross(q.xyz,cross(q.xyz,v)+v*q.w);}
 fn vegetation_vertex(i:u32,j:u32)->View{
     let t=placement[j];let v=vertices[i];
@@ -18,7 +19,20 @@ fn vegetation_vertex(i:u32,j:u32)->View{
     let kind=t.origin.w;
     let foliage=(u32(v.point.w)&4096u)!=0u;
     let h=clamp(rel.z,0.,1.);
-    let world=spin_axis(t.rotation,rel*t.size.xyz);
+    let trunk=kind>0.5&&kind<3.5;
+    var scaled=rel*t.size.xyz;
+    if trunk{
+        let nominal=select(select(0.249/4.75,0.162/2.86,kind==2.),0.069,kind==3.);
+        let delta=t.state.x-nominal*t.size.x;
+        scaled+=unpack4x8snorm(v.pad).xyz*(delta*2.5);
+        let notch=max(0.,1.-abs(scaled.z-0.39)/0.31);
+        let shrink=select(1.-0.67*notch*t.state.z,1.,t.state.w>0.5);
+        scaled=vec3f(scaled.xy*shrink,scaled.z);
+        if t.state.w>0.5&&scaled.z<0.39{
+            scaled=vec3f(scaled.xy*max(0.,scaled.z/0.39),0.39);
+        }
+    }
+    let world=spin_axis(t.rotation,scaled);
     var p=world+t.origin.xyz;
     let root=t.origin.xy;
     let breeze=region.weather.xy;
@@ -26,7 +40,12 @@ fn vegetation_vertex(i:u32,j:u32)->View{
     let pulse=sin(dot(root,vec2f(0.35,0.17))-wave*2.013);
     let wiggle=sin(p.x*3.79+p.y*2.8+wave*4.2+p.z*1.6);
     let air_dir=normalize(breeze+vec2f(0.001));
-    let sway=h*h*t.state.x;
+    let stiffness=select(t.state.x,0.42*(1.-t.state.w),trunk);
+    let sway=h*h*stiffness;
+    if kind==4.||kind==5.{
+        let tilt=t.state.zw;
+        p+=vec3f(tilt,-0.5*dot(tilt,tilt))*h*h*t.size.z;
+    }
     let tip=select(0.,wiggle*0.008*sqrt(max(0.,length(breeze))),foliage);
     let offset=(breeze*(0.6+pulse*0.36)*min(t.size.z*0.023,0.078)+air_dir*tip)*sway;
     p+=vec3f(offset,-dot(offset,offset)/max(0.015,t.size.z));
@@ -38,6 +57,13 @@ fn vegetation_vertex(i:u32,j:u32)->View{
     return vegetation_vertex(i,j);
 }
 fn scan_maps(id:i32,uv:vec2f,dx:vec2f,dy:vec2f)->Surface{
+    if id>=1024{
+        let shoot=textureSampleGrad(sprigs,aniso,uv,id-1024,dx*0.687,dy*0.687);
+        let family=(id-1024)%12/4;
+        let base=array<vec3f,3>(vec3f(0.059,0.125,0.027),vec3f(0.092,0.168,0.035),vec3f(0.046,0.091,0.042))[family];
+        let col=select(vec3f(0.097,0.064,0.033),base*(0.24+1.39*shoot.x),shoot.x>0.09);
+        return Surface(col,(shoot.yz-0.5)*1.77,0.89,0.563,shoot.a);
+    }
     if id<19{
         let col=textureSampleGrad(paint,aniso,uv,id,dx,dy);
         let norm=textureSampleGrad(bumps,aniso,uv,id,dx,dy);
@@ -76,25 +102,35 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
     let v=normalize(to_eye);
     let l=frame.sun.xyz;
     let dx=dpdx(uv);let dy=dpdy(uv);
-    let available=select(textureDimensions(large_color).x,textureDimensions(paint).x,index<19)>1u;
+    let available=index>=1024||select(textureDimensions(large_color).x,textureDimensions(paint).x,index<19)>1u;
     var m=scan_maps(index,uv,dx,dy);
     if !available {
         m=Surface(select(select(vec3f(0.223,0.196,0.162),vec3f(0.135,0.077,0.046),kind!=0),vec3f(0.114,0.226,0.034),leafy),
             vec2f(0.),0.86,0.84,1.);
     }
-    let unlit=i.n*select(1.,-1.,dot(i.n,v)<0.);
+    let unlit=i.n*select(1.,-1.,index<1024&&dot(i.n,v)<0.);
     let bump=tangent_normal(normalize(unlit),p,dx,dy,m.normal*0.71);
-    if alpha&&m.h<mix(0.39,0.18,smoothstep(7.,46.,length(to_eye))){discard;}
+    let leaf_lod=smoothstep(7.,102.,length(to_eye));
+    let edge_cut=select(mix(0.41,0.284,leaf_lod),0.49+0.163*leaf_lod,index>=1024);
+    if alpha&&m.h<edge_cut{discard;}
     let cover_here=textureSampleLevel(cover,lin,map_uv(p.xy),0.).r;
     let shadow=textureSampleLevel(cover,lin,map_uv(p.xy+l.xy*max(0.,11.-select(0.,i.tint.z*14.,tree))/max(l.z,0.19)),0.).r;
     let z=i.tint.z;
     let wet=max(i.tint.w,region.weather.z);
     let exposed=select(0.,smoothstep(0.18,1.08,z),tree);
-    let occlusion=1.-0.45*cover_here*(1.-exposed);
+    let occlusion=1.-0.284*cover_here*(1.-exposed);
     let shade=forest_light(p,normalize(i.n),1.-smoothstep(0.04,0.96,shadow)*0.92*(1.-exposed));
     let contact=smoothstep(-0.02,0.27,z);
     var n=select(normalize(unlit),bump,frame.shading.x!=0u);
-    var pigment=m.albedo*mix(0.86,1.16,rnd)*(1.-wet*0.31);
+    var pigment=m.albedo*mix(0.83,1.15,rnd)*(1.-wet*0.31);
+    if index>=1024 {
+        let flecks=noise(p.xy*37.+p.z*17.);
+        let shoot=noise(p.yz*3.4+p.x*0.942);
+        pigment*=(0.235+0.833*flecks+0.515*shoot)*vec3f(0.994,0.884,1.073);
+        let glint=hash(floor(uv*637.)+rnd*68.);
+        n=normalize(n+vec3f(glint-0.5,flecks-0.5,shoot-0.5)*0.67);
+    }
+    if kind==1&&!leafy { pigment*=vec3f(1.21,1.168,1.016); }
     if kind==2&&!leafy {
         let a=vec2f(p.x*0.72+p.y*0.84,p.z);
         let flake=noise(a*vec2f(32.,83.));
@@ -105,17 +141,19 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
         pigment=mix(mix(pigment*1.52,bark,smoothstep(0.015,0.153,z+0.085*vein+0.043*grain)),pigment*0.55,stripe);
     }
     if leafy {
-        let warm=mix(vec3f(0.81,0.95,0.78),vec3f(1.19,1.04,0.76),rnd);
-        pigment*=warm*select(0.91,0.71,kind==3)*select(vec3f(1.),vec3f(0.68,0.86,1.14),tree);
+        let warm=mix(vec3f(0.83,0.937,0.93),vec3f(1.16,1.04,0.92),rnd);
+        pigment*=warm*select(0.85,0.96,tree)*select(vec3f(0.95,0.92,1.02),vec3f(0.97,0.96,1.08),tree);
         n=normalize(n+vec3f(0.,0.,select(0.31,0.67,kind==5)));
     }
-    let local=mix(select(0.24,0.46,tree),1.,contact);
+    let local=mix(select(0.34,0.68,tree),1.,contact);
     let ao=clamp(m.ao,0.17,1.)*local;
     var col=shade_floor(p,n,pigment,ao,mix(m.r,0.21,wet),shade,occlusion);
     if leafy {
         let through=pow(max(0.,dot(-v,l)),4.);
-        let scatter=0.11+0.25*max(0.,dot(-n,l))+through*0.36;
-        col+=pigment*sunlight()*scatter*shade*vec3f(0.98,1.19,0.54)*ao;
+        let scatter=0.053+0.16*max(0.,dot(-n,l))+through*0.273;
+        col+=pigment*sunlight()*scatter*shade*vec3f(1.02,1.07,0.68)*ao;
+        let gloss=pow(max(0.,dot(n,normalize(l+v))),23.);
+        col+=sunlight()*shade*gloss*(0.023+0.093*through)*ao;
     }
     return finish(p,select(col,0.5+0.5*n,frame.flags.x==2u));
 }

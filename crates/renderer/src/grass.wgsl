@@ -75,7 +75,7 @@ fn tuft_point(i:u32,j:u32)->View{
     let u=s.z;
     let pigment_mix=clamp(s.x,0.,1.);
     let twig=i.uv.y>0.048;
-    var pigment=mix(vec3f(0.037,0.098,0.017),vec3f(0.208,0.237,0.038),smoothstep(0.18,0.93,pigment_mix));
+    var pigment=mix(vec3f(0.025,0.062,0.013),vec3f(0.117,0.172,0.032),smoothstep(0.18,0.93,pigment_mix));
     pigment*=mix(vec3f(1.),vec3f(0.57,0.88,1.14),s.y);
     if leafy {
         let x=abs(i.uv.x);
@@ -94,7 +94,7 @@ fn tuft_point(i:u32,j:u32)->View{
     let l=frame.sun.xyz;
     let h=normalize(l+view);
     let through=pow(max(0.,dot(-view,l)),5.);
-    let wrap=0.18+0.34*max(0.,dot(n,l))+0.12*abs(dot(n,l))+0.36*through;
+    let wrap=0.111+0.361*max(0.,dot(n,l))+0.083*abs(dot(n,l))+0.269*through;
     let gloss=pow(max(0.,dot(n,h)),41.)*select(0.027,0.079,leafy);
     let direct=shade*sunlight()*(pigment*wrap+gloss);
     let ambient=pigment*vec3f(0.298,0.379,0.386)*day()*(1.-cover_here*0.47);

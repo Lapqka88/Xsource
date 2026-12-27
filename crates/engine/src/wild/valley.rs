@@ -142,11 +142,15 @@ impl Config {
         let clearing = (1. - smooth(41., 226., (p.x - ford_x).abs() / stretch))
             * side
             * (1. - smooth(105., 268., floodplain));
+        let approach = 1. - smooth(81., 221., (p.x - ford_x).abs() / stretch);
+        // The coppice follows the opposite scarp but leaves a grassy bench
+        // above the water. Give the boundary a different scale from the channel.
+        let terrace = section + 5.3 * noise(s ^ 7, q * 0.022) + 2.2 * noise(s ^ 140, q * 0.076);
+        let scarp = approach * smooth(14., 26., terrace) * (1. - smooth(79., 181., section));
         let growth = 0.116 + pasture + bankline - farmland + 0.154 * hilltop + 0.15 * spine
             - 1.22 * clearing
-            - 0.62
-                * smooth(24., 6., floodplain)
-                * (1. - smooth(75., 190., (p.x - ford_x).abs() / stretch));
+            + 0.859 * scarp
+            - 0.85 * smooth(19., 9., terrace.abs()) * approach;
         let canopy = smooth(-0.15, 0.124, growth)
             * smooth(0.83, 6.1, bank)
             * smooth(2.1, 6.1, h)

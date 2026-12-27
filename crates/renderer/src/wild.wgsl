@@ -1,6 +1,6 @@
 struct Region {
     size:vec4f, right:vec4f, forward:vec4f, weather:vec4f,
-    sky:vec4f,shore:vec4f,cascade:array<mat4x4f,2>,
+    sky:vec4f,shore:vec4f,cascade:array<mat4x4f,4>,
 }
 struct Inst { pos:vec4f, shape:vec4f }
 @group(0) @binding(1) var<uniform> region:Region;
@@ -28,9 +28,14 @@ fn air(v:vec3f)->vec3f{
 fn atmosphere_at(p:vec3f,col:vec3f)->vec3f{
     let dir=p-frame.eye.xyz*metre;
     let dist=length(dir);
-    let mist=vec3f(0.00042,0.00057,0.00071)*(0.71+0.42*exp(-max(0.,p.z)*0.009));
+    let weather=region.weather.w;
+    let fog=select(select(1.,18.,weather>0.5),6.5+region.weather.z*3.,weather>1.5);
+    let h=0.68+0.39*exp(-max(0.,p.z)*0.007);
+    let mist=vec3f(0.00029,0.00036,0.000432)*h*fog;
     let f=1.-exp(-dist*mist);
-    return mix(col,air(normalize(dir))*0.692,f);
+    let l=max(0.,dot(normalize(dir),frame.sun.xyz));
+    let haze=mix(vec3f(0.129,0.218,0.336),vec3f(0.426,0.51,0.646),0.73*pow(l,6.)+0.24*smoothstep(613.,3915.,dist));
+    return mix(col,haze*day(),f);
 }
 struct View{
     @builtin(position) clip:vec4f,
@@ -165,15 +170,44 @@ fn shade_floor(p:vec3f,n:vec3f,albedo:vec3f,ao:f32,roughness:f32,shade:f32,occl:
     let a2=pow(max(roughness,0.11),4.);
     let den=nh*nh*(a2-1.)+1.;
     let spec=0.035*a2/max(0.0001,12.566*den*den*max(nl,0.097)*nv);
-    let ambient=mix(vec3f(0.132,0.125,0.098),vec3f(0.44,0.53,0.68),n.z*0.5+0.5)*occl*ao*day();
+    let ambient=mix(vec3f(0.193,0.183,0.121),vec3f(0.46,0.53,0.611),n.z*0.5+0.5)*occl*ao*day();
     return albedo*ambient+(albedo*0.627+min(spec,1.43))*nl*sunlight()*shade*mix(0.63,1.,ao);
+}
+// Beyond the cascades march towards the light through the height and
+// crown fields. This is also the contact shadow at the edge of a stand.
+fn hill_light(p:vec3f,far:f32)->f32{
+    if frame.flags.y==0u || (region.sky.x>0.5 && far<510.) || far<48.{return 1.;}
+    let l=frame.sun.xyz;
+    let axis=l.xy/max(0.295,l.z);
+    let wobble=noise(p.xy*0.657)-0.5;
+    var occlusion=0.;
+    let distances=array<f32,12>(0.6,2.,4.,6.,8.5,11.,14.,17.5,21.,27.,42.,84.);
+    for(var k=0;k<12;k++){
+        let h=distances[k]+wobble*0.96;
+        let xy=p.xy+axis*h;
+        let uv=map_uv(xy);
+        let q=textureSampleLevel(cover,lin,uv,0.);
+        let y=textureLoad(topography,clamp(vec2i(uv*region.size.z),vec2i(0),vec2i(i32(region.size.z)-1)),0).x;
+        let z=bitcast<f32>(y);
+        let u=p.z+h-z;
+        let terrain=1.-smoothstep(-2.,-0.15,u);
+        let top=q.g*36.43;
+        let hit=smoothstep(-1.3,1.14,top-u)*smoothstep(0.23,0.51,u/max(top,0.01));
+        occlusion=max(occlusion,max(terrain,hit*smoothstep(0.015,0.46,q.r)));
+    }
+    return 1.-occlusion*0.913;
 }
 @fragment fn ground_color(i:View)->Lit{
     let p=i.pos;
     let n=normalize(i.n);
     let b=textureSampleLevel(biome,lin,i.uv,0.);
-    let canopy=textureSampleLevel(cover,lin,i.uv,0.).x;
-    let tree_sh=textureSampleLevel(cover,lin,map_uv(p.xy+frame.sun.xy*11.6/max(0.22,frame.sun.z)),0.).x;
+    let local=textureSampleLevel(cover,lin,i.uv,0.);
+    let canopy=local.x;
+    let distance=length(frame.eye.xyz*metre-p);
+    let path=length(vec2f((local.z*255.-128.)/12.,local.w*7.083));
+    let gravel=noise(p.xy*4.29)*0.63+noise(p.xy*12.7)*0.37;
+    let track=(1.-smoothstep(0.44,0.879,path+gravel*0.37-0.173+noise(p.xy*0.63)*0.21))*
+        smoothstep(0.019,0.238,p.z-i.tint.y);
     let fleck=noise(p.xy*0.056)*0.55+noise(p.xy*0.197)*0.3+noise(p.xy*0.72)*0.15;
     let sand=1.-smoothstep(1.58,2.52,p.z+fleck*0.47);
     let exact=i.tint.z>0.5;
@@ -192,9 +226,10 @@ fn shade_floor(p:vec3f,n:vec3f,albedo:vec3f,ao:f32,roughness:f32,shade:f32,occl:
     }
     wet=max(wet,region.weather.z*0.74);
     let rock=max(smoothstep(0.42,0.77,b.b+0.26*(fleck-0.5)),1.-smoothstep(0.68,0.88,n.z));
-    let shade=smoothstep(0.3,0.82,canopy+b.x*0.44);
+    let stand=b.x*0.68+canopy*0.32;
+    let shade=smoothstep(0.38,0.92,stand+0.364*(fleck-0.5));
     let frost=smoothstep(0.29,0.75,b.a+fleck*0.48-0.24-(1.-n.z)*1.5);
-    let soil=select(select(3,0,shade>0.42),16,sand>0.5);
+    let soil=select(select(3,0,shade>0.37),16,sand>0.5);
     let stone=select(select(select(select(1,2,wet>0.37),17,p.z<i.tint.y-0.007),5,rock>0.31),7,frost>0.36);
     let uv=p.xy+vec2f(p.z*0.19,p.z*0.07);
     let a=sample_ground(soil,uv*select(0.5,0.317,soil==0));
@@ -202,17 +237,23 @@ fn shade_floor(p:vec3f,n:vec3f,albedo:vec3f,ao:f32,roughness:f32,shade:f32,occl:
     let mixval=mix(0.074,0.67,shade)*(1.-sand);
     let m=smoothstep(0.08,0.86,max(max(rock,frost),max(mixval,wet*(1.-sand)*0.86))+(c.h-a.h)*0.37);
     let dirt=mix(a.albedo,c.albedo,m);
-    let grass=vec3f(0.305,0.538,0.084)*mix(vec3f(0.66,0.71,0.56),vec3f(1.06,0.97,0.71),fleck);
+    let pasture=noise(p.xy*0.018+fleck)*0.52+fleck*0.48;
+    let grass=mix(vec3f(0.035,0.075,0.012),vec3f(0.148,0.214,0.04),smoothstep(0.052,0.948,pasture));
     let meadow=(1.-sand)*(1.-shade)*(1.-rock)*(1.-wet)*(1.-frost);
-    var col=mix(dirt,grass*(0.41+0.68*a.albedo.g),meadow*0.91)*(0.81+0.33*fleck)*(1.-wet*0.47);
+    let moss=shade*(0.29+0.43*fleck)*(1.-rock)*(1.-sand)*(1.-wet)*(1.-frost);
+    let open=grass*(0.664+1.018*a.albedo.g)*(0.854+0.25*gravel);
+    let stone_tint=mix(vec3f(1.),vec3f(0.673,0.781,0.881),rock);
+    let forest_color=mix(dirt*vec3f(0.809,0.838,0.747),vec3f(0.049,0.055,0.02),moss);
+    var col=mix(forest_color*stone_tint,open,meadow*0.962)*(0.764+0.36*fleck)*(1.-wet*0.417);
+    col=mix(col,vec3f(0.224,0.17,0.106)*(0.47+gravel*0.542+0.8*c.albedo.x),track*0.96);
     col*=mix(vec3f(1.),vec3f(0.86,0.75,0.63),churn);
     if p.z<i.tint.y-0.005 && sand<0.5 {
         col*=vec3f(1.63,1.76,1.65);
     }
     let xy=mix(a.normal,c.normal.yx,m);
     let detail=normalize(n+vec3f(xy,0.)*select(0.,0.72,frame.shading.x!=0u));
-    let light=forest_light(p,n,1.-smoothstep(0.03,0.98,tree_sh)*0.92);
-    let occl=1.-0.49*canopy*f32(frame.flags.z);
+    let light=forest_light(p,n,hill_light(p,distance));
+    let occl=1.-(0.248*canopy+0.24*stand)*f32(frame.flags.z);
     var rad=shade_floor(p,detail,col,mix(a.ao,c.ao,m),mix(mix(a.r,c.r,m),0.19,min(1.,film*0.84+wet*0.16)),light,occl);
     if exact {
         let reflected=reflect(normalize(p-frame.eye.xyz*metre),normalize(mix(detail,n,0.75)));
@@ -223,28 +264,71 @@ fn shade_floor(p:vec3f,n:vec3f,albedo:vec3f,ao:f32,roughness:f32,shade:f32,occl:
     if !exact && region.shore.w>0.5 && edge>0.0005{discard;}
     return finish(p,select(rad,0.5+0.5*detail,frame.flags.x==2u));
 }
-@vertex fn wild_crown(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->View{
+fn crown_face(i:u32,j:u32,axis:vec3f)->View{
     let t=instances[j];
     let uv=array<vec2f,6>(vec2f(0.,0.),vec2f(1.,0.),vec2f(0.,1.),vec2f(0.,1.),vec2f(1.,0.),vec2f(1.,1.))[i];
-    let z=1.-uv.y;
-    let eye=frame.eye.xyz*metre;
-    let look=normalize(eye-t.pos.xyz-vec3f(0.,0.,t.shape.y*0.52));
+    let centre=t.pos.xyz+vec3f(0.,0.,t.shape.y*0.52);
+    let look=normalize(axis);
     let right=normalize(cross(-look,vec3f(0.,0.,1.))+vec3f(0.00001,0.,0.));
-    let y=normalize(mix(vec3f(0.,0.,1.),cross(look,right),smoothstep(0.28,0.94,abs(look.z))));
-    let p=t.pos.xyz+vec3f(0.,0.,t.shape.y*0.5)+right*(uv.x-0.5)*t.shape.x*2.52+
-        y*(z-0.5)*(t.shape.y+0.35);
-    return View(frame.vp*vec4f(p/metre,1.),p,look,uv,vec4f(t.pos.w,t.shape.zw,0.));
+    let elevation=clamp(look.z+0.127*(t.shape.w-0.5),0.,1.);
+    let side=select(select(0u,1u,elevation>0.34),2u,elevation>0.797);
+    let angle=array<f32,3>(0.06,0.598,1.204)[side];
+    let view=normalize(vec3f(normalize(look.xy+vec2f(1.e-6))*cos(angle),sin(angle)));
+    let up=cross(view,right);
+    let span=t.shape.x;
+    let rise=max(1.13*t.shape.y*cos(angle)+1.4*span*sin(angle),2.87*span*sin(angle));
+    // Shear the vertical extent about the root. A free camera-facing
+    // rectangle makes the foot skate as the viewer changes altitude.
+    let vertical=mix(vec3f(0.,0.,1./cos(angle)),up,smoothstep(0.33,1.14,angle));
+    let p=centre+right*(uv.x-0.5)*span*2.94+vertical*(0.5-uv.y)*rise;
+    return View(frame.vp*vec4f(p/metre,1.),p,view,uv,vec4f(t.pos.w*3.+f32(side),t.shape.zw,t.shape.y));
+}
+@vertex fn wild_crown(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->View{
+    let t=instances[j];
+    return crown_face(i,j,frame.eye.xyz*metre-t.pos.xyz-vec3f(0.,0.,t.shape.y*0.52));
 }
 @fragment fn crown_color(i:View)->Lit{
-    let c=textureSample(woods,lin,i.uv,i32(i.tint.x));
-    if c.a<0.44{discard;}
-    let leaf=array<vec3f,4>(vec3f(0.074,0.156,0.034),vec3f(0.121,0.211,0.055),vec3f(0.039,0.091,0.052),vec3f(0.051,0.118,0.066))[i32(i.tint.x)/4];
-    let col=mix(vec3f(0.103,0.071,0.038),leaf*(0.68+0.59*i.tint.y)*vec3f(0.87+c.g*0.29,1.,1.+i.tint.z*0.13),c.b);
-    let st=(i.uv-vec2f(0.5,0.39))*vec2f(2.15,-2.37);
-    let n=normalize(i.n*sqrt(max(0.019,1.-dot(st,st)))+region.right.xyz*st.x+vec3f(0.,0.,st.y+0.22));
-    let s=0.16+0.84*max(0.,dot(n,frame.sun.xyz));
-    let diffuse=(vec3f(0.33,0.414,0.46)*day()+sunlight()*s*0.52)*col*(0.18+1.12*c.r);
-    return finish(i.pos,diffuse);
+    // Do not truncate an interpolated layer index: a rounding error at an
+    // edge would otherwise select pixels from two different tree species.
+    let layer=i32(round(i.tint.x));
+    // A 1x1 cutout mip would turn every summit into a row of squares.
+    // Preserve a contour even where an entire tree spans only a few pixels.
+    let grain=hash(floor(i.uv*213.)+i.tint.z*48.);
+    let c=textureSampleGrad(woods,lin,i.uv,layer,
+        clamp(dpdx(i.uv)*0.687,vec2f(-0.044),vec2f(0.044)),
+        clamp(dpdy(i.uv)*0.687,vec2f(-0.044),vec2f(0.044)));
+    if c.a<0.271+grain*0.252{discard;}
+    let family=layer/24;
+    let leaf=array<vec3f,4>(vec3f(0.06,0.101,0.034),vec3f(0.083,0.138,0.043),vec3f(0.028,0.057,0.033),vec3f(0.039,0.068,0.034))[family];
+    let q=c.xy*2.-1.;
+    let view=normalize(i.n);
+    let right=normalize(cross(-view,vec3f(0.,0.,1.)));
+    let up=cross(view,right);
+    let n=normalize(view*sqrt(max(0.012,1.-dot(q,q)))+right*q.x+up*q.y);
+    let l=frame.sun.xyz;
+    let silhouette=(i.uv-vec2f(0.5,0.364))*vec2f(2.55,-2.61);
+    let macro_n=normalize(n*0.44+view*0.36+right*silhouette.x+up*silhouette.y);
+    let fine=vec2f(grain,hash(floor(i.uv*171.)+i.tint.y*31.))-0.5;
+    let blade=normalize(n+0.98*(fine.x*right+fine.y*up));
+    let nl=mix(dot(blade,l),dot(macro_n,l),0.43);
+    let height=0.98-i.uv.y;
+    let tone=mix(vec3f(0.77,0.83,0.91),vec3f(1.22,1.13,0.98),i.tint.y);
+    let albedo=select(leaf*tone,vec3f(0.064,0.042,0.027),c.z<0.083);
+    let neighbourhood=textureSampleLevel(cover,lin,map_uv(i.pos.xy+l.xy*4.2),0.);
+    let above=i.tint.w*(height+0.21+0.21*view.z);
+    let gap=smoothstep(-3.,8.,neighbourhood.g*36.-above);
+    let transmission=landscape_light(i.pos+l*(i.tint.w*0.192),1.-gap*0.89);
+    let exposed=(1.-0.42*gap)*(0.08+0.92*transmission);
+    let canopy=mix(0.15,1.,smoothstep(0.07,0.83,height+view.z*0.39));
+    let sky=vec3f(0.259,0.312,0.414)*day()*(0.66+canopy*0.76);
+    let forward=max(0.,dot(-l,view));
+    let scatter=0.048+0.096*max(0.,dot(-n,l))+0.136*forward*forward;
+    let sun=sunlight()*(0.641*max(0.,nl)+scatter)*exposed;
+    let variation=select(0.415,(0.169+1.235*c.z)*(0.59+0.846*grain),c.z>0.083);
+    let gloss=pow(max(0.,dot(blade,normalize(l+view))),17.);
+    let shine=sunlight()*exposed*(0.029+0.089*forward)*gloss;
+    let col=((sky+sun)*albedo+shine)*variation*(0.391+canopy*0.702);
+    return finish(i.pos,col);
 }
 @vertex fn wild_sky(@builtin(vertex_index)i:u32)->@builtin(position) vec4f{
     return vec4f(array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.))[i],1.,1.);

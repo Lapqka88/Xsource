@@ -2,13 +2,16 @@
 //! share the same world coordinates in the simulation. Only the VP is in HU.
 mod bank;
 mod canopy;
+mod impostor;
 mod light;
 mod meadow;
 mod mesh;
 mod plants;
 mod scans;
+mod sprigs;
 #[cfg(test)]
 mod tests;
+mod timber;
 use super::{
     Format, HDR, MOTION, Res, Stats, coast::Frame, color_clear, depth, geometry::buffer, pipeline,
 };
@@ -51,7 +54,7 @@ struct Meta {
     weather: [f32; 4],
     sky: [f32; 4],
     shore: [f32; 4],
-    cascade: [[[f32; 4]; 4]; 2],
+    cascade: [[[f32; 4]; 4]; 4],
 }
 
 fn field(d: &Device, q: &Queue, w: &Landscape) -> [TextureView; 3] {
@@ -108,7 +111,23 @@ fn field(d: &Device, q: &Queue, w: &Landscape) -> [TextureView; 3] {
         4,
     );
     drop(chemistry);
-    let mut cover = vec![0u8; side * side];
+    // R is skylight obstruction and G is the crown envelope in metres.
+    // Signed lateral offset / distance beyond the two ends of the path
+    // are interpolated separately, allowing sub-texel widths in the shader.
+    let mut cover = vec![[0u8, 0, 255, 255]; side * side];
+    if !w.config.legacy {
+        for (row, line) in cover.chunks_mut(side).enumerate() {
+            let crossing = w.config.path_crossing(row as f32 * w.step - w.extent());
+            if crossing.y > 6. {
+                continue;
+            }
+            for (x, pixel) in line.iter_mut().enumerate() {
+                pixel[2] =
+                    ((x as f32 * w.step - w.extent() - crossing.x) * 12. + 128.).round() as u8;
+                pixel[3] = (crossing.y * 36.).round() as u8;
+            }
+        }
+    }
     for t in &w.trees {
         let p = (t.pos.truncate() + Vec2::splat(w.extent())) / w.step;
         let r = (t.width * 1.17 / w.step).max(0.78);
@@ -116,11 +135,21 @@ fn field(d: &Device, q: &Queue, w: &Landscape) -> [TextureView; 3] {
             for x in (p.x - r) as usize..=((p.x + r) as usize).min(side - 1) {
                 let shade = 1. - Vec2::new(x as f32, y as f32).distance_squared(p) / (r * r);
                 let b = &mut cover[y * side + x];
-                *b = (*b).max((shade * 298.) as u8);
+                if shade > 0. {
+                    b[0] = b[0].saturating_add((shade * 218.) as u8);
+                    let h =
+                        t.pos.z - w.grid[y * side + x].h + t.height * (0.62 + 0.38 * shade.sqrt());
+                    b[1] = b[1].max((h * 7.) as u8);
+                }
             }
         }
     }
-    let canopy = create("Light through the canopy", Format::R8Unorm, &cover, 1);
+    let canopy = create(
+        "Light through the canopy",
+        Format::Rgba8Unorm,
+        bytemuck::cast_slice(&cover),
+        4,
+    );
     [height, biome, canopy]
 }
 
@@ -129,6 +158,7 @@ pub(super) struct Valley {
     maps: scans::Materials,
     fields: [TextureView; 3],
     crowns: TextureView,
+    sprigs: TextureView,
     config: Buffer,
     items: Buffer,
     mesh: Buffer,
@@ -176,9 +206,12 @@ impl Valley {
             .and_then(|v| v.shapes.clone())
             .or_else(|| mesh::Shapes::new(d));
         let fields = field(d, q, &world);
+        let sprigs = old
+            .map(|v| v.sprigs.clone())
+            .unwrap_or_else(|| sprigs::texture(d, q));
         let crowns = old
             .map(|v| v.crowns.clone())
-            .unwrap_or_else(|| canopy::texture(d, q));
+            .unwrap_or_else(|| impostor::texture(d, q));
         let (mesh, ranges) = mesh(d);
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Valley"),
@@ -191,7 +224,7 @@ impl Valley {
             Usage::UNIFORM | Usage::COPY_DST,
             &[Meta::zeroed()],
         );
-        let count = world.tiles.len() * 2 + world.trees.len() + 256;
+        let count = world.tiles.len() * 3 + world.trees.len() + 256;
         let items = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Outdoor instances"),
             size: (count * size_of::<Item>()) as u64,
@@ -209,6 +242,7 @@ impl Valley {
             maps,
             fields,
             crowns,
+            sprigs,
             config,
             items,
             mesh,
@@ -280,7 +314,7 @@ impl Valley {
                 eye,
                 inside: &inside,
                 alpha: sim.map_or(1., |s| s.interpolation_alpha()),
-                sun: shadows.then_some(matrices),
+                sun: shadows.then_some([matrices[0], matrices[1]]),
             };
             list.nearby();
             self.herbs.gather(&mut list);
@@ -307,13 +341,18 @@ impl Valley {
         let mut ground: [Vec<Item>; 7] = Default::default();
         let mut liquid: [Vec<Item>; 7] = Default::default();
         bank::Bank::tiles(shore, &mut ground, &mut liquid);
-        let mut stands = Vec::new();
+        let mut stands = light::Casters::default();
         for (i, tile) in w.tiles.iter().enumerate() {
             let center = tile.center.extend((tile.min_h + tile.max_h) * 0.5 + 7.);
             let delta = center - eye;
-            if !(shadows && delta.length_squared() < 129. * 129.)
-                && !inside(delta, 31. + (tile.max_h - tile.min_h) * 0.5)
-            {
+            let radius = 37. + (tile.max_h - tile.min_h) * 0.5;
+            let draw = (shadows && delta.length_squared() < 129. * 129.) || inside(delta, radius);
+            let tier = if shadows {
+                light::Tier::from_bounds(&matrices, center, radius)
+            } else {
+                light::Tier::Beyond
+            };
+            if !draw && tier == light::Tier::Beyond {
                 continue;
             }
             let distance = delta.length();
@@ -330,28 +369,36 @@ impl Valley {
                 pos: [origin.x, origin.y, (1 << lod) as f32, TILE as f32],
                 shape: [0.; 4],
             };
-            ground[lod].push(record);
-            if tile.min_h < w.at(tile.center).water + 2.7 {
-                liquid[lod].push(record);
+            stands.ground(tier, record);
+            if draw {
+                ground[lod].push(record);
+                if tile.min_h < w.at(tile.center).water + 2.7 {
+                    liquid[lod].push(record);
+                }
             }
             for tree in w.trees_in(i) {
-                if self.shapes.is_some()
-                    && (tree.pos.distance_squared(eye) <= plants::GEOMETRY_END.powi(2)
-                        || forest.is_some_and(|s| s.moved.contains_key(&tree.id)))
-                {
+                if forest.is_some_and(|s| s.moved.contains_key(&tree.id)) {
                     continue;
                 }
-                if !inside(
-                    tree.pos + Vec3::Z * (tree.height * 0.5) - eye,
-                    tree.height * 0.73,
-                ) {
+                let visible = draw
+                    && (self.shapes.is_none()
+                        || tree.pos.distance_squared(eye) > plants::GEOMETRY_END.powi(2))
+                    && inside(
+                        tree.pos + Vec3::Z * (tree.height * 0.5) - eye,
+                        tree.height * 0.78,
+                    );
+                if !visible && tier == light::Tier::Beyond {
                     continue;
                 }
-                let variant = tree.kind as u32 * 4 + (tree.id.wrapping_mul(2654435761) >> 30);
-                stands.push(Item {
-                    pos: tree.pos.extend(variant as f32).to_array(),
-                    shape: [tree.width, tree.height, tree.random(41), tree.random(96)],
-                });
+                let variant = tree.architecture().expect("standing tree");
+                stands.crown(
+                    tier,
+                    visible,
+                    Item {
+                        pos: tree.pos.extend(variant as f32).to_array(),
+                        shape: [tree.width, tree.height, tree.random(41), tree.random(96)],
+                    },
+                );
             }
         }
         let mut data = Vec::new();
@@ -369,8 +416,8 @@ impl Valley {
         };
         let terrain = collect(ground);
         let streams = collect(liquid);
-        let base = data.len() as u32;
-        data.extend(stands);
+        let base = data.len();
+        let layers = stands.finish(&mut data);
         q.write_buffer(&self.items, 0, bytemuck::cast_slice(&data));
         let size = targets.internal_size;
         if self.opaque.as_ref().is_none_or(|(s, ..)| *s != size) {
@@ -415,6 +462,7 @@ impl Valley {
         resources.push(Res::TextureView(z));
         resources.push(self.bank.buffer.as_entire_binding());
         resources.push(self.meadow.instances.as_entire_binding());
+        resources.push(Res::TextureView(&self.sprigs));
         let group = |pipe: &RenderPipeline, bindings: &[u32]| {
             let entries = bindings
                 .iter()
@@ -430,6 +478,25 @@ impl Valley {
             })
         };
         if shadows && let Some(shapes) = &self.shapes {
+            for k in 0..2 {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Woodland skyline"),
+                    depth_stencil_attachment: depth(&self.sun.depth[k + 2]),
+                    ..Default::default()
+                });
+                let land = &self.sun.terrain[k + 2];
+                pass.set_pipeline(land);
+                pass.set_bind_group(0, &group(land, &[1, 2, 3]), &[]);
+                pass.set_index_buffer(self.mesh.slice(..), wgpu::IndexFormat::Uint32);
+                if k == 1 {
+                    pass.draw_indexed(self.ranges[2].clone(), 0, layers.terrain[1].clone());
+                }
+                pass.draw_indexed(self.ranges[4].clone(), 0, layers.terrain[0].clone());
+                let canopy = &self.sun.canopy[k];
+                pass.set_pipeline(canopy);
+                pass.set_bind_group(0, &group(canopy, &[0, 1, 2, 10, 11]), &[]);
+                pass.draw(0..6, layers.shadow[k].clone());
+            }
             for (k, set) in [near, far].into_iter().enumerate() {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Sun through branches"),
@@ -448,7 +515,7 @@ impl Valley {
                 }
                 pass.set_pipeline(flora);
                 pass.set_index_buffer(shapes.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_bind_group(0, &group(flora, &[0, 1, 6, 10, 12, 13, 14, 17]), &[]);
+                pass.set_bind_group(0, &group(flora, &[0, 1, 6, 10, 12, 13, 14, 17, 26]), &[]);
                 for b in set {
                     pass.draw_indexed(b.indices, 0, b.instances);
                 }
@@ -468,7 +535,7 @@ impl Valley {
             ..Default::default()
         });
         let mut draws = 2;
-        let mut triangles = 1 + 2 * (data.len() - base as usize);
+        let mut triangles = 1 + 2 * layers.visible.len();
         p.set_index_buffer(self.mesh.slice(..), wgpu::IndexFormat::Uint32);
         p.set_pipeline(&self.earth);
         p.set_bind_group(
@@ -482,8 +549,8 @@ impl Valley {
             p.draw_indexed(indices, 0, instances);
         }
         p.set_pipeline(&self.trees);
-        p.set_bind_group(0, &group(&self.trees, &[0, 1, 2, 10, 11]), &[]);
-        p.draw(0..6, base..data.len() as u32);
+        p.set_bind_group(0, &group(&self.trees, &[0, 1, 2, 5, 10, 11, 20, 21]), &[]);
+        p.draw(0..6, layers.visible.clone());
         let mut count = 0;
         if let Some(shapes) = &self.shapes {
             p.set_index_buffer(shapes.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -493,7 +560,7 @@ impl Valley {
                 &group(
                     &self.solid,
                     &[
-                        0, 1, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+                        0, 1, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 26,
                     ],
                 ),
                 &[],
@@ -559,7 +626,7 @@ impl Valley {
             p.draw_indexed(indices, 0, instances);
         }
         *stats = Stats {
-            visible: data.len() + count,
+            visible: base + layers.visible.len() + count,
             total: w.trees.len() + w.tiles.len() * 2 + count,
             triangles,
             draws,
