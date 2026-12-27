@@ -32,6 +32,7 @@ pub struct CoastInput {
     pub wind: bool,
     pub thermal: bool,
     pub refill: bool,
+    pub sample: bool,
 }
 
 impl CoastInput {
@@ -57,6 +58,7 @@ impl CoastInput {
         self.wind ^= other.wind;
         self.thermal ^= other.thermal;
         self.refill |= other.refill;
+        self.sample |= other.sample;
     }
 
     pub(in crate::sim) fn held(self) -> Self {

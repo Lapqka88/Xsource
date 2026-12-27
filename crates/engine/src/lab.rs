@@ -15,4 +15,7 @@ pub use mixture::Mixture;
 mod plume;
 pub use plume::{Cinder, Hotspot, MAX_CINDERS, MAX_PARCELS, Parcel, Plume};
 mod camp;
+mod transfer;
 pub use camp::{Camp, Drop, Panel, Selection};
+pub(crate) use transfer::Impact;
+pub use transfer::LiquidBudget;

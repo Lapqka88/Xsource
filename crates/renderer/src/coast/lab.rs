@@ -26,7 +26,7 @@ fn state(p: &Patch) -> [f32; 4] {
     [
         p.temp_c,
         p.integrity(),
-        p.saturation(),
+        (p.saturation() + 0.93 * p.oil_fraction()).min(1.),
         (p.output.ember_w / (p.area_m2 * 173_000.)).min(1.),
     ]
 }
@@ -175,9 +175,15 @@ impl Materials {
         }
         for a in &camp.drops {
             records.push([
-                a.p.extend((a.kg * 0.000239).cbrt()).to_array(),
+                a.p.extend(0.54 * (a.liquid.volume_m3() * 0.239).cbrt())
+                    .to_array(),
                 a.v.extend(a.age).to_array(),
-                [-2., 0., 0., 0.],
+                [
+                    -2.,
+                    a.liquid.oil_kg / a.liquid.mass_kg().max(1e-8),
+                    a.liquid.salt_kg / a.liquid.mass_kg().max(1e-8),
+                    0.,
+                ],
             ]);
         }
         let eye = xsource::sim::units::to_meters(sim.camera(63.).pos);

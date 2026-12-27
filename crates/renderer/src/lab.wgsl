@@ -206,7 +206,8 @@ fn pool_level(id:u32,uv:vec2f)->f32{
     let uv=i.clip.xy/frame.screen.xy;
     let v=normalize(frame.eye.xyz*meter-i.pos);
     let brine=clamp((fluid.y-1000.)/200.,0.,1.);
-    let oil=smoothstep(0.,0.004,fluid.x);
+    let film=fluid.x/max(0.00001,field[id+1u].x*field[id+1u].y);
+    let oil=1.-exp(-film*235.);
     let step=vec2f(0.012,0.);
     let size=field[id+1u].xy;
     let x=pool_level(id,i.st-step)-pool_level(id,i.st+step);
@@ -220,7 +221,7 @@ fn pool_level(id:u32,uv:vec2f)->f32{
     if raw_z(off)<i.clip.z {off=uv;}
     let src=textureSampleLevel(backdrop,filtering,off,0.).rgb;
     let dye=mix(mix(vec3f(0.072,0.432,0.493),vec3f(0.19,0.43,0.343),brine),vec3f(0.556,0.207,0.009),oil);
-    let transmit=mix(src,dye*(0.09+0.66*daytime()),1.-exp(-travel*(1.7+oil*4.15+brine)));
+    let transmit=mix(src,dye*(0.09+0.66*daytime()),1.-exp(-travel*(1.7+brine)-min(travel,film)*35.));
     let sheen=reflect(-v,n);
     let fres=0.042+0.927*pow(1.-max(0.,dot(v,n)),5.);
     let spec=pow(max(0.,dot(sheen,frame.sun.xyz)),892.)*sun_shadow(i.pos,n);

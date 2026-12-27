@@ -1,5 +1,8 @@
 //! Material systems for authored objects at the shore.
-use super::{Basin, Environment, Fabric, GrabPoint, Hotspot, Liquid, Plume, Sheet, Timber};
+use super::{
+    Basin, Environment, Fabric, GrabPoint, Hotspot, Liquid, LiquidBudget, Mixture, Plume, Sheet,
+    Timber,
+};
 use crate::{Scene, Vec2, Vec3, io::prop_f32, rotation, sim::units::to_meters};
 use serde::{Deserialize, Serialize};
 
@@ -13,9 +16,9 @@ pub struct Panel {
 pub struct Drop {
     pub p: Vec3,
     pub v: Vec3,
-    pub kg: f32,
+    pub liquid: Mixture,
     pub age: f32,
-    pub spent: bool,
+    pub last: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -42,10 +45,11 @@ pub struct Camp {
     pub wind: Vec3,
     pub flowing: bool,
     pub heating: bool,
-    pub input_kg: f64,
-    pub spray_to_ground_kg: f64,
-    pub spray_to_tanks_kg: f64,
-    pub extracted_kg: f64,
+    pub budget: LiquidBudget,
+    pub flask: Mixture,
+    pub use_flask: bool,
+    pub overflow_kg: f64,
+    pub flood_kg: f64,
     pub stock_kg: f32,
     pub tick: u64,
 }
@@ -122,23 +126,6 @@ impl Camp {
         (!camp.panels.is_empty() || !camp.logs.is_empty() || !camp.tanks.is_empty()).then_some(camp)
     }
 
-    pub fn water_error_kg(&self) -> f64 {
-        let wet: f64 = self
-            .panels
-            .iter()
-            .map(|p| p.cloth.water_kg() + p.cloth.water_lost_kg)
-            .sum::<f64>()
-            + self
-                .logs
-                .iter()
-                .map(|p| p.water_kg() + p.vapor_kg)
-                .sum::<f64>();
-        let jet: f64 = self.drops.iter().map(|p| p.kg as f64).sum();
-        wet + jet + self.spray_to_ground_kg + self.spray_to_tanks_kg
-            - self.input_kg
-            - self.extracted_kg
-    }
-
     pub fn select(&mut self, eye: Vec3, dir: Vec3, visible: Option<Selection>) {
         let mut hit = visible;
         let mut range = visible.map_or(4.3, |h| h.distance);
@@ -187,126 +174,6 @@ impl Camp {
         }
     }
 
-    pub fn spray(&mut self, eye: Vec3, dir: Vec3, dt: f32) {
-        let dist = self.focus.map_or(3., |s| s.distance).max(0.28);
-        let target = eye + dir * dist;
-        let right = dir.cross(Vec3::Z).normalize_or_zero();
-        let muzzle = eye + dir * 0.18 + right * 0.084 - Vec3::Z * 0.086;
-        let delta = target - muzzle;
-        let time = (delta.length() / 7.8).max(0.036);
-        for i in 0..4 {
-            let kg = (dt * 0.136).min(self.stock_kg);
-            if kg <= 0. || self.drops.len() >= 512 {
-                break;
-            }
-            let a = (self.tick * 4 + i) as f32 * 2.399963;
-            let u = Vec2::from_angle(a) * (0.045 + 0.22 * (a * 0.157).cos().abs());
-            let v = delta / time + Vec3::Z * (4.905 * time + u.y) + right * u.x;
-            self.input_kg += kg as f64;
-            self.stock_kg -= kg;
-            self.drops.push(Drop {
-                p: muzzle,
-                v,
-                kg,
-                age: 0.,
-                spent: false,
-            });
-        }
-    }
-
-    pub fn process_drops(
-        &mut self,
-        dt: f32,
-        mut surface: impl FnMut(Vec2) -> f32,
-        mut drain: impl FnMut(Vec2, f32),
-    ) {
-        let bounds: Vec<_> = self.panels.iter().map(|p| p.cloth.bounds()).collect();
-        self.drops.retain_mut(|jet| {
-            let previous = jet.p;
-            let step = jet.v * dt - Vec3::Z * (4.905 * dt * dt);
-            jet.v.z -= 9.81 * dt;
-            jet.p += step;
-            jet.age += dt;
-            if !jet.spent {
-                let r = step.length();
-                let dir = step.normalize_or_zero();
-                let mut closest = r;
-                let mut target = None;
-                for (i, panel) in self.panels.iter().enumerate() {
-                    let (lo, hi) = bounds[i];
-                    if jet.p.max(previous).cmplt(lo).any() || jet.p.min(previous).cmpgt(hi).any() {
-                        continue;
-                    }
-                    if let Some((t, _)) = panel.cloth.ray(previous, dir, closest) {
-                        closest = t;
-                        target = Some((true, i));
-                    }
-                }
-                for (i, wood) in self.logs.iter().enumerate() {
-                    let origin = wood.rotation.inverse() * (previous - wood.center);
-                    let d = wood.rotation.inverse() * dir;
-                    // Clip the swept parcel against a finite local cylinder.
-                    let h = wood.half;
-                    if origin.x.abs() > h.x + r
-                        || origin.y.abs() > h.y + r
-                        || origin.z.abs() > h.z + r
-                    {
-                        continue;
-                    }
-                    let p = Vec2::new(origin.y / h.y, origin.z / h.z);
-                    let v = Vec2::new(d.y / h.y, d.z / h.z);
-                    let a = v.length_squared();
-                    let b = p.dot(v);
-                    let c = p.length_squared() - 1.;
-                    let disc = b * b - a * c;
-                    if disc < 0. {
-                        continue;
-                    }
-                    let t = if c <= 0. {
-                        0.
-                    } else {
-                        (-b - disc.sqrt()) / a.max(1e-8)
-                    };
-                    if t >= 0. && t < closest && (origin.x + d.x * t).abs() <= h.x {
-                        closest = t;
-                        target = Some((false, i));
-                    }
-                }
-                if let Some((panel, i)) = target {
-                    jet.p = previous + dir * closest;
-                    let used = if panel {
-                        self.panels[i].cloth.soak(jet.p, 0.136, jet.kg, 18.)
-                    } else {
-                        self.logs[i].soak(jet.p, 0.133, jet.kg, 18.)
-                    };
-                    jet.kg = (jet.kg - used).max(0.);
-                    jet.spent = true;
-                    jet.v = jet.v * -0.056 - Vec3::Z * 0.36;
-                    if jet.kg < 1e-9 {
-                        return false;
-                    }
-                }
-            }
-            for b in &mut self.tanks {
-                let p = jet.p.truncate();
-                let h = b.surface(p);
-                if b.contains(p) && jet.p.z <= h && previous.z >= h - 0.01 {
-                    b.add(Liquid::Water, jet.kg as f64 * 0.001);
-                    b.excite(p, jet.v * jet.kg);
-                    self.spray_to_tanks_kg += jet.kg as f64;
-                    return false;
-                }
-            }
-            let p = jet.p.truncate();
-            if jet.p.z < surface(p) || jet.age > 3. {
-                self.spray_to_ground_kg += jet.kg as f64;
-                drain(p, jet.kg);
-                return false;
-            }
-            true
-        });
-    }
-
     pub fn thermal_step(
         &mut self,
         dt: f32,
@@ -353,7 +220,8 @@ impl Camp {
         }
         self.air.advance(dt, wind, surface);
         for panel in &mut self.panels {
-            panel.cloth.exchange(env, wind, dt);
+            let out = panel.cloth.exchange(env, wind, dt);
+            self.budget.oil_gas_kg += f64::from(out.oil_gas_kg);
             for (i, n) in panel.cloth.nodes.iter().enumerate() {
                 if n.patch.temp_c > 87. {
                     self.air.release(
@@ -367,7 +235,8 @@ impl Camp {
             }
         }
         for log in &mut self.logs {
-            log.exchange(env, wind, dt, &under_water);
+            let out = log.exchange(env, wind, dt, &under_water);
+            self.budget.oil_gas_kg += f64::from(out.oil_gas_kg);
             for (i, node) in log.skin.iter().enumerate() {
                 if node.temp_c > 87. {
                     let p = log.point(i);

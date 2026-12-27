@@ -38,6 +38,7 @@ pub fn read_actions(i: &egui::InputState, input: &mut xsource::sim::PlayerInput)
         wind: pressed(Key::J),
         thermal: pressed(Key::K),
         refill: pressed(Key::N),
+        sample: pressed(Key::I),
     };
     for (slot, key) in [
         Key::Num1,
@@ -96,6 +97,15 @@ fn draw_materials(p: &Painter, view: Rect, scene: &Scene, camp: &xsource::lab::C
                 patch.saturation() * 100.,
                 patch.integrity() * 100.
             );
+            if patch.oil_kg > 1e-7 || patch.salt_kg > 1e-7 {
+                value = format!(
+                    "{:.0} °C   Влага {:.0}%   Соль {:.0} г/м²   Масло {:.0}%",
+                    patch.temp_c,
+                    patch.saturation() * 100.,
+                    patch.salt_kg * 1000. / patch.area_m2,
+                    patch.oil_fraction() * 100.
+                );
+            }
         } else if let Some(t) = camp.tanks.iter().find(|t| t.entity == hit.entity) {
             name = &e.name;
             value = format!(
@@ -124,7 +134,7 @@ fn draw_materials(p: &Painter, view: Rect, scene: &Scene, camp: &xsource::lab::C
     {
         let width = (view.width() - 28.).clamp(236., 319.);
         let at = view.left_top() + egui::vec2(16., 16.);
-        let h = if help { 146. } else { 82. };
+        let h = if help { 168. } else { 82. };
         let bg = Rect::from_min_size(at, egui::vec2(width, h));
         p.rect_filled(bg, 10., Color32::from_rgba_unmultiplied(13, 22, 27, 210));
         let line = |x: f32, y: f32, text: &str, sz: f32, c: Color32| {
@@ -144,7 +154,7 @@ fn draw_materials(p: &Painter, view: Rect, scene: &Scene, camp: &xsource::lab::C
             name
         };
         line(13., 17., meter, 14.4, accent);
-        let water = format!("{:.1} л", camp.stock_kg);
+        let water = format!("{:.1} л", camp.nozzle_litres());
         line(
             width - 54.,
             17.,
@@ -162,7 +172,7 @@ fn draw_materials(p: &Painter, view: Rect, scene: &Scene, camp: &xsource::lab::C
         line(
             13.,
             62.,
-            "C   нагрев       Z   вода       H   управление",
+            &format!("C   нагрев      Z   {}     H   помощь", camp.nozzle_name()),
             px,
             hint,
         );
@@ -174,16 +184,11 @@ fn draw_materials(p: &Painter, view: Rect, scene: &Scene, camp: &xsource::lab::C
                 px,
                 hint,
             );
+            line(13., 106., "J   ветер       K   тепловизор", px, hint);
+            line(13., 128., "I   из чаши        N   чистая вода", px, hint);
             line(
                 13.,
-                106.,
-                "J   ветер       K   тепловизор       N   долить",
-                px,
-                hint,
-            );
-            line(
-                13.,
-                128.,
+                150.,
                 "F5   запомнить       F9   восстановить",
                 px,
                 hint,

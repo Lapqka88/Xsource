@@ -139,7 +139,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -893,10 +893,9 @@ impl eframe::App for PlayerApp {
 fn main() -> Result<()> {
     let args = parse_args()?;
     let (project, mut scene, level_idx, mounted_maps) = discover_initial(&args)?;
-    ensure!(
-        args.take.is_none() || args.coast,
-        "Для воспроизведения опыта добавьте --coast"
-    );
+    if let Some(take) = args.take {
+        take.check_scene(&scene).map_err(anyhow::Error::msg)?;
+    }
     ensure!(
         (!args.surge && args.sun.is_none() && args.game.is_none())
             || xsource::coast::is_beach(&scene),

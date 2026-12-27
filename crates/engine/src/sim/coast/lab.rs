@@ -3,23 +3,98 @@ use super::Coast;
 use crate::{
     Quat, Vec2, Vec3,
     coast::{Ground, Sea},
-    lab::{FabricContact, GrabPoint, Patch, Selection},
+    lab::{Basin, FabricContact, GrabPoint, Impact, Mixture, Patch, Selection},
     sim::{FIXED_STEP, PlayerInput, PropBody, rigid::RigidWorld},
 };
 
-fn wick_sea(water: &mut Sea, pos: Vec3, patch: &mut Patch, dt: f32) -> f32 {
-    let p = pos.truncate();
-    let sample = water.sample(p);
-    if sample.depth < 0.0001 || pos.z > sample.surface || !Ground::contains(p) {
-        return 0.;
+fn wick(water: &mut Sea, tanks: &mut [Basin], pos: Vec3, patch: &mut Patch, dt: f32) -> Mixture {
+    let amount = patch.free_kg() * (dt * 14.).min(1.);
+    if amount < 1e-8 {
+        return Mixture::default();
     }
-    let amount = (patch.holding_kg() - patch.water_kg).max(0.) * (dt * 14.).min(1.);
-    let taken = -water.add_water(p, -0.001 * amount) * 1000.;
-    let held = patch.absorb(taken, 17.);
-    if taken > held {
-        water.add_water(p, (taken - held) * 0.001);
+    if let Some(tank) = tanks
+        .iter_mut()
+        .find(|t| t.contains(pos.truncate()) && pos.z >= t.bottom.z)
+    {
+        // Use the densest possible fraction to keep the request within capacity.
+        let mut liquid = tank.withdraw(f64::from(amount) / 1200., Some(pos));
+        let held = patch.retain(liquid, 18.);
+        liquid.remove(held);
+        if liquid.mass_kg() > 0. {
+            tank.receive(liquid);
+        }
+        return held;
+    }
+    let mut liquid = water.withdraw(pos, amount);
+    let held = patch.retain(liquid, 17.);
+    liquid.remove(held);
+    if liquid.mass_kg() > 0. {
+        water.add_mixture(pos.truncate(), liquid);
     }
     held
+}
+
+/// Exchange through the open rim only. The overflowing top phase falls
+/// back onto the shore on the downhill side, including displaced oil.
+fn exchange_rim(water: &mut Sea, tank: &mut Basin, dt: f32) -> (f64, f64) {
+    let rim = tank.bottom.z + tank.size.z;
+    let center = tank.bottom.truncate();
+    let mut lowest = f32::MAX;
+    let mut out = center;
+    let mut entered = 0.;
+    let mut jet = Vec2::Y;
+    for dir in [Vec2::Y, Vec2::NEG_Y, Vec2::X, Vec2::NEG_X] {
+        let p = center + dir * (tank.size.truncate() * 0.5 + Vec2::splat(0.085));
+        if !Ground::contains(p) {
+            continue;
+        }
+        let s = water.sample(p);
+        let pressure = s.surface - 0.037 * s.velocity.dot(dir);
+        if pressure < lowest {
+            lowest = pressure;
+            out = p;
+            jet = dir;
+        }
+        let head = (s.surface - rim).min(s.depth);
+        if head <= 0.001 {
+            continue;
+        }
+        let width = (tank.size.truncate() * dir.perp()).length();
+        // A drowned rim is not a one-way source. Fill the actual free
+        // volume, then admit only the cross-flow that can leave this step.
+        let free = (tank.size.element_product() - tank.displaced_m3 - tank.volume() as f32).max(0.);
+        let approach = (-s.velocity.dot(dir)).max(0.);
+        let flush = (width * head.min(0.061) * approach * dt * 130.).min(0.19);
+        let pending = Mixture::from_volumes(tank.spill).mass_kg();
+        let limit = (free * 880. + flush - pending).max(0.);
+        let kg = (1660. * width * head.powf(1.5) * dt).min(0.64).min(limit);
+        if kg < 1e-6 {
+            continue;
+        }
+        let incoming = water.withdraw_surface(p, kg);
+        tank.receive(incoming);
+        tank.excite(
+            center + dir * tank.size.truncate() * 0.42,
+            s.velocity.extend(-0.25) * incoming.mass_kg(),
+        );
+        entered += f64::from(incoming.mass_kg());
+    }
+    let mut excess = Mixture::from_volumes(tank.spill);
+    if excess.mass_kg() <= 0. || !Ground::contains(out) {
+        return (entered, 0.);
+    }
+    // Limit a large displacement to a train of parcels to avoid a tall
+    // artificial water spike above one surface cell.
+    let packet = excess.take(0.84);
+    let accepted = water.add_mixture(out, packet);
+    let ratio = (f64::from(accepted.mass_kg())
+        / f64::from(Mixture::from_volumes(tank.spill).mass_kg()))
+    .min(1.);
+    for amount in &mut tank.spill {
+        *amount *= 1. - ratio;
+    }
+    water.disturb(out, 0.17, jet * (accepted.mass_kg() * 0.81), 0.29);
+    (entered, f64::from(accepted.mass_kg()))
 }
 
 impl Coast {
@@ -40,8 +115,19 @@ impl Coast {
             }),
         );
         if key.refill {
+            camp.use_flask = false;
             camp.stock_kg = 8.;
             hand.note("Запас воды пополнен   ·   8 л");
+        }
+        if key.sample {
+            if camp.focus.is_some_and(|h| camp.fill_flask(h)) {
+                hand.note("Колба выбрана   ·   Z распылить");
+            } else if camp.flask.mass_kg() > 0. {
+                camp.use_flask = true;
+                hand.note("Снова выбрана колба");
+            } else {
+                hand.note("Наведите на жидкость в чаше");
+            }
         }
         if key.wind {
             camp.gust = !camp.gust;
@@ -53,12 +139,12 @@ impl Coast {
         }
         camp.infrared ^= key.thermal;
         camp.heating = key.heat && !key.hose;
-        camp.flowing = key.hose && camp.stock_kg > 0.;
+        camp.flowing = key.hose && camp.nozzle_litres() > 0.;
         if key.hose {
             if camp.flowing {
                 camp.spray(eye, dir, FIXED_STEP);
             } else {
-                hand.note("Вода закончилась   ·   N пополнить запас");
+                hand.note("Пусто   ·   I взять пробу   ·   N чистая вода");
             }
         } else if key.heat
             && let Some(hit) = camp.focus
@@ -168,6 +254,7 @@ impl Coast {
                 v.fraction = sample.fraction;
                 v.wet = v.wet.max(0.9 * sample.fraction);
                 v.waterline_m = tank.level();
+                self.moisture[p.entity].expose(*b.position(), v, Vec2::ZERO, Vec2::ZERO, 0.);
                 let velocity = b.linvel();
                 let lift = Vec3::Z * sample.buoyancy_n.min(90. * p.mass_kg);
                 let drag = sample
@@ -201,12 +288,81 @@ impl Coast {
             }
         };
         let mut draining = Vec::new();
-        camp.process_drops(dt, surface, |p, k| draining.push((p, k)));
-        for (p, kg) in draining {
-            if Ground::contains(p) {
-                water.add_water(p, kg * 0.001);
-                water.disturb(p, 0.12, Vec2::ZERO, 0.16);
+        let mut splashes = Vec::new();
+        if !camp.drops.is_empty() {
+            // Cache broad phase bounds once per tick, then intersect only the
+            // real Rapier shapes reached by each droplet, including end caps.
+            let mut colliders = Vec::with_capacity(props.len());
+            for p in props.iter() {
+                let b = &world.bodies[p.handle];
+                if !b.is_enabled() {
+                    continue;
+                }
+                for &handle in b.colliders() {
+                    let c = &world.colliders[handle];
+                    if !c.is_sensor() {
+                        colliders.push((p.entity, c.compute_aabb(), c));
+                    }
+                }
             }
+            let trace = |from: Vec3, dir: Vec3, limit: f32| {
+                use rapier3d::parry::query::{Ray, RayCast};
+                let ray = Ray::new(from, dir);
+                let mut closest = limit;
+                let mut target = None;
+                for &(entity, ref aabb, c) in &colliders {
+                    if !aabb.intersects_local_ray(&ray, closest) {
+                        continue;
+                    }
+                    if let Some(h) =
+                        c.shape()
+                            .cast_ray_and_get_normal(c.position(), &ray, closest, false)
+                    {
+                        closest = h.time_of_impact;
+                        target = Some(Impact {
+                            entity,
+                            distance: closest,
+                            normal: h.normal,
+                        });
+                    }
+                }
+                target
+            };
+            camp.process_drops(
+                dt,
+                surface,
+                trace,
+                |s| splashes.push(s),
+                |p, m, v| draining.push((p, m, v)),
+            );
+        }
+        for splash in splashes {
+            if let Ok(i) = props.binary_search_by_key(&splash.entity, |p| p.entity) {
+                let b = &mut world.bodies[props[i].handle];
+                let pos = b.position().inverse() * splash.p;
+                if let Some(map) = self.moisture.get_mut(splash.entity) {
+                    map.splash(pos, splash.dose.mass_kg());
+                }
+                if b.is_dynamic() {
+                    b.apply_impulse_at_point(splash.impulse, splash.p, true);
+                }
+            }
+        }
+        for (p, m, v) in draining {
+            if Ground::contains(p) {
+                water.add_mixture(p, m);
+                water.disturb(
+                    p,
+                    0.12,
+                    v.truncate() * m.mass_kg(),
+                    (-v.z * m.mass_kg() * 8.).clamp(0., 0.38),
+                );
+            }
+        }
+        for tank in &mut camp.tanks {
+            let (incoming, spill) = exchange_rim(water, tank, dt);
+            camp.flood_kg += incoming;
+            camp.overflow_kg += spill;
         }
         for f in &mut camp.panels {
             for n in &mut f.cloth.nodes {
@@ -214,8 +370,14 @@ impl Coast {
                     continue;
                 }
                 let at = water.sample(n.pos.truncate());
-                if at.depth > 0.0001 && n.pos.z < at.surface {
-                    camp.extracted_kg += f64::from(wick_sea(water, n.pos, &mut n.patch, dt));
+                let contact = camp.tanks.iter().any(|t| {
+                    t.contains(n.pos.truncate())
+                        && n.pos.z >= t.bottom.z
+                        && n.pos.z < t.surface(n.pos.truncate())
+                });
+                if contact || (at.depth > 0.0001 && n.pos.z < at.surface) {
+                    let held = wick(water, &mut camp.tanks, n.pos, &mut n.patch, dt);
+                    camp.budget.entered_kg += held.components().as_dvec3();
                     n.velocity +=
                         (at.velocity.extend(0.) - n.velocity) * 0.23 + Vec3::Z * (dt * 7.7);
                 }
@@ -224,7 +386,8 @@ impl Coast {
         for log in &mut camp.logs {
             for i in 0..log.skin.len() {
                 let p = log.point(i);
-                camp.extracted_kg += f64::from(wick_sea(water, p, &mut log.skin[i], dt));
+                let held = wick(water, &mut camp.tanks, p, &mut log.skin[i], dt);
+                camp.budget.entered_kg += held.components().as_dvec3();
             }
         }
         let water = &*water;

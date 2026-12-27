@@ -46,6 +46,9 @@ fn main() -> anyhow::Result<()> {
         .map(str::parse::<coast::Take>)
         .transpose()
         .map_err(anyhow::Error::msg)?;
+    if let Some(t) = take {
+        t.check_scene(&scene).map_err(anyhow::Error::msg)?;
+    }
     sim.coast.as_mut().unwrap().take = take;
     let input = PlayerInput {
         yaw: sim.yaw,
@@ -87,6 +90,25 @@ fn main() -> anyhow::Result<()> {
                 lab.air.sparks.len(),
                 lab.water_error_kg() * 1e3,
                 s.materials_ms
+            );
+            let salt: f32 = lab
+                .panels
+                .iter()
+                .flat_map(|p| &p.cloth.nodes)
+                .map(|p| p.patch.salt_kg)
+                .sum();
+            let residue = sim.coast.as_ref().unwrap().water.residue_error_kg() * 1000.;
+            let wet_logs: f64 = lab.logs.iter().map(|l| l.water_kg()).sum();
+            println!(
+                "circuit t={i} {} {:.3}l bound_salt={:.3}g log_water={wet_logs:.5}kg oil_to_tank={:.5}kg surge_in={:.5}kg spill={:.5}kg err={:.5}g tracer_err={:.5}g",
+                lab.nozzle_name(),
+                lab.nozzle_litres(),
+                salt * 1000.,
+                lab.budget.to_tanks_kg.z,
+                lab.flood_kg,
+                lab.overflow_kg,
+                lab.liquid_error_kg().abs().max_element() * 1e3,
+                residue.abs().max_element()
             );
         }
         if take.is_some() && (i % 15 == 0 || i + 1 == ticks + warmup) {

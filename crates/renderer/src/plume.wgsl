@@ -20,7 +20,8 @@ struct PlumeOut{
     let u=normalize(cross(look,up)+vec3f(0.00001,0.,0.));
     let y=normalize(cross(u,look));
     let r=max(a.w,0.00081*distance(eye,a.xyz));
-    let len=select(1.48*r,r+0.006*length(b.xyz),gas.x<0.);
+    let projected=b.xyz-look*dot(look,b.xyz);
+    let len=select(select(1.48*r,r+0.006*length(b.xyz),gas.x<0.),r+0.0026*length(projected),gas.x< -1.5);
     let p=a.xyz+u*(st.x*r)+y*(st.y*len);
     return PlumeOut(frame.vp*vec4f(p/meter,1.),st,p,gas,b.w,r);
 }
@@ -34,9 +35,13 @@ struct PlumeOut{
     if c.x< -1.5 {
         let v=normalize(frame.eye.xyz*meter-i.pos);
         let rim=pow(r2,2.);
-        let glint=1.-smoothstep(0.028,0.11,dot(i.st-vec2f(0.14,0.55),i.st-vec2f(0.14,0.55)));
-        let col=vec3f(0.097,0.34,0.42)*daytime()+skylight(-v)*(0.22+rim*0.54)+solar()*glint*0.69;
-        let opacity=0.34+0.31*rim;
+        let glint=1.-smoothstep(0.004,0.041,dot(i.st-vec2f(0.23,0.43),i.st-vec2f(0.23,0.43)));
+        let shift=i.st*vec2f(-1.,1.)*min(8.,frame.screen.y*i.radius/max(0.18,length(frame.eye.xyz*meter-i.pos)));
+        let pixel=vec2i(clamp(i.clip.xy+shift,vec2f(0.),frame.screen.xy-1.));
+        let src=textureLoad(backdrop,pixel,0).rgb;
+        let tint=mix(vec3f(0.87,0.96,1.)+vec3f(-0.15,0.1,-0.17)*c.z,vec3f(0.968,0.531,0.156),c.y);
+        let col=mix(src*tint,skylight(-v),0.084+rim*0.49)+solar()*glint*0.117;
+        let opacity=(0.61+0.29*rim)*fade*(1.-smoothstep(0.88,1.,r2));
         return vec4f(col*opacity,opacity);
     }
     if c.x<0. {

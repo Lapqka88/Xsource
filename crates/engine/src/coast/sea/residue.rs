@@ -17,6 +17,13 @@ impl WaterSample {
 }
 
 impl Sea {
+    pub fn withdraw_surface(&mut self, p: Vec2, kg: f32) -> Mixture {
+        if !Ground::contains(p) {
+            return Mixture::default();
+        }
+        self.withdraw(p.extend(self.cells[index(p)].level()), kg)
+    }
+
     pub fn residue_at(&self, p: Vec2) -> Vec2 {
         if Ground::contains(p) {
             self.cells[index(p)].residue

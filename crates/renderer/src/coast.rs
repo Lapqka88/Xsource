@@ -357,7 +357,7 @@ impl Shore {
         }
         if !self.lab.particles.is_empty() {
             p.set_pipeline(&self.lab.plume);
-            p.set_bind_group(0, &group(&self.lab.plume, &[0, 1, 5]), &[]);
+            p.set_bind_group(0, &group(&self.lab.plume, &[0, 1, 4, 5]), &[]);
             p.draw(0..6, self.lab.particles.clone());
             stats.triangles += self.lab.particles.len() * 2;
             stats.draws += 1;

@@ -48,6 +48,34 @@ impl WetMap {
         plane(start).lerp(plane(start + n * n), f.z)
     }
 
+    /// A finite parcel contacts the local surface. The two samples encode
+    /// wet area, not stored mass. Unabsorbed liquid continues as runoff.
+    pub(super) fn splash(&mut self, local: Vec3, kg: f32) {
+        let n = self.size;
+        if n < 2 || !local.is_finite() || !(kg.is_finite() && kg > 0.) {
+            return;
+        }
+        let delta = 2. * self.half / (n - 1) as f32;
+        let size = delta.max(Vec3::splat(0.039)) * 1.81;
+        let dose = (kg * 92.).min(1.);
+        let mid = ((local + self.half) / delta).clamp(Vec3::ZERO, Vec3::splat((n - 1) as f32));
+        let lo = (mid - size / delta).max(Vec3::ZERO).as_uvec3();
+        let hi = (mid + size / delta)
+            .min(Vec3::splat((n - 1) as f32))
+            .as_uvec3();
+        for z in lo.z..=hi.z {
+            for y in lo.y..=hi.y {
+                for x in lo.x..=hi.x {
+                    let at = Vec3::new(x as f32, y as f32, z as f32) * delta - self.half;
+                    let f = (1. - ((at - local) / size).length_squared()).max(0.);
+                    let s = &mut self.samples[x as usize + n * (y as usize + n * z as usize)];
+                    *s = (*s + Vec2::new(0.73, 1.28) * (dose * f)).min(Vec2::ONE);
+                    self.peak = self.peak.max(s.x);
+                }
+            }
+        }
+    }
+
     /// Approximate the outside free surface by a plane fitted at the rim.
     /// This also works above dry cells occupied by the stone itself.
     pub(super) fn expose(
