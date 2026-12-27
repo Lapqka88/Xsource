@@ -339,6 +339,8 @@ fn surge_on_the_generated_coast_crosses_the_swash_line_and_soaks_the_beach() {
     let mut wet = soil;
     let mut last = 0.;
     let mut arrival = None;
+    let mut spray = 0.;
+    let mut droplets = 0;
     for k in 0..680 {
         let coast = CoastInput {
             unpin: k == 1,
@@ -355,6 +357,8 @@ fn surge_on_the_generated_coast_crosses_the_swash_line_and_soaks_the_beach() {
         );
         let s = sim.wilderness.as_ref().unwrap().shore.as_ref().unwrap();
         assert_eq!(s.origin, origin);
+        spray = f64::max(spray, s.water.airborne_m3());
+        droplets = usize::max(droplets, s.water.droplets().len());
         let water = s.water_at(point);
         if water.depth > 0.015 {
             arrival.get_or_insert(k);
@@ -369,6 +373,8 @@ fn surge_on_the_generated_coast_crosses_the_swash_line_and_soaks_the_beach() {
     println!(
         "arrival {arrival:?} peak {peak:.4} m -> {last:.4} m, foam={foam:.3}, wet={wet:.4}, residual {balance:.7} m3"
     );
+    println!("spray peak {spray:.8} m³, at most {droplets} drops");
+    assert!(spray > 0.00001 && droplets > 35);
     assert!(arrival.is_some_and(|i| i > 80));
     assert!(peak > 0.09 && last < peak * 0.6 && foam > 0.012);
     assert!(wet > soil + 0.02);

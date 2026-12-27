@@ -368,6 +368,7 @@ impl Wilderness {
             s.step_foot(feet, velocity, dt)
         }
         s.ground.settle();
+        s.water.set_wind(self.wind);
         s.water.rain(self.weather.rain() * dt * 0.000024);
         if s.water.peak_depth() > 0.00001
             || self.weather.rain() > 0.

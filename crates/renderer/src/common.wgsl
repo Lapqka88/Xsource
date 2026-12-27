@@ -88,3 +88,30 @@ fn bloom_halo(tex: texture_2d<f32>, filter_s: sampler, uv: vec2f) -> vec3f {
 fn ign(p: vec2f) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
 }
+
+// A shared pattern in metres for moving foam and the thin residue on the sand.
+// Its coverage comes from entrained air. Noise breaks up the boundary and
+// the last two bands resolve the menisci of millimetre bubbles up close.
+fn foam_cells(x:vec2f,energy:f32,foot:f32)->f32{
+    if energy<0.018 {return 0.;}
+    let warp=vec2f(noise(x*6.2),noise(x.yx*6.9+5.23))-0.5;
+    let v=x+warp*0.069;
+    let broad=noise(v*5.4);
+    let fingers=noise(v*17.3+warp*0.62);
+    let froth=noise(v.yx*53.1);
+    let specks=noise(v*154.);
+    let mask=0.31*broad+0.31*fingers+0.26*froth+0.24*specks-0.06;
+    let aa=0.041+0.1*smoothstep(0.001,0.015,foot);
+    let value=mask+min(1.06,energy)*0.412;
+    let patches=smoothstep(0.79-aa,0.91+aa,value);
+    var detail=1.;
+    if foot<0.006 {
+        let q=v*126.+warp*2.7;
+        let seed=hash(floor(q));
+        let offset=fract(q)-0.5+(vec2f(seed,hash(floor(q)+4.67))-0.5)*0.31;
+        let rad=length(offset)/(0.18+0.23*seed);
+        let rim=1.-smoothstep(0.71,1.,rad);
+        detail=1.-0.76*rim*(1.-smoothstep(0.0012,0.006,foot));
+    }
+    return min(1.,patches*detail+0.12*min(1.,energy)*specks)*smoothstep(0.018,0.31,energy);
+}

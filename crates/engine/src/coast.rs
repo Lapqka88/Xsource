@@ -12,7 +12,7 @@ mod take;
 pub use ground::{CELL, Footprint, Ground, HEIGHT, SandResponse, WIDTH, beach_height};
 pub(crate) use ground::{LOAD_WATER, SoilMemory};
 pub use scene::{beach, daylight, ground_from_scene, is_beach};
-pub use sea::{FLOW_HEIGHT, FLOW_STEP, FLOW_WIDTH, Sea, WaterSample};
+pub use sea::{Droplet, FLOW_HEIGHT, FLOW_STEP, FLOW_WIDTH, Sea, WaterSample};
 pub use take::Take;
 
 pub const SAND: u32 = 20;

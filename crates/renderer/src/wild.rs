@@ -1,5 +1,6 @@
 //! Dedicated outdoor forward renderer. Scene entities and the ground texture
 //! share the same world coordinates in the simulation. Only the VP is in HU.
+mod bank;
 mod canopy;
 mod light;
 mod mesh;
@@ -27,7 +28,9 @@ const SHADER: &str = concat!(
     "\n",
     include_str!("leaves.wgsl"),
     "\n",
-    include_str!("sunshade.wgsl")
+    include_str!("sunshade.wgsl"),
+    "\n",
+    include_str!("river.wgsl")
 );
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -44,6 +47,7 @@ struct Meta {
     forward: [f32; 4],
     weather: [f32; 4],
     sky: [f32; 4],
+    shore: [f32; 4],
     cascade: [[[f32; 4]; 4]; 2],
 }
 
@@ -130,6 +134,10 @@ pub(super) struct Valley {
     sky: RenderPipeline,
     trees: RenderPipeline,
     water: RenderPipeline,
+    background: RenderPipeline,
+    parcels: RenderPipeline,
+    bank: bank::Bank,
+    opaque: Option<([u32; 2], TextureView, TextureView)>,
     solid: RenderPipeline,
     shapes: Option<mesh::Shapes>,
     herbs: plants::GroundCover,
@@ -179,7 +187,7 @@ impl Valley {
             Usage::UNIFORM | Usage::COPY_DST,
             &[Meta::zeroed()],
         );
-        let count = (world.tiles.len() * 2 + world.trees.len()).max(64);
+        let count = world.tiles.len() * 2 + world.trees.len() + 256;
         let items = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Outdoor instances"),
             size: (count * size_of::<Item>()) as u64,
@@ -204,7 +212,18 @@ impl Valley {
             earth: make("wild_land", "ground_color"),
             trees: make("wild_crown", "crown_color"),
             sky: make("wild_sky", "atmosphere"),
-            water: make("wild_water", "river_color"),
+            water: pipeline(d, &module, "wild_water", Some("river_color"), &[HDR], true),
+            background: pipeline(
+                d,
+                &module,
+                "wild_sky",
+                Some("river_background"),
+                &[HDR],
+                true,
+            ),
+            parcels: make("wild_packet_quad", "packet_color"),
+            bank: bank::Bank::new(d),
+            opaque: None,
             solid: make("wild_scan", "scan_color"),
             shapes,
             herbs: plants::GroundCover::default(),
@@ -264,17 +283,24 @@ impl Valley {
         } else {
             Default::default()
         };
+        let (shore, grains) = self.bank.upload(q, forest);
+        let waterline = forest.map_or_else(
+            || w.at(eye.truncate()).water,
+            |w| w.surface(eye.truncate()).water,
+        );
         let meta = Meta {
+            shore,
             size: [w.extent(), w.step, w.side as f32, time],
             right: right.extend(tx).to_array(),
             forward: forward.extend(ty).to_array(),
             weather,
-            sky: [shadows as u32 as f32, 0., 0., 0.],
+            sky: [shadows as u32 as f32, waterline - eye.z, 0., 0.],
             cascade: matrices.map(|m| m.to_cols_array_2d()),
         };
         q.write_buffer(&self.config, 0, bytemuck::bytes_of(&meta));
         let mut ground: [Vec<Item>; 7] = Default::default();
         let mut liquid: [Vec<Item>; 7] = Default::default();
+        bank::Bank::tiles(shore, &mut ground, &mut liquid);
         let mut stands = Vec::new();
         for (i, tile) in w.tiles.iter().enumerate() {
             let center = tile.center.extend((tile.min_h + tile.max_h) * 0.5 + 7.);
@@ -340,6 +366,15 @@ impl Valley {
         let base = data.len() as u32;
         data.extend(stands);
         q.write_buffer(&self.items, 0, bytemuck::cast_slice(&data));
+        let size = targets.internal_size;
+        if self.opaque.as_ref().is_none_or(|(s, ..)| *s != size) {
+            let view = |format| {
+                crate::target(d, format, size, wgpu::TextureUsages::empty())
+                    .create_view(&Default::default())
+            };
+            self.opaque = Some((size, view(HDR), view(crate::DEPTH)));
+        }
+        let (_, color, z) = self.opaque.as_ref().unwrap();
         let mut resources = vec![
             uniform.as_entire_binding(),
             self.config.as_entire_binding(),
@@ -370,6 +405,9 @@ impl Valley {
         }
         resources.push(Res::TextureView(&self.sun.array));
         resources.push(Res::Sampler(compare));
+        resources.push(Res::TextureView(color));
+        resources.push(Res::TextureView(z));
+        resources.push(self.bank.buffer.as_entire_binding());
         let group = |pipe: &RenderPipeline, bindings: &[u32]| {
             let entries = bindings
                 .iter()
@@ -395,7 +433,7 @@ impl Valley {
                 let flora = &self.sun.foliage[k];
                 pass.set_pipeline(land);
                 pass.set_index_buffer(self.mesh.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_bind_group(0, &group(land, &[0, 1, 2, 3]), &[]);
+                pass.set_bind_group(0, &group(land, &[0, 1, 2, 3, 24]), &[]);
                 for (idx, inst) in &terrain {
                     if idx.len() > 3000 || k == 1 && idx.len() > 1000 {
                         pass.draw_indexed(idx.clone(), 0, inst.clone());
@@ -411,8 +449,8 @@ impl Valley {
         }
         let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Land and river"),
-            color_attachments: &[color_clear(&targets.hdr), color_clear(&targets.motion)],
-            depth_stencil_attachment: depth(&targets.depth),
+            color_attachments: &[color_clear(color), color_clear(&targets.motion)],
+            depth_stencil_attachment: depth(z),
             ..Default::default()
         });
         let mut draws = 2;
@@ -421,17 +459,10 @@ impl Valley {
         p.set_pipeline(&self.earth);
         p.set_bind_group(
             0,
-            &group(&self.earth, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 21]),
+            &group(&self.earth, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 21, 24]),
             &[],
         );
         for (indices, instances) in terrain {
-            draws += 1;
-            triangles += indices.len() / 3 * instances.len();
-            p.draw_indexed(indices, 0, instances);
-        }
-        p.set_pipeline(&self.water);
-        p.set_bind_group(0, &group(&self.water, &[0, 1, 2, 3]), &[]);
-        for (indices, instances) in streams {
             draws += 1;
             triangles += indices.len() / 3 * instances.len();
             p.draw_indexed(indices, 0, instances);
@@ -460,9 +491,44 @@ impl Valley {
                 p.draw_indexed(b.indices.clone(), 0, b.instances.clone());
             }
         }
+        if grains > 0 {
+            p.set_pipeline(&self.parcels);
+            p.set_bind_group(
+                0,
+                &group(&self.parcels, &[0, 1, 6, 7, 8, 9, 20, 21, 24]),
+                &[],
+            );
+            p.draw(0..6, 0..grains);
+            triangles += 2 * grains as usize;
+            draws += 1;
+        }
         p.set_pipeline(&self.sky);
         p.set_bind_group(0, &group(&self.sky, &[0, 1]), &[]);
         p.draw(0..3, 0..1);
+        drop(p);
+        let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Refracted stream and surf"),
+            color_attachments: &[color_clear(&targets.hdr)],
+            depth_stencil_attachment: depth(&targets.depth),
+            ..Default::default()
+        });
+        p.set_pipeline(&self.background);
+        p.set_bind_group(0, &group(&self.background, &[0, 1, 22, 23]), &[]);
+        p.draw(0..3, 0..1);
+        draws += 1;
+        triangles += 1;
+        p.set_pipeline(&self.water);
+        p.set_index_buffer(self.mesh.slice(..), wgpu::IndexFormat::Uint32);
+        p.set_bind_group(
+            0,
+            &group(&self.water, &[0, 1, 2, 3, 5, 10, 20, 21, 22, 23, 24]),
+            &[],
+        );
+        for (indices, instances) in streams {
+            draws += 1;
+            triangles += indices.len() / 3 * instances.len();
+            p.draw_indexed(indices, 0, instances);
+        }
         *stats = Stats {
             visible: data.len() + count,
             total: w.trees.len() + w.tiles.len() * 2 + count,

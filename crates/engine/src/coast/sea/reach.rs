@@ -41,7 +41,15 @@ impl Sea {
             offset: origin.truncate(),
         }));
         let shift = previous.map(|(_, old)| ((origin - old).truncate() / DX).round().as_ivec2());
-        if let Some((old, _)) = previous {
+        if let Some((old, place)) = previous {
+            s.spray = old
+                .spray
+                .iter()
+                .filter_map(|&p| {
+                    let position = p.position + (place - origin);
+                    Ground::contains(position.truncate()).then_some(Droplet { position, ..p })
+                })
+                .collect();
             s.time = old.time;
             s.surge_start = old.surge_start;
             s.tick = old.tick;
@@ -75,7 +83,7 @@ impl Sea {
         }
         s.max_depth = peak.x;
         s.max_signal = peak.y;
-        s.initial = s.water_m3();
+        s.initial = s.water_m3() + s.airborne_m3();
         s
     }
     /// At the coast the swell travels east. In a river the upstream side

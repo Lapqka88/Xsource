@@ -4,6 +4,7 @@
 mod flow;
 mod reach;
 mod residue;
+mod spray;
 use super::{
     CELL, EXTENT, Ground, HEIGHT, SandResponse, WIDTH,
     ground::{FILM_DEPTH, PORE_DEPTH},
@@ -11,6 +12,7 @@ use super::{
 };
 use crate::{Vec2, Vec3};
 use reach::OpenEdges;
+pub use spray::Droplet;
 const W: usize = (WIDTH - 1) / 2 + 1;
 const H: usize = (HEIGHT - 1) / 2 + 1;
 const N: usize = W * H;
@@ -67,6 +69,8 @@ pub struct Sea {
     pub(super) surge_start: Option<f32>,
     pub(super) open: bool,
     edges: Option<Box<OpenEdges>>,
+    spray: Vec<Droplet>,
+    wind: Vec2,
     pub(super) datum: f32,
     pub(super) initial: f64,
     pub(super) exchange: f64,
@@ -118,6 +122,8 @@ impl Sea {
             surge_start: None,
             open,
             edges: None,
+            spray: Vec::new(),
+            wind: Vec2::ZERO,
             datum,
             initial,
             exchange: 0.,
@@ -132,12 +138,17 @@ impl Sea {
         }
     }
 
+    pub fn set_wind(&mut self, wind: Vec2) {
+        if wind.is_finite() {
+            self.wind = wind.clamp_length_max(50.)
+        }
+    }
     pub fn water_m3(&self) -> f64 {
         self.cells.iter().map(|c| c.depth as f64).sum::<f64>() * AREA as f64
     }
 
     pub fn mass_error_m3(&self) -> f64 {
-        self.water_m3() + self.absorbed
+        self.water_m3() + self.airborne_m3() + self.absorbed
             - self.initial
             - self.exchange
             - self.supplied
@@ -147,7 +158,7 @@ impl Sea {
     /// Balance including both reservoirs in the sand, evaporation and
     /// moisture carried by airborne grains and material in the player's hand.
     pub fn coupled_error_m3(&self, bed: &Ground, carried_m3: f64) -> f64 {
-        self.water_m3() + bed.stored_water_m3() + carried_m3 + self.evaporation
+        self.water_m3() + self.airborne_m3() + bed.stored_water_m3() + carried_m3 + self.evaporation
             - self.initial
             - self.initial_soil_m3
             - self.exchange
@@ -459,6 +470,9 @@ impl Sea {
             );
         }
         self.wash(ground, dt);
+        if self.edges.is_some() {
+            self.splash(dt);
+        }
         if self.residue_added.y - self.residue_out.y > 1e-8 && self.tick.is_multiple_of(3) {
             self.spread_film(dt * 3.);
         }
