@@ -113,7 +113,7 @@ fn river_reflect(p:vec3f,r:vec3f,far_color:vec3f,dist:f32)->vec3f{
         +ripples(xy*vec2f(14.1,8.1)+t*vec2f(2.27,-1.2)-flow*1.51)*0.43
         +ripples(xy*vec2f(34.1,27.1)+t*vec2f(1.,-2.1))*0.17;
     let breeze=length(region.weather.xy);
-    let rain=smoothstep(1.48,2.,region.weather.w);
+    let rain=region.climate.y;
     slope+=capillary*(0.016+min(2.4,speed)*0.016+0.004*breeze)*(1.-smoothstep(20.,127.,dist)*0.79);
     if ocean>0.01{
         let d=vec2f(0.061,0.);
@@ -147,7 +147,7 @@ fn river_reflect(p:vec3f,r:vec3f,far_color:vec3f,dist:f32)->vec3f{
     let fresnel=0.021+0.938*pow(1.-incidence,5.);
     let glint=clamp(dot(ray,frame.sun.xyz),0.,1.);
     let spec=pow(glint,670.)*1.03+pow(glint,3684.)*6.6;
-    var color=mix(transmitted,reflection,fresnel)+spec*sunlight()*shade;
+    var color=mix(transmitted,reflection,fresnel)+spec*direct_sun(p)*shade;
     if region.sky.y>0. {
         let total=1.-smoothstep(0.604,0.71,-dot(view,n));
         color=in_water(mix(air(-view),bed,total),dist,0.,0.84);
@@ -162,7 +162,7 @@ fn river_reflect(p:vec3f,r:vec3f,far_color:vec3f,dist:f32)->vec3f{
         let a=foam_cells(base-stretch*(phase-0.5),power,foot);
         let b=foam_cells(base-stretch*(fract(phase+0.5)-0.5),power,foot);
         let bubbles=mix(a,b,abs(phase*2.-1.));
-        let suds=vec3f(0.154,0.202,0.24)*day()+sunlight()*shade*(0.051+0.378*max(0.,dot(n,frame.sun.xyz)));
+        let suds=vec3f(0.154,0.202,0.24)*day()+direct_sun(p)*shade*(0.051+0.378*max(0.,dot(n,frame.sun.xyz)));
         let milky=vec3f(0.116,0.239,0.252)*day()*light;
         color=mix(mix(color,milky,power*0.43),suds,bubbles*0.91);
     }
@@ -189,7 +189,7 @@ fn river_reflect(p:vec3f,r:vec3f,far_color:vec3f,dist:f32)->vec3f{
     if i.tint.w>1.5 {
         let v=normalize(frame.eye.xyz*metre-i.pos);
         let glint=pow(max(0.,dot(reflect(-v,n),frame.sun.xyz)),61.);
-        let foam=vec3f(0.13,0.19,0.23)*day()+sunlight()*sun*vec3f(1.,0.992,0.953)*(0.35+glint*3.1);
+        let foam=vec3f(0.13,0.19,0.23)*day()+direct_sun(i.pos)*sun*vec3f(1.,0.992,0.953)*(0.35+glint*3.1);
         return finish(i.pos,foam*(0.66+i.tint.y*0.71));
     }
     let c=shade_floor(i.pos,n,a.albedo*(1.-0.5*i.tint.x),a.ao,a.r,sun,1.);

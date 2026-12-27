@@ -25,9 +25,10 @@ use std::sync::Arc;
 use wgpu::{Buffer, BufferUsages as Usage, Device, Queue, RenderPipeline, TextureView};
 use xsource::{
     Camera,
-    sim::units::to_meters,
+    sim::{Atmosphere, Weather, units::to_meters},
     wild::{Config, Landscape, TILE},
 };
+const SKYLIGHT_SIDE: u32 = 640;
 const SHADER: &str = concat!(
     include_str!("common.wgsl"),
     "\n",
@@ -57,6 +58,9 @@ struct Meta {
     right: [f32; 4],
     forward: [f32; 4],
     weather: [f32; 4],
+    climate: [f32; 4],
+    windfield: [f32; 4],
+    bolt: [f32; 4],
     sky: [f32; 4],
     shore: [f32; 4],
     cascade: [[[f32; 4]; 4]; 4],
@@ -163,6 +167,8 @@ pub(super) struct Valley {
     maps: scans::Materials,
     fields: [TextureView; 3],
     sky_noise: TextureView,
+    skylight: TextureView,
+    cloud_pass: RenderPipeline,
     skyline: Option<skyline::RangeMesh>,
     crowns: TextureView,
     sprigs: TextureView,
@@ -253,6 +259,21 @@ impl Valley {
             world,
             maps,
             fields,
+            skylight: crate::target(
+                d,
+                Format::Rgba8Unorm,
+                [SKYLIGHT_SIDE, SKYLIGHT_SIDE],
+                wgpu::TextureUsages::empty(),
+            )
+            .create_view(&Default::default()),
+            cloud_pass: pipeline(
+                d,
+                &module,
+                "wild_sky",
+                Some("weather_light"),
+                &[Format::Rgba8Unorm],
+                false,
+            ),
             sky_noise: old
                 .map(|v| v.sky_noise.clone())
                 .unwrap_or_else(|| clouds::texture(d, q)),
@@ -315,8 +336,31 @@ impl Valley {
         let time = frame.simulation.map_or(f.o.time, |s| s.time);
         let sim = frame.simulation;
         let forest = sim.and_then(|s| s.wilderness.as_deref());
-        let weather = forest.map_or([2., 0.8, 0., 0.], |s| {
-            [s.wind.x, s.wind.y, s.wet, s.weather as u8 as f32]
+        let initial;
+        let (air, wind, wet) = if let Some(s) = forest {
+            (&s.air, s.wind, s.wet)
+        } else {
+            let mode = Weather::from_scene(frame.scene);
+            initial = Atmosphere::new(mode, w.config.seed);
+            (&initial, mode.wind(), mode.rain() * 0.62)
+        };
+        let drift = if forest.is_some() {
+            air.drift()
+        } else {
+            wind * time
+        };
+        let weather = [wind.x, wind.y, wet, SKYLIGHT_SIDE as f32];
+        let climate = [air.mist(), air.rain(), air.storm(), air.cloud_cover()];
+        let strike = air.lightning.as_ref();
+        let cloud_seed = xsource::wild::unit(xsource::wild::hash(w.config.seed, 47, 98));
+        let windfield = [
+            drift.x,
+            drift.y,
+            cloud_seed,
+            strike.map_or(0., |b| b.strength()),
+        ];
+        let bolt = strike.map_or([0.; 4], |b| {
+            b.foot.extend(xsource::wild::unit(b.seed)).to_array()
         });
         let sun = frame.scene.sun.try_normalize().unwrap_or(Vec3::Z);
         let matrices = light::matrices(eye, forward, sun);
@@ -349,6 +393,9 @@ impl Valley {
             right: right.extend(tx).to_array(),
             forward: forward.extend(ty).to_array(),
             weather,
+            climate,
+            windfield,
+            bolt,
             sky: [
                 shadows as u32 as f32,
                 waterline - eye.z,
@@ -485,9 +532,11 @@ impl Valley {
         resources.push(Res::TextureView(&self.sprigs));
         resources.push(Res::TextureView(&self.sky_noise));
         resources.extend(self.maps.flora.iter().map(Res::TextureView));
-        if let Some(far) = &self.skyline {
-            resources.push(far.sites.as_entire_binding());
-        }
+        resources.push(self.skyline.as_ref().map_or_else(
+            || self.items.as_entire_binding(),
+            |far| far.sites.as_entire_binding(),
+        ));
+        resources.push(Res::TextureView(&self.skylight));
         let group = |pipe: &RenderPipeline, bindings: &[u32]| {
             let entries = bindings
                 .iter()
@@ -502,6 +551,18 @@ impl Valley {
                 entries: &entries,
             })
         };
+        {
+            // Integrate cloud optical depth in four altitude intervals on the
+            // sun's rays. The same field lights water, woodland and sky.
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Light through the clouds"),
+                color_attachments: &[color_clear(&self.skylight)],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.cloud_pass);
+            pass.set_bind_group(0, &group(&self.cloud_pass, &[0, 1, 9, 27]), &[]);
+            pass.draw(0..3, 0..1);
+        }
         if shadows && let Some(shapes) = &self.shapes {
             for k in 0..2 {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -572,13 +633,16 @@ impl Valley {
             depth_stencil_attachment: depth(z),
             ..Default::default()
         });
-        let mut draws = 2;
-        let mut triangles = 1 + 2 * layers.visible.len();
+        let mut draws = 3;
+        let mut triangles = 2 + 2 * layers.visible.len();
         p.set_index_buffer(self.mesh.slice(..), wgpu::IndexFormat::Uint32);
         p.set_pipeline(&self.earth);
         p.set_bind_group(
             0,
-            &group(&self.earth, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 21, 24]),
+            &group(
+                &self.earth,
+                &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 21, 24, 32],
+            ),
             &[],
         );
         for (indices, instances) in terrain {
@@ -587,7 +651,11 @@ impl Valley {
             p.draw_indexed(indices, 0, instances);
         }
         p.set_pipeline(&self.trees);
-        p.set_bind_group(0, &group(&self.trees, &[0, 1, 2, 5, 10, 11, 20, 21]), &[]);
+        p.set_bind_group(
+            0,
+            &group(&self.trees, &[0, 1, 2, 5, 10, 11, 20, 21, 32]),
+            &[],
+        );
         p.draw(0..6, layers.visible.clone());
         let mut count = 0;
         if let Some(shapes) = &self.shapes {
@@ -599,7 +667,7 @@ impl Valley {
                     &self.solid,
                     &[
                         0, 1, 3, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 26, 28,
-                        29, 30,
+                        29, 30, 32,
                     ],
                 ),
                 &[],
@@ -614,14 +682,14 @@ impl Valley {
         if grass.iter().any(|r| !r.is_empty()) {
             let g = &self.meadow;
             p.set_pipeline(&g.visible);
-            p.set_bind_group(0, &group(&g.visible, &[0, 1, 5, 10, 20, 21, 25]), &[]);
+            p.set_bind_group(0, &group(&g.visible, &[0, 1, 5, 10, 20, 21, 25, 32]), &[]);
             p.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
             for (i, (instances, indices)) in grass.into_iter().zip(&g.ranges).enumerate() {
                 if i == 3 && self.maps.has_flora {
                     p.set_pipeline(&g.sward);
                     p.set_bind_group(
                         0,
-                        &group(&g.sward, &[0, 1, 3, 5, 10, 20, 21, 25, 28, 29]),
+                        &group(&g.sward, &[0, 1, 3, 5, 10, 20, 21, 25, 28, 29, 32]),
                         &[],
                     );
                 }
@@ -638,7 +706,7 @@ impl Valley {
             p.set_pipeline(&self.parcels);
             p.set_bind_group(
                 0,
-                &group(&self.parcels, &[0, 1, 6, 7, 8, 9, 20, 21, 24]),
+                &group(&self.parcels, &[0, 1, 6, 7, 8, 9, 10, 20, 21, 24, 32]),
                 &[],
             );
             p.draw(0..6, 0..grains);
@@ -648,13 +716,13 @@ impl Valley {
         if let Some(far) = &self.skyline {
             p.set_pipeline(&far.pipe);
             p.set_index_buffer(far.indices.slice(..), wgpu::IndexFormat::Uint32);
-            p.set_bind_group(0, &group(&far.pipe, &[0, 1, 31]), &[]);
+            p.set_bind_group(0, &group(&far.pipe, &[0, 1, 10, 31, 32]), &[]);
             p.draw_indexed(0..far.count, 0, 0..1);
             triangles += far.count as usize / 3;
             draws += 1;
         }
         p.set_pipeline(&self.sky);
-        p.set_bind_group(0, &group(&self.sky, &[0, 1, 9, 27]), &[]);
+        p.set_bind_group(0, &group(&self.sky, &[0, 1, 9, 10, 27, 32]), &[]);
         p.draw(0..3, 0..1);
         drop(p);
         let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -672,7 +740,7 @@ impl Valley {
         p.set_index_buffer(self.mesh.slice(..), wgpu::IndexFormat::Uint32);
         p.set_bind_group(
             0,
-            &group(&self.water, &[0, 1, 2, 3, 5, 10, 20, 21, 22, 23, 24]),
+            &group(&self.water, &[0, 1, 2, 3, 5, 10, 20, 21, 22, 23, 24, 32]),
             &[],
         );
         for (indices, instances) in streams {

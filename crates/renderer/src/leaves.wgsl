@@ -187,9 +187,9 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
     if leafy {
         let through=pow(max(0.,dot(-v,l)),4.);
         let scatter=0.053+0.16*max(0.,dot(-n,l))+through*0.273;
-        col+=pigment*sunlight()*scatter*shade*vec3f(1.02,1.07,0.68)*ao;
+        col+=pigment*direct_sun(p)*scatter*shade*vec3f(1.02,1.07,0.68)*ao;
         let gloss=pow(max(0.,dot(n,normalize(l+v))),23.);
-        col+=sunlight()*shade*gloss*(0.023+0.093*through)*ao;
+        col+=direct_sun(p)*shade*gloss*(0.023+0.093*through)*ao;
     }
     return finish(p,select(col,0.5+0.5*n,frame.flags.x==2u));
 }

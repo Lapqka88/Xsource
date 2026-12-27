@@ -1,5 +1,6 @@
 struct Region {
     size:vec4f, right:vec4f, forward:vec4f, weather:vec4f,
+    climate:vec4f, windfield:vec4f, bolt:vec4f,
     sky:vec4f,shore:vec4f,cascade:array<mat4x4f,4>,
 }
 struct Inst { pos:vec4f, shape:vec4f }
@@ -19,28 +20,53 @@ const metre=0.0254;
 fn sunlight()->vec3f{
     return mix(vec3f(1.,0.39,0.12),vec3f(1.,0.942,0.844),smoothstep(0.01,0.59,frame.sun.z))*frame.sun.w*smoothstep(-0.032,0.12,frame.sun.z);
 }
-fn day()->f32{return 0.045+smoothstep(-0.12,0.21,frame.sun.z)*0.955;}
+fn daylight()->f32{return 0.045+smoothstep(-0.12,0.21,frame.sun.z)*0.955;}
+fn day()->f32{
+    return daylight()*(1.+0.136*region.climate.y-0.412*region.climate.z)+region.windfield.w*1.54;
+}
 fn air(v:vec3f)->vec3f{
     let l=max(0.,dot(v,frame.sun.xyz));
     let clear=smoothstep(-0.08,0.44,frame.sun.z);
-    let horizon=mix(vec3f(1.37,0.536,0.146),vec3f(0.564,0.712,0.971),clear);
-    let cap=mix(vec3f(0.086,0.096,0.201),vec3f(0.046,0.126,0.287),clear);
-    let gradient=mix(cap,horizon,exp(-5.914*max(v.z,0.)));
-    let glare=(0.026*pow(l,5.)+0.059*pow(l,18.)+0.217*pow(l,144.));
-    let overcast=clamp(region.weather.z*0.52+0.074*region.weather.w,0.,1.);
-    return mix(gradient*day()+sunlight()*glare,vec3f(0.294,0.355,0.456)*day(),overcast);
+    let horizon=mix(vec3f(1.37,0.536,0.146),vec3f(0.532,0.708,0.976),clear);
+    let cap=mix(vec3f(0.071,0.082,0.182),vec3f(0.037,0.116,0.306),clear);
+    let gradient=mix(cap,horizon,exp(-6.34*max(v.z,0.)));
+    let glare=(0.019*pow(l,5.)+0.071*pow(l,18.)+0.219*pow(l,144.));
+    let storm=region.climate.z;
+    let grey=mix(vec3f(0.414,0.481,0.569),vec3f(0.179,0.214,0.282),storm);
+    return mix(gradient*daylight()+sunlight()*glare,grey*day(),
+        min(1.,region.climate.w*0.94+region.climate.x*0.39));
+}
+// Average of exp(-z/H) along a segment. A midpoint approximation avoids
+// cancellation when looking horizontally through a shallow fog bank.
+fn haze_column(a:f32,b:f32,inv_h:f32)->f32{
+    let low=max(0.,min(a,b))*inv_h;
+    let height=max(0.,max(a,b))*inv_h-low;
+    return exp(-low)*select(1.-0.5*height,(1.-exp(-height))/max(height,0.0001),height>0.006);
 }
 fn atmosphere_at(p:vec3f,col:vec3f)->vec3f{
-    let dir=p-frame.eye.xyz*metre;
-    let dist=length(dir);
-    let weather=region.weather.w;
-    let fog=select(select(1.,18.,weather>0.5),6.5+region.weather.z*3.,weather>1.5);
-    let h=0.68+0.39*exp(-max(0.,p.z)*0.007);
-    let mist=vec3f(0.00029,0.00036,0.000432)*h*fog;
-    let f=1.-exp(-dist*mist);
-    let l=max(0.,dot(normalize(dir),frame.sun.xyz));
-    let haze=mix(vec3f(0.129,0.218,0.336),vec3f(0.426,0.51,0.646),0.73*pow(l,6.)+0.24*smoothstep(613.,3915.,dist));
-    return mix(col,haze*day(),f);
+    let eye=frame.eye.xyz*metre;
+    let dir=p-eye;
+    let dist=max(0.01,length(dir));
+    let l=max(0.,dot(dir/dist,frame.sun.xyz));
+    let mist=region.climate.x;
+    let rain=region.climate.y;
+    let storm=region.climate.z;
+    let h=0.603+0.48*haze_column(eye.z,p.z,0.0069);
+    let haze=mix(vec3f(0.133,0.217,0.352),vec3f(0.484,0.585,0.726),0.72*pow(l,6.)+0.32*smoothstep(613.,3915.,dist));
+    var optical=vec3f(0.000286,0.00035,0.000421)*h*dist;
+    var scatter=haze*daylight();
+    if mist+rain>0.001 {
+        let q=(mix(eye.xy,p.xy,0.59)-region.windfield.xy)*0.0039;
+        let bank=0.546+0.73*noise(q)+0.29*noise(q*3.1);
+        let low=haze_column(eye.z,p.z,0.0129);
+        let depth=dist*(mist*(0.00122+0.00643*low*bank)+rain*0.00268*bank);
+        let grey=mix(vec3f(0.425,0.488,0.526),vec3f(0.152,0.185,0.224),storm);
+        let tint=mix(grey,vec3f(0.291,0.33,0.388),rain*(1.-storm));
+        let g=tint*(0.859+0.329*pow(l,4.))*daylight()+vec3f(0.45,0.512,0.71)*region.windfield.w;
+        scatter=mix(scatter,g,depth/max(0.00001,depth+optical.g));
+        optical+=depth;
+    }
+    return mix(col,scatter,1.-exp(-optical));
 }
 struct View{
     @builtin(position) clip:vec4f,
@@ -180,7 +206,7 @@ fn ground_vertex(index:u32,id:u32,water:bool)->View{
     let cover=mix(turf,tree,crowns);
     let rough=(0.51+0.814*twig+0.185*hill);
     let radiance=cover*rough*(vec3f(0.203,0.279,0.354)*day()
-        +sunlight()*max(0.,dot(n,sun)+0.18*(twig-0.54))*0.56);
+        +direct_sun(p)*max(0.,dot(n,sun)+0.18*(twig-0.54))*0.56);
     let sea=vec3f(0.042,0.124,0.178)*day();
     return finish(p,mix(sea,radiance,smoothstep(0.03,1.9,p.z)));
 }
@@ -222,7 +248,7 @@ fn shade_floor(p:vec3f,n:vec3f,albedo:vec3f,ao:f32,roughness:f32,shade:f32,occl:
     let den=nh*nh*(a2-1.)+1.;
     let spec=0.035*a2/max(0.0001,12.566*den*den*max(nl,0.097)*nv);
     let ambient=mix(vec3f(0.193,0.183,0.121),vec3f(0.46,0.53,0.611),n.z*0.5+0.5)*occl*ao*day();
-    return albedo*ambient+(albedo*0.627+min(spec,1.43))*nl*sunlight()*shade*mix(0.63,1.,ao);
+    return albedo*ambient+(albedo*0.627+min(spec,1.43))*nl*direct_sun(p)*shade*mix(0.63,1.,ao);
 }
 // Beyond the cascades march towards the light through the height and
 // crown fields. This is also the contact shadow at the edge of a stand.
@@ -393,7 +419,7 @@ fn hill_light(p:vec3f,far:f32)->f32{
     // Sub-pixel grass should shade like the surrounding blades. Keep
     // deformed sand, streambed and rocky outcrops in the dielectric path.
     let carpet=meadow*(1.-track)*(1.-creek);
-    let sward=col*(vec3f(0.313,0.393,0.449)*occl*day()+light*sunlight()*(0.187+0.398*max(0.,dot(detail,frame.sun.xyz))))*mix(0.85,1.,ao);
+    let sward=col*(vec3f(0.313,0.393,0.449)*occl*day()+light*direct_sun(p)*(0.187+0.398*max(0.,dot(detail,frame.sun.xyz))))*mix(0.85,1.,ao);
     rad=mix(rad,sward,carpet*(0.864-0.41*smoothstep(116.,413.,distance)));
     if exact {
         let reflected=reflect(normalize(p-frame.eye.xyz*metre),normalize(mix(detail,n,0.75)));
@@ -490,10 +516,10 @@ struct CrownLit{
     let sky=vec3f(0.228,0.31,0.428)*day()*(0.451+canopy*0.651)*(0.341+0.68*shelter);
     let forward=max(0.,dot(-l,view));
     let scatter=0.048+0.096*max(0.,dot(-n,l))+0.136*forward*forward;
-    let sun=sunlight()*(0.641*max(0.,nl)+scatter)*exposed;
+    let sun=direct_sun(point)*(0.641*max(0.,nl)+scatter)*exposed;
     let variation=mix(0.416,(0.047+1.36*c.z)*(0.465+1.08*grain),profile.b);
     let gloss=pow(max(0.,dot(blade,normalize(l+view))),17.);
-    let shine=sunlight()*exposed*(0.019+0.074*forward)*gloss;
+    let shine=direct_sun(point)*exposed*(0.019+0.074*forward)*gloss;
     let col=((sky+sun)*albedo+shine)*variation*(0.391+canopy*0.702);
     let shaded=finish(point,col);
     return CrownLit(shaded.color,shaded.motion,clamp(clip.z/clip.w,0.,1.));

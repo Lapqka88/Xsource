@@ -102,7 +102,7 @@ fn tuft_point(i:u32,j:u32)->View{
     let through=pow(max(0.,dot(-view,l)),5.);
     let wrap=0.111+0.361*max(0.,dot(n,l))+0.083*abs(dot(n,l))+0.269*through;
     let gloss=pow(max(0.,dot(n,h)),41.)*select(0.041,0.086,leafy);
-    let direct=shade*sunlight()*(pigment*wrap+gloss);
+    let direct=shade*direct_sun(i.pos)*(pigment*wrap+gloss);
     let ambient=pigment*vec3f(0.298,0.379,0.386)*day()*(1.-cover_here*0.47);
     let color=(direct+ambient)*self_ao*(1.-region.weather.z*0.24);
     return finish(i.pos,select(color,n*0.5+0.5,frame.flags.x==2u));
@@ -201,10 +201,10 @@ fn sward_point(i:u32,j:u32)->View{
     let back=0.16*max(0.,-nl)+0.349*pow(forward,5.)+0.088;
     let diffuse=base*(0.532*max(0.,nl)+back);
     let gloss=pow(max(0.,dot(n,normalize(light+v))),28.)*select(0.031,0.058,broad);
-    let sun=sunlight()*(diffuse+gloss)*shade;
+    let sun=direct_sun(i.pos)*(diffuse+gloss)*shade;
     let sky=base*vec3f(0.31,0.387,0.43)*day()*(1.-canopy*0.39);
     let soft=(0.747+0.491*fresh)*vec3f(0.056,0.096,0.014)
-        *(sunlight()*shade*0.481+vec3f(0.352,0.419,0.454)*day());
+        *(direct_sun(i.pos)*shade*0.481+vec3f(0.352,0.419,0.454)*day());
     let col=mix((sun+sky)*occlusion,soft,far*0.818);
     return finish(i.pos,select(col,n*0.5+0.5,frame.flags.x==2u));
 }
