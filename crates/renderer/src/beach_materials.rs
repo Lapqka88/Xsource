@@ -14,6 +14,31 @@ pub const SURFACES: [(&str, u32); 4] = [
 ];
 pub const MAPS: usize = 3;
 
+pub const WORLD_MAGIC: &[u8; 8] = b"XWLD\x01\0\0\0";
+/// Layer indices are shared with the wild terrain and vegetation shaders.
+pub const WORLD: [(&str, u32); 19] = [
+    ("forest_ground_04", 4096),
+    ("leaves_forest_ground", 4096),
+    ("mud_forest", 4096),
+    ("leafy_grass", 4096),
+    ("mossy_rock", 4096),
+    ("cliff_side", 4096),
+    ("jolcham_oak_bark_01", 4096),
+    ("snow_02", 4096),
+    ("fir_tree_01_twig", 4096),
+    ("pine_tree_01_twig", 4096),
+    ("tree_small_02_leaves", 4096),
+    ("fern_02", 4096),
+    ("grass_medium_01", 4096),
+    ("grass_medium_02", 4096),
+    ("shrub_01", 4096),
+    ("tree_stump_01", 4096),
+    ("sand_03", 4096),
+    ("rock_surface", 4096),
+    ("pine_bark", 4096),
+];
+pub const CUTOUTS: std::ops::Range<usize> = 8..15;
+
 pub fn levels(side: u32) -> impl Iterator<Item = u32> {
     (0..=side.ilog2()).map(move |i| side >> i)
 }
@@ -23,8 +48,11 @@ pub fn bytes(side: u32) -> usize {
 }
 
 pub fn length() -> u64 {
+    catalog_len(&SURFACES)
+}
+pub fn catalog_len(sets: &[(&str, u32)]) -> u64 {
     MAGIC.len() as u64
-        + SURFACES
+        + sets
             .iter()
             .flat_map(|&(_, side)| levels(side))
             .map(|w| (4 + bytes(w)) as u64 * MAPS as u64)
@@ -58,19 +86,33 @@ fn read_map(input: &mut impl Read, side: u32, buf: &mut Vec<u8>) -> Result<()> {
 pub fn stream(
     input: &mut (impl Read + Seek),
     max_side: u32,
+    upload: impl FnMut(usize, usize, u32, u32, &[u8]),
+) -> Result<()> {
+    stream_catalog(input, max_side, false, upload)
+}
+
+pub fn stream_catalog(
+    input: &mut (impl Read + Seek),
+    max_side: u32,
+    world: bool,
     mut upload: impl FnMut(usize, usize, u32, u32, &[u8]),
 ) -> Result<()> {
+    let (magic, sets) = if world {
+        (WORLD_MAGIC, WORLD.as_slice())
+    } else {
+        (MAGIC, SURFACES.as_slice())
+    };
     ensure!(
-        input.seek(SeekFrom::End(0))? == length(),
-        "Неверная длина файла материалов берега"
+        input.seek(SeekFrom::End(0))? == catalog_len(sets),
+        "Неверная длина файла материалов"
     );
     input.rewind()?;
     let mut header = [0; 8];
     input.read_exact(&mut header)?;
-    ensure!(&header == MAGIC, "Неизвестный формат материалов берега");
+    ensure!(&header == magic, "Неизвестный формат материалов");
     ensure!(max_side.is_power_of_two(), "Неверный размер карты");
     let mut buf = vec![];
-    for (id, (name, side)) in SURFACES.into_iter().enumerate() {
+    for (id, &(name, side)) in sets.iter().enumerate() {
         for size in levels(side) {
             if size > max_side {
                 input.seek(SeekFrom::Current(((bytes(size) + 4) * MAPS) as i64))?;

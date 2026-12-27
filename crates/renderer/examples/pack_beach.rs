@@ -15,21 +15,29 @@ use xsource_renderer::beach_materials as pack;
 
 type Pixel = [u8; 8];
 
-fn source(dir: &Path, name: &str, side: u32) -> Result<Vec<Pixel>> {
+fn source(dir: &Path, name: &str, side: u32, mask: bool) -> Result<Vec<Pixel>> {
     let mut surface = vec![[0; 8]; side as usize * side as usize];
     for (tag, start, n) in [
         ("diff", 0, 3),
-        ("disp", 3, 1),
+        (if mask { "alpha" } else { "disp" }, 3, 1),
         ("nor_gl", 4, 2),
         ("arm", 6, 2),
     ] {
+        if name == "tree_stump_01" && tag == "disp" {
+            surface.par_iter_mut().for_each(|p| p[3] = 128);
+            continue;
+        }
         let path = dir.join(format!("{name}_{tag}_{}k.jpg", side / 1024));
         let decoder = ImageReader::open(&path)
             .with_context(|| path.display().to_string())?
             .into_decoder()?;
         // All four Cotton Jersey sources are 4096 x 4099. Resample together
         // rather than dropping the three bottom rows at the tile boundary.
-        let height = if name == "cotton_jersey" { 4099 } else { side };
+        let height = match name {
+            "cotton_jersey" => 4099,
+            "jolcham_oak_bark_01" => 8192,
+            _ => side,
+        };
         ensure!(
             decoder.dimensions() == (side, height),
             "Ожидается {side}×{height} пикселей в {}",
@@ -71,7 +79,7 @@ fn srgb(u: f32) -> u8 {
 
 // Filter albedo in linear light and unit normals in tangent space. Increase
 // the microfacet width where the smaller footprint hides normal variance.
-fn downsample(src: &[Pixel], side: usize) -> Vec<Pixel> {
+fn downsample(src: &[Pixel], side: usize, mask: bool) -> Vec<Pixel> {
     let linear: [f32; 256] = std::array::from_fn(|i| linear(i as u8));
     let mut out = vec![[0; 8]; side * side / 4];
     out.par_chunks_mut(side / 2)
@@ -91,8 +99,19 @@ fn downsample(src: &[Pixel], side: usize) -> Vec<Pixel> {
                 average *= 0.25;
                 let n = average.try_normalize().unwrap_or(Vec3::Z);
                 let variance = (1. - average.length()).clamp(0., 1.);
+                // Retain the colour of the visible part of a cutout, including thin needles.
+                // Keep actual coverage in A for derivative-aware alpha testing.
+                let weights = block.map(|v| if mask { v[3] as f32 } else { 1. });
+                let sum = weights.iter().sum::<f32>().max(1.);
                 for k in 0..3 {
-                    p[k] = srgb(block.iter().map(|v| linear[v[k] as usize]).sum::<f32>() * 0.25);
+                    p[k] = srgb(
+                        block
+                            .iter()
+                            .zip(weights)
+                            .map(|(v, w)| linear[v[k] as usize] * w)
+                            .sum::<f32>()
+                            / sum,
+                    );
                 }
                 for k in [3, 6] {
                     p[k] = ((block.iter().map(|v| u16::from(v[k])).sum::<u16>() + 2) / 4) as u8;
@@ -108,8 +127,8 @@ fn downsample(src: &[Pixel], side: usize) -> Vec<Pixel> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().collect();
     ensure!(
-        args.len() == 3,
-        "Укажите каталог JPEG и имя нового файла beach.xmat"
+        args.len() == 3 || (args.len() == 4 && args[3] == "--world"),
+        "Укажите каталог JPEG и имя нового файла .xmat [--world]"
     );
     let dir = Path::new(&args[1]);
     let path = Path::new(&args[2]);
@@ -117,16 +136,27 @@ fn main() -> Result<()> {
         fs::create_dir_all(parent)?;
     }
     let mut out = BufWriter::new(File::create_new(path)?);
-    out.write_all(pack::MAGIC)?;
-    for (name, side) in pack::SURFACES {
-        let mut pixels = source(dir, name, side)?;
+    let world = args.len() == 4;
+    let (magic, sets) = if world {
+        (pack::WORLD_MAGIC, pack::WORLD.as_slice())
+    } else {
+        (pack::MAGIC, pack::SURFACES.as_slice())
+    };
+    out.write_all(magic)?;
+    for (i, &(name, side)) in sets.iter().enumerate() {
+        let mask = world && pack::CUTOUTS.contains(&i);
+        let original = if name == "sand_03" { 8192 } else { side };
+        let mut pixels = source(dir, name, original, mask)?;
+        if side < original {
+            pixels = downsample(&pixels, original as usize, mask);
+        }
         println!("{name} {side}×{side}");
         for w in pack::levels(side) {
             for map in 0..pack::MAPS {
                 pack::write_map(&mut out, w, &bc::encode(&pixels, w, map))?;
             }
             if w > 1 {
-                pixels = downsample(&pixels, w as usize);
+                pixels = downsample(&pixels, w as usize, mask);
             }
         }
         let v = pixels[0];
@@ -137,8 +167,8 @@ fn main() -> Result<()> {
     }
     out.flush()?;
     drop(out);
-    pack::stream(&mut File::open(path)?, 8192, |_, _, _, _, _| {})?;
-    println!("Материалы проверены, {} байт", pack::length());
+    pack::stream_catalog(&mut File::open(path)?, 8192, world, |_, _, _, _, _| {})?;
+    println!("Материалы проверены, {} байт", pack::catalog_len(sets));
     Ok(())
 }
 
@@ -150,15 +180,22 @@ mod tests {
         let a = [0, 0, 0, 0, 128, 128, 220, 100];
         let b = [255, 255, 255, 255, 128, 128, 220, 100];
         assert_eq!(
-            downsample(&[a, b, b, a], 2)[0],
+            downsample(&[a, b, b, a], 2, false)[0],
             [188, 188, 188, 128, 128, 128, 220, 100]
         );
+    }
+    #[test]
+    fn transparent_padding_never_darkens_a_leaf() {
+        let a = [0, 0, 0, 0, 128, 128, 205, 20];
+        let b = [24, 91, 36, 255, 128, 128, 205, 20];
+        let p = downsample(&[a, b, a, a], 2, true)[0];
+        assert_eq!(&p[..4], &[24, 91, 36, 64]);
     }
     #[test]
     fn unresolved_normal_variation_increases_roughness() {
         let a = [3, 4, 5, 120, 190, 128, 230, 60];
         let b = [3, 4, 5, 120, 65, 128, 230, 60];
-        let p = downsample(&[a, b, b, a], 2)[0];
+        let p = downsample(&[a, b, b, a], 2, false)[0];
         assert!(p[4].abs_diff(128) <= 1 && p[7] > 100);
     }
 }
