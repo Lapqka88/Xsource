@@ -7,7 +7,8 @@ use super::{
 use std::collections::BTreeMap;
 use std::ops::Range;
 use xsource::{sim::Wilderness, wild::Tuft};
-const CAPACITY: usize = 88_000;
+mod sward;
+const CAPACITY: usize = 195_000;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct Stem {
@@ -17,15 +18,18 @@ pub(super) struct Stem {
 }
 pub(super) struct Meadow {
     patches: BTreeMap<(i32, i32), Vec<Tuft>>,
-    slots: [Vec<Stem>; 3],
+    swaths: Option<sward::Sward>,
+    slots: [Vec<Stem>; 6],
     pub instances: Buffer,
     pub indices: Buffer,
-    pub ranges: [Range<u32>; 3],
+    pub ranges: [Range<u32>; 6],
+    pub sward: RenderPipeline,
+    pub sward_shadow: RenderPipeline,
     pub visible: RenderPipeline,
     pub shadow: RenderPipeline,
 }
 impl Meadow {
-    pub fn new(d: &Device, shader: &wgpu::ShaderModule) -> Self {
+    pub fn new(d: &Device, shader: &wgpu::ShaderModule, photos: bool) -> Self {
         let mut indices = vec![];
         let ranges = [(14, 1), (8, 2), (5, 4)].map(|(count, step)| {
             let start = indices.len() as u32;
@@ -42,7 +46,28 @@ impl Meadow {
             }
             start..indices.len() as u32
         });
+        let cutouts = sward::indices(&mut indices);
+        let [a, b, c] = ranges;
+        let [leaves, near, far] = cutouts;
+        let ranges = [a, b, c, leaves, near, far];
         Self {
+            swaths: photos.then(sward::Sward::default),
+            sward: pipeline(
+                d,
+                shader,
+                "wild_sward",
+                Some("sward_lit"),
+                &[HDR, MOTION],
+                true,
+            ),
+            sward_shadow: pipeline(
+                d,
+                shader,
+                "wild_shadow_sward",
+                Some("sward_alpha"),
+                &[],
+                true,
+            ),
             instances: d.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Grass tussocks"),
                 size: (CAPACITY * size_of::<Stem>()) as u64,
@@ -71,7 +96,7 @@ impl Meadow {
         eye: Vec3,
         state: Option<&Wilderness>,
         inside: impl Fn(Vec3, f32) -> bool,
-    ) -> [Range<u32>; 3] {
+    ) -> [Range<u32>; 6] {
         let center = (eye.truncate() / 4.).floor().as_ivec2();
         self.patches
             .retain(|&(x, y), _| (x - center.x).abs() <= 15 && (y - center.y).abs() <= 15);
@@ -146,6 +171,9 @@ impl Meadow {
                     });
                 }
             }
+        }
+        if let Some(layer) = self.swaths.as_mut() {
+            layer.gather(w, eye, state, &inside, &mut self.slots[3..]);
         }
         let mut base = 0;
         std::array::from_fn(|i| {

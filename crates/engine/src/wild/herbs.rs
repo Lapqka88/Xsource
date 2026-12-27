@@ -40,7 +40,7 @@ impl Landscape {
             if !self.config.legacy && self.config.path_offset(p) < 0.526 + f(9) * 0.46 {
                 continue;
             }
-            let tree_cover = smooth(0.31, 0.8, a.canopy);
+            let tree_cover = smooth(0.25, 0.79, a.canopy);
             let variation = 0.5
                 + 0.27 * (p.x * 1.52 + (p.y * 0.83).cos() * 3.04).sin()
                 + 0.23 * (p.y * 1.19 - p.x * 0.28).cos();
@@ -74,7 +74,7 @@ impl Landscape {
                     0.15 + 0.21 * size,
                     0.6,
                 )
-            } else if tree_cover > 0.45 && water < 0.64 && r < 0.19 {
+            } else if tree_cover > 0.37 && water < 0.64 && r < 0.68 {
                 if variation < 0.39 {
                     (
                         choose(&[ShrubSorrel01, Moss01, Celandine01]),
@@ -83,14 +83,14 @@ impl Landscape {
                     )
                 } else {
                     (
-                        choose(&[Fern02, Fern02, NettlePlant, WeedPlant02, Shrub04, Shrub01]),
+                        choose(&[Fern02, Fern02, NettlePlant, WeedPlant02, PeriwinklePlant]),
                         0.21 + 0.36 * size,
                         0.57,
                     )
                 }
             } else if water > 0.56 && r < 0.082 {
                 (
-                    choose(&[Fern02, PeriwinklePlant, Shrub02, Shrub03, WeedPlant02]),
+                    choose(&[Fern02, PeriwinklePlant, NettlePlant, WeedPlant02]),
                     0.23 + 0.39 * size,
                     0.61,
                 )
@@ -101,15 +101,13 @@ impl Landscape {
             {
                 (
                     choose(&[
-                        FlowerEmpodium,
                         Dandelion01,
-                        FlowerGazania,
-                        FlowerHeliophila,
-                        FlowerStinkkruid,
                         Celandine01,
-                        FlowerUrsinia,
+                        NettlePlant,
+                        Celandine01,
+                        WeedPlant02,
                     ]),
-                    0.18 + 0.21 * size,
+                    0.143 + 0.189 * size,
                     0.32,
                 )
             } else {

@@ -42,29 +42,30 @@ impl Landscape {
             let open = 1. - forest;
             let moisture = smooth(-0.08, 0.14, dh);
             let sparse =
-                (0.54 + 0.58 * density) * open + (0.045 + 0.39 * density * density) * forest;
+                (0.77 + 0.48 * density) * open + (0.045 + 0.39 * density * density) * forest;
             let cover = (sparse + bank * 0.42)
                 * (1. - a.rock)
                 * (1. - a.snow)
                 * smooth(1.46, 2.4, a.h)
                 * moisture;
             if f(0) > cover
-                || (!self.config.legacy && self.config.path_offset(p) < 0.63 + f(14) * 0.33)
+                || (!self.config.legacy
+                    && self.config.path_offset(p) < 0.424 + f(14) * 0.462 + patch * 0.184)
             {
                 continue;
             }
-            let height = 0.104 + 0.145 * density + 0.142 * f(4) + 0.039 * large;
+            let height = 0.213 + 0.152 * density + 0.224 * f(4) + 0.061 * large;
             let broad = forest * (1. - 0.74 * bank);
             let blossoming =
-                smooth(0.16, 0.74, noise(id ^ 29, p * 0.29) + 0.14 * fine) * open * moisture;
-            let (kind, h) = if f(5) < 0.044 * blossoming {
-                (3, height * 1.29 + 0.087)
+                smooth(-0.02, 0.64, noise(id ^ 29, p * 0.226) + 0.194 * fine) * open * moisture;
+            let (kind, h) = if f(5) < 0.079 * blossoming {
+                (3, height * 1.083 + 0.072)
             } else if bank > 0.6 && f(5) < 0.63 * bank {
-                (2, height * (1.15 + 1.16 * density))
-            } else if f(6) < 0.74 * broad + 0.07 * bank {
-                (1, 0.064 + 0.153 * density + 0.113 * f(7))
+                (2, height * (0.879 + 0.72 * density))
+            } else if f(6) < 0.76 * broad + 0.081 * bank + 0.084 * open * density {
+                (1, 0.083 + 0.188 * density + 0.15 * f(7))
             } else {
-                (0, height * (0.62 + 0.38 * open + bank * 0.26))
+                (0, height * (0.363 + 0.637 * open + bank * 0.123))
             };
             emit(Tuft {
                 root: p.extend(a.h - 0.017),
@@ -74,6 +75,123 @@ impl Landscape {
                 seed: f(11),
                 color,
             });
+        }
+    }
+}
+
+/// Coarser 8 × 8 m layer of interlocking grass, seed heads, flowers and
+/// rosettes. Distinct from the individual blades in the foreground. All
+/// distances choose subsets of this same world-space population.
+impl Landscape {
+    pub fn swaths(&self, x: i32, y: i32, mut emit: impl FnMut(Tuft)) {
+        let start = Vec2::new(x as f32, y as f32) * 8.;
+        let id = self.config.seed ^ 0xb2fe0d;
+        let s = hash(id ^ 0xb7d3, x, y);
+        for i in 0..18 * 18 {
+            let seed = hash(s, i, 15);
+            let f = |k| unit(hash(seed, k, -19));
+            let jitter = Vec2::new(f(1), f(2));
+            let p = start + (Vec2::new((i % 18) as f32, (i / 18) as f32) + jitter) * (8. / 18.);
+            if p.abs().max_element() >= self.extent() {
+                continue;
+            }
+            let a = self.at(p);
+            let dh = a.h - a.water;
+            if a.h < 1.53 || dh < 0.042 || a.rock > 0.74 || a.snow > 0.43 {
+                continue;
+            }
+            let large = noise(id, p * 0.085);
+            let patch = noise(id ^ 13, p * 0.379 + Vec2::new(large, large * 0.51));
+            let fine = noise(id ^ 91, p * 1.263);
+            let density = smooth(-0.41, 0.32, patch * 0.69 + fine * 0.44 + large * 0.24);
+            let forest = smooth(0.29, 0.82, a.canopy);
+            let bank = smooth(1.37, 0.156, dh);
+            let pool = smooth(0.036, 0.417, dh + patch * 0.217);
+            let grass = (1. - 0.87 * forest) * (0.881 + 0.281 * density) + 0.23 * bank;
+            let density_mask =
+                (grass + forest * density.powi(3) * 0.63) * pool * (1. - a.rock) * (1. - a.snow);
+            if f(0) > density_mask
+                || (!self.config.legacy
+                    && self.config.path_offset(p) < 0.56 + f(12) * 0.37 + 0.15 * patch)
+            {
+                continue;
+            }
+            let bloom = smooth(-0.026, 0.716, noise(id ^ 29, p * 0.226) + 0.194 * fine)
+                * (1. - forest)
+                * (1. - bank * 0.84);
+            let size = 0.367 + 0.216 * density + 0.196 * f(4) + 0.074 * large;
+            let group = noise(id ^ 671, p * 0.317);
+            let (kind, height) = if forest > 0.46 && f(9) < 0.913 * forest {
+                let ivy = if group > 0.03 { 48 } else { 60 };
+                (ivy, 0.129 + 0.16 * f(6) + 0.137 * density)
+            } else if f(7) < 0.154 * bloom {
+                (44, size * 0.939)
+            } else if f(8) < (0.23 + 0.22 * group) * (1. - bank) {
+                (if f(10) < 0.52 { 52 } else { 56 }, size * 0.643)
+            } else if f(9) < 0.296 + group * 0.242 + 0.197 * bank {
+                (40, size * 0.91)
+            } else if f(5) < 0.131 + bank * 0.37 {
+                (36, size * 1.08 + bank * 0.126)
+            } else {
+                (32, size * 0.901)
+            };
+            emit(Tuft {
+                root: p.extend(a.h - 0.037),
+                height,
+                kind: kind + (f(15) * 4.) as u8 % 4,
+                seed: f(11),
+                color: 0.471 + large * 0.283 + patch * 0.191 + fine * 0.137 + f(3) * 0.158,
+                shade: forest,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wild::{Config, Landmark};
+
+    #[test]
+    fn swaths_repeat_on_land_and_leave_the_tread_open() {
+        let c = Config {
+            span: 1024,
+            ..Config::default()
+        };
+        let w = Landscape::generate(c).unwrap();
+        let tile = (c.view(Landmark::Trail).0.truncate() / 8.)
+            .floor()
+            .as_ivec2();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut count = 0;
+        for y in tile.y - 4..=tile.y + 4 {
+            for x in tile.x - 4..=tile.x + 4 {
+                let plant = |t: Tuft| {
+                    (
+                        t.root.to_array().map(f32::to_bits),
+                        t.height.to_bits(),
+                        t.kind,
+                    )
+                };
+                let mut first = Vec::new();
+                w.swaths(x, y, |t| {
+                    let p = t.root.truncate();
+                    let a = w.at(p);
+                    assert!(a.h > a.water && (a.h - t.root.z - 0.037).abs() < 0.0001);
+                    assert!((32..64).contains(&t.kind) && t.height > 0.);
+                    assert!(c.path_offset(p) > 0.395);
+                    seen.insert(t.kind / 4);
+                    count += 1;
+                    first.push(plant(t))
+                });
+                let mut second = Vec::new();
+                w.swaths(x, y, |t| second.push(plant(t)));
+                assert_eq!(first, second);
+            }
+        }
+        assert!(count > 500);
+        for family in [8, 9, 10, 11, 13, 14] {
+            assert!(seen.contains(&family));
         }
     }
 }

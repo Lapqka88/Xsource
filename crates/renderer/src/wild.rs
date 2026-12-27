@@ -206,6 +206,7 @@ impl Valley {
         let maps = old
             .map(|v| v.maps.clone())
             .unwrap_or_else(|| scans::Materials::new(d, q));
+        let photos = maps.has_flora;
         let shapes = old
             .and_then(|v| v.shapes.clone())
             .or_else(|| mesh::Shapes::new(d));
@@ -272,7 +273,7 @@ impl Valley {
             solid: make("wild_scan", "scan_color"),
             shapes,
             herbs: plants::GroundCover::default(),
-            meadow: meadow::Meadow::new(d, &module),
+            meadow: meadow::Meadow::new(d, &module, photos),
             sun: light::Sun::new(d, &module),
         })
     }
@@ -539,6 +540,15 @@ impl Valley {
                     pass.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(g.ranges[0].clone(), 0, grass[0].clone());
                 }
+                if k == 0 && (!grass[3].is_empty() || !grass[4].is_empty()) {
+                    let g = &self.meadow;
+                    pass.set_pipeline(&g.sward_shadow);
+                    pass.set_bind_group(0, &group(&g.sward_shadow, &[0, 1, 3, 10, 25, 28]), &[]);
+                    pass.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    for i in [3, 4] {
+                        pass.draw_indexed(g.ranges[i].clone(), 0, grass[i].clone());
+                    }
+                }
             }
         }
         let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -591,7 +601,15 @@ impl Valley {
             p.set_pipeline(&g.visible);
             p.set_bind_group(0, &group(&g.visible, &[0, 1, 5, 10, 20, 21, 25]), &[]);
             p.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
-            for (instances, indices) in grass.into_iter().zip(&g.ranges) {
+            for (i, (instances, indices)) in grass.into_iter().zip(&g.ranges).enumerate() {
+                if i == 3 && self.maps.has_flora {
+                    p.set_pipeline(&g.sward);
+                    p.set_bind_group(
+                        0,
+                        &group(&g.sward, &[0, 1, 3, 5, 10, 20, 21, 25, 28, 29]),
+                        &[],
+                    );
+                }
                 if instances.is_empty() {
                     continue;
                 }

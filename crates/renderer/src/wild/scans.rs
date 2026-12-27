@@ -15,6 +15,7 @@ use xsource::wild::catalog::{LARGE_SCANS, SCANS};
 pub(super) struct Materials {
     pub views: [TextureView; 3],
     pub flora: [TextureView; 3],
+    pub has_flora: bool,
     pub sampler: wgpu::Sampler,
     pub habitats: [[TextureView; 3]; 2],
 }
@@ -217,8 +218,10 @@ impl Materials {
                     eprintln!("Встроенные листья. {e:#}");
                     None
                 }
-            })
-            .unwrap_or_else(|| textures(d, 1, 2).map(|t| t.create_view(&Default::default())));
+            });
+        let has_flora = flora.is_some();
+        let flora =
+            flora.unwrap_or_else(|| textures(d, 1, 2).map(|t| t.create_view(&Default::default())));
         let habitats = extra.unwrap_or_else(|| {
             std::array::from_fn(|_| textures(d, 1, 2).map(|t| t.create_view(&Default::default())))
         });
@@ -239,6 +242,7 @@ impl Materials {
         Self {
             views,
             flora,
+            has_flora,
             sampler,
             habitats,
         }

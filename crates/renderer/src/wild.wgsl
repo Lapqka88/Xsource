@@ -167,6 +167,17 @@ fn sample_ground(id:i32,uv:vec2f)->Surface{
     let c=textureSample(rough,aniso,uv,id).xy;
     return Surface(a.rgb,b,c.x,c.y,a.a);
 }
+fn topsoil(id:i32,scale:f32,q:vec2f,du:vec2f,dv:vec2f)->Surface {
+    let c=textureSampleGrad(paint,aniso,q*scale,id,du*scale,dv*scale);
+    let xy=textureSampleGrad(bumps,aniso,q*scale,id,du*scale,dv*scale).rg*2.-1.;
+    let arm=textureSampleGrad(rough,aniso,q*scale,id,du*scale,dv*scale);
+    let normal=vec2f(xy.x*0.874+xy.y*0.486,xy.x*0.486-xy.y*0.874);
+    return Surface(c.rgb,normal,arm.x,arm.y,c.a);
+}
+fn blend_ground(a:Surface,b:Surface,t:f32)->Surface{
+    return Surface(mix(a.albedo,b.albedo,t),mix(a.normal,b.normal,t),
+        mix(a.ao,b.ao,t),mix(a.r,b.r,t),mix(a.h,b.h,t));
+}
 fn shade_floor(p:vec3f,n:vec3f,albedo:vec3f,ao:f32,roughness:f32,shade:f32,occl:f32)->vec3f{
     let l=frame.sun.xyz;
     let v=normalize(frame.eye.xyz*metre-p);
@@ -211,8 +222,9 @@ fn hill_light(p:vec3f,far:f32)->f32{
     let distance=length(frame.eye.xyz*metre-p);
     let path=length(vec2f((local.z*255.-128.)/12.,local.w*7.083));
     let gravel=noise(p.xy*4.29)*0.63+noise(p.xy*12.7)*0.37;
-    let track=(1.-smoothstep(0.44,0.879,path+gravel*0.37-0.173+noise(p.xy*0.63)*0.21))*
-        smoothstep(0.019,0.238,p.z-i.tint.y);
+    let rut=noise(p.yx*0.842)+0.41*noise(p.xy*6.66);
+    let rim=path+gravel*0.316+rut*0.29-0.296;
+    let track=(1.-smoothstep(0.347,0.738,rim))*smoothstep(-0.02,0.154,p.z-i.tint.y);
     let fleck=noise(p.xy*0.056)*0.55+noise(p.xy*0.197)*0.3+noise(p.xy*0.72)*0.15;
     let sand=1.-smoothstep(1.58,2.52,p.z+fleck*0.47);
     let exact=i.tint.z>0.5;
@@ -234,32 +246,107 @@ fn hill_light(p:vec3f,far:f32)->f32{
     let stand=b.x*0.68+canopy*0.32;
     let shade=smoothstep(0.38,0.92,stand+0.364*(fleck-0.5));
     let frost=smoothstep(0.29,0.75,b.a+fleck*0.48-0.24-(1.-n.z)*1.5);
+    let extended=textureNumLayers(paint)>=35u;
+    let dry=p.z-i.tint.y;
+    let creek=(1.-sand)*(1.-smoothstep(0.121,0.497,dry+(fleck-0.5)*0.51+(gravel-0.56)*0.168));
+    let scarp=rock*(1.-sand)*(1.-frost);
+    // Material weights come from the same crossing, high water mark and
+    // forest mask as the placement rules. Micro-height breaks up their edges.
     let soil=select(select(3,0,shade>0.37),16,sand>0.5);
-    let stone=select(select(select(select(1,2,wet>0.37),17,p.z<i.tint.y-0.007),5,rock>0.31),7,frost>0.36);
+    let stone=select(select(select(select(1,2,wet>0.37),17,dry< -0.007),5,rock>0.31),7,frost>0.36);
     let uv=p.xy+vec2f(p.z*0.19,p.z*0.07);
     let a=sample_ground(soil,uv*select(0.5,0.317,soil==0));
     let c=sample_ground(stone,vec2f(uv.y,uv.x)*0.558);
     let mixval=mix(0.074,0.67,shade)*(1.-sand);
     let m=smoothstep(0.08,0.86,max(max(rock,frost),max(mixval,wet*(1.-sand)*0.86))+(c.h-a.h)*0.37);
     let dirt=mix(a.albedo,c.albedo,m);
-    let pasture=noise(p.xy*0.018+fleck)*0.52+fleck*0.48;
-    let grass=mix(vec3f(0.035,0.075,0.012),vec3f(0.148,0.214,0.04),smoothstep(0.052,0.948,pasture));
     let meadow=(1.-sand)*(1.-shade)*(1.-rock)*(1.-wet)*(1.-frost);
-    let moss=shade*(0.29+0.43*fleck)*(1.-rock)*(1.-sand)*(1.-wet)*(1.-frost);
-    let open=grass*(0.664+1.018*a.albedo.g)*(0.854+0.25*gravel);
-    let stone_tint=mix(vec3f(1.),vec3f(0.673,0.781,0.881),rock);
-    let forest_color=mix(dirt*vec3f(0.809,0.838,0.747),vec3f(0.049,0.055,0.02),moss);
-    var col=mix(forest_color*stone_tint,open,meadow*0.962)*(0.764+0.36*fleck)*(1.-wet*0.417);
-    col=mix(col,vec3f(0.224,0.17,0.106)*(0.47+gravel*0.542+0.8*c.albedo.x),track*0.96);
-    col*=mix(vec3f(1.),vec3f(0.86,0.75,0.63),churn);
-    if p.z<i.tint.y-0.005 && sand<0.5 {
-        col*=vec3f(1.63,1.76,1.65);
+    let moss=shade*(0.187+0.29*fleck)*(1.-rock)*(1.-sand)*(1.-wet)*(1.-frost);
+    var xy=mix(a.normal,c.normal.yx,m);
+    var ao=mix(a.ao,c.ao,m);
+    var grit=mix(a.r,c.r,m);
+    let rock_tint=mix(vec3f(1.),vec3f(0.673,0.781,0.881),rock);
+    let floor=mix(dirt*vec3f(0.953,0.921,0.821),vec3f(0.049,0.055,0.02),moss);
+    // Use real turf under physical grass. Vary at 80 cm, 7 m and 60 m.
+    // The finer two frequencies continue past the final individual clumps.
+    let stand_tone=noise(p.xy*0.018+fleck*0.45);
+    let grain_field=noise(p.xy*1.193+vec2f(fleck,gravel)*0.63);
+    let pasture=0.36*stand_tone+fleck*0.34+grain_field*0.194+gravel*0.106;
+    let grass=mix(vec3f(0.022,0.052,0.008),vec3f(0.119,0.181,0.029),smoothstep(0.173,0.889,pasture));
+    let distant=smoothstep(19.,164.,distance);
+    let texture_weight=clamp(0.64+1.191*a.albedo.g,0.53,1.345);
+    let open=grass*texture_weight*(0.715+0.56*gravel)*(0.673+0.196*distant);
+    var col=mix(floor*rock_tint,open,meadow*0.988);
+    if extended {
+        // Two surface samples per pixel. Gradients are taken before choosing
+        // a material so the edges do not fall back to a blurred mip.
+        let soil_uv=vec2f(dot(uv,vec2f(0.874,0.486)),dot(uv,vec2f(-0.486,0.874)));
+        let du=dpdx(soil_uv);let dv=dpdy(soil_uv);
+        let coarse=0.36*fleck+0.38*noise(p.xy*0.68)+0.26*gravel;
+        var turf=topsoil(22,0.314,soil_uv,du,dv);
+        var other=topsoil(21,0.108,soil_uv,du,dv);
+        var w=smoothstep(0.22,0.83,coarse);
+        var tint=vec3f(1.);
+        var mask=0.;
+        let fade_rock=smoothstep(0.205,0.914,scarp);
+        let fade_soil=smoothstep(0.22,0.76,stand+0.367*(gravel-0.5));
+        if creek>0.014 {
+            turf=topsoil(25,0.691,soil_uv,du,dv);
+            other=topsoil(select(26,27,dry< -0.162),0.464,soil_uv,du,dv);
+            w=smoothstep(0.17,0.84,0.67*coarse+0.361*(1.-smoothstep(-0.431,0.19,dry)));
+            mask=smoothstep(0.013,0.694,creek);
+            tint=vec3f(0.994,1.083,1.152);
+        } else if track>0.006 {
+            turf=topsoil(20,0.691,soil_uv,du,dv);
+            let pack=smoothstep(0.329,0.742,coarse+0.173*(gravel-0.5));
+            let gravelly=topsoil(34,0.445,soil_uv,du,dv);
+            let grass_path=topsoil(19,0.519,soil_uv,du,dv);
+            other=blend_ground(gravelly,grass_path,smoothstep(0.176,0.531,rim));
+            w=0.13+0.421*pack+0.349*smoothstep(0.23,0.52,rim);
+            mask=smoothstep(0.005,0.817,track);
+            tint=vec3f(0.975,1.031,1.137)*(0.687+0.534*gravel);
+        } else if fade_rock>0.003 {
+            turf=topsoil(33,0.178,soil_uv,du,dv);
+            other=topsoil(32,0.123,soil_uv,du,dv);
+            w=smoothstep(0.366,0.752,coarse+0.472*(1.-n.z));
+            mask=fade_rock;
+            tint=vec3f(0.813,0.966,1.272);
+        } else if fade_soil>0.004 {
+            turf=topsoil(24,0.51,soil_uv,du,dv);
+            other=topsoil(23,0.47,soil_uv,du,dv);
+            w=smoothstep(0.246,0.726,coarse);
+            mask=fade_soil;
+            tint=vec3f(1.249,1.104,1.016);
+        }
+        let mixh=w+(other.h-turf.h)*clamp(2.4*w*(1.-w),0.,1.);
+        let rock_fine=blend_ground(turf,other,clamp(mixh,0.,1.));
+        let level=rock_fine.h-a.h;
+        let cover_mask=clamp(mask+level*mask*(1.-mask)*1.6,0.,1.)*(1.-sand)*(1.-frost);
+        let base=rock_fine.albedo;
+        let ground_grow=meadow*(1.-cover_mask);
+        let grass_glint=clamp(0.612+base.g*2.091+0.157*rock_fine.h,0.53,1.536);
+        col=mix(col*mix(1.,grass_glint,ground_grow*0.83),base*tint,cover_mask);
+        let micro_relief=max(cover_mask,ground_grow*0.619);
+        xy=mix(xy,rock_fine.normal,micro_relief);
+        ao=mix(ao,rock_fine.ao,micro_relief*0.711);
+        grit=mix(grit,rock_fine.r,cover_mask);
+    }else{
+        col=mix(col,vec3f(0.224,0.17,0.106)*(0.47+gravel*0.542+0.8*c.albedo.x),track*0.96);
     }
-    let xy=mix(a.normal,c.normal.yx,m);
+    col*=(0.772+0.429*fleck)*(1.-wet*0.417);
+    col*=mix(vec3f(1.),vec3f(0.86,0.75,0.63),churn);
+    if dry< -0.005 && sand<0.5 {
+        col*=vec3f(1.34,1.41,1.32);
+    }
     let detail=normalize(n+vec3f(xy,0.)*select(0.,0.72,frame.shading.x!=0u));
     let light=forest_light(p,n,hill_light(p,distance));
     let occl=1.-(0.248*canopy+0.24*stand)*f32(frame.flags.z);
-    var rad=shade_floor(p,detail,col,mix(a.ao,c.ao,m),mix(mix(a.r,c.r,m),0.19,min(1.,film*0.84+wet*0.16)),light,occl);
+    var rad=shade_floor(p,detail,col,ao,mix(grit,0.19,min(1.,film*0.84+wet*0.16)),light,occl);
+    // Sub-pixel grass should shade like the surrounding blades. Keep
+    // deformed sand, streambed and rocky outcrops in the dielectric path.
+    let carpet=meadow*(1.-track)*(1.-creek);
+    let sward=col*(vec3f(0.313,0.393,0.449)*occl*day()+light*sunlight()*(0.187+0.398*max(0.,dot(detail,frame.sun.xyz))))*mix(0.85,1.,ao);
+    rad=mix(rad,sward,carpet*(0.864-0.41*smoothstep(116.,413.,distance)));
     if exact {
         let reflected=reflect(normalize(p-frame.eye.xyz*metre),normalize(mix(detail,n,0.75)));
         let grazing=pow(1.-clamp(reflected.z,0.,1.),4.);
