@@ -4,3 +4,8 @@ mod fabric;
 mod thermal;
 pub use fabric::{Fabric, FabricContact, FabricImpulse, GrabPoint, Particle, Sheet};
 pub use thermal::{Environment, Exhaust, Patch, Substrate};
+
+mod timber;
+pub use timber::{SECTORS, Timber};
+mod fluid;
+pub use fluid::{Basin, FloatSample, Liquid, Mode};
