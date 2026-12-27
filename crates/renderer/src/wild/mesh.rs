@@ -4,10 +4,10 @@ use super::{Arc, Buffer, Device, Pod, Queue, Usage, Vec3, Zeroable, buffer};
 use glam::Quat;
 use std::ops::Range;
 use xsource::wild::{Collection, LEVELS, Model};
-const CAPACITY: usize = 110_000;
+const CAPACITY: usize = 165_000;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Vertex {
+pub(super) struct Vertex {
     point: [f32; 4],
     normal: [f32; 4],
 }
@@ -39,7 +39,7 @@ pub(super) struct Shapes {
     pub vertices: Buffer,
     pub indices: Buffer,
     pub instances: Buffer,
-    pub slots: Vec<Vec<Pose>>,
+    slots: [Vec<Vec<Pose>>; 3],
     ranges: Vec<Range<u32>>,
 }
 impl Shapes {
@@ -85,35 +85,41 @@ impl Shapes {
                 usage: Usage::STORAGE | Usage::COPY_DST,
                 mapped_at_creation: false,
             }),
-            slots: vec![Vec::new(); ranges.len()],
+            slots: std::array::from_fn(|_| vec![Vec::new(); ranges.len()]),
             ranges,
         })
     }
     pub fn add(&mut self, model: Model, random: f32, lod: usize, pose: Pose) {
         let index = self.catalog.variant(model, random);
-        self.slots[LEVELS * index + lod].push(pose);
+        self.slots[0][LEVELS * index + lod].push(pose);
     }
-    pub fn upload(&mut self, q: &Queue) -> Vec<Batch> {
+    pub fn cast(&mut self, model: Model, random: f32, lod: usize, pose: Pose, cascade: usize) {
+        let index = self.catalog.variant(model, random);
+        self.slots[cascade + 1][LEVELS * index + lod].push(pose);
+    }
+    pub fn upload(&mut self, q: &Queue) -> [Vec<Batch>; 3] {
         let mut packed = Vec::new();
-        let mut batches = Vec::new();
-        for (i, s) in self.slots.iter_mut().enumerate() {
-            if !s.is_empty() {
-                let first = packed.len() as u32;
-                s.truncate(CAPACITY - packed.len());
-                packed.extend_from_slice(s);
-                s.clear();
-                let end = packed.len() as u32;
-                if first < end {
-                    batches.push(Batch {
-                        indices: self.ranges[i].clone(),
-                        instances: first..end,
-                    });
+        let mut result: [Vec<Batch>; 3] = Default::default();
+        for (set, batches) in self.slots.iter_mut().zip(result.iter_mut()) {
+            for (i, s) in set.iter_mut().enumerate() {
+                if !s.is_empty() {
+                    let first = packed.len() as u32;
+                    s.truncate(CAPACITY - packed.len());
+                    packed.extend_from_slice(s);
+                    s.clear();
+                    let end = packed.len() as u32;
+                    if first < end {
+                        batches.push(Batch {
+                            indices: self.ranges[i].clone(),
+                            instances: first..end,
+                        });
+                    }
                 }
             }
         }
         if !packed.is_empty() {
             q.write_buffer(&self.instances, 0, bytemuck::cast_slice(&packed));
         }
-        batches
+        result
     }
 }

@@ -1,5 +1,6 @@
 struct Region {
     size:vec4f, right:vec4f, forward:vec4f, weather:vec4f,
+    sky:vec4f,cascade:array<mat4x4f,2>,
 }
 struct Inst { pos:vec4f, shape:vec4f }
 @group(0) @binding(1) var<uniform> region:Region;
@@ -124,8 +125,8 @@ fn shade_floor(p:vec3f,n:vec3f,albedo:vec3f,ao:f32,roughness:f32,shade:f32,occl:
     let col=mix(dirt,grass*(0.41+0.68*a.albedo.g),meadow*0.91)*(0.81+0.33*fleck)*(1.-wet*0.47);
     let xy=mix(a.normal,c.normal.yx,m);
     let detail=normalize(n+vec3f(xy,0.)*select(0.,0.72,frame.shading.x!=0u));
-    let light=1.-smoothstep(0.03,0.98,tree_sh)*0.92*f32(frame.flags.y);
-    let occl=1.-0.51*canopy* f32(frame.flags.z);
+    let light=forest_light(p,n,1.-smoothstep(0.03,0.98,tree_sh)*0.92);
+    let occl=1.-0.49*canopy*f32(frame.flags.z);
     let rad=shade_floor(p,detail,col,mix(a.ao,c.ao,m),mix(mix(a.r,c.r,m),0.21,wet),light,occl);
     return finish(p,select(rad,0.5+0.5*detail,frame.flags.x==2u));
 }

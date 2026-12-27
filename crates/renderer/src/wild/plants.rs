@@ -63,6 +63,11 @@ impl GroundCover {
                         h.random(3),
                         [1. - h.stiffness, 0., 0., 0.],
                     );
+                    if d < 19. && visible.sun.is_some() && height > 0.145 {
+                        visible
+                            .shapes
+                            .cast(h.model, h.random(16), lod.max(1), pose, 0);
+                    }
                     visible.shapes.add(h.model, h.random(16), lod, pose);
                 }
             }
@@ -77,6 +82,7 @@ pub(super) struct Plants<'a> {
     pub eye: Vec3,
     pub inside: &'a dyn Fn(Vec3, f32) -> bool,
     pub alpha: f32,
+    pub sun: Option<[glam::Mat4; 2]>,
 }
 impl Plants<'_> {
     pub fn nearby(&mut self) {
@@ -85,7 +91,9 @@ impl Plants<'_> {
         for i in w.tile_ids(eye.truncate(), GEOMETRY_END + 5.) {
             let t = &w.tiles[i];
             let c = t.center.extend((t.min_h + t.max_h) * 0.5 + 7.);
-            if !(self.inside)(c - eye, 32. + (t.max_h - t.min_h) * 0.5) {
+            if (self.sun.is_none() || c.distance_squared(eye) > 147. * 147.)
+                && !(self.inside)(c - eye, 32. + (t.max_h - t.min_h) * 0.5)
+            {
                 continue;
             }
             for &o in w.trees_in(i) {
@@ -131,12 +139,11 @@ impl Plants<'_> {
         } else {
             (size * 53. + 15.).min(87.)
         };
-        if d > end
-            || !(self.inside)(
-                p - self.eye + Vec3::Z * (size * 0.44),
-                if loose { size * 1.52 } else { r },
-            )
-        {
+        let visible = (self.inside)(
+            p - self.eye + Vec3::Z * (size * 0.44),
+            if loose { size * 1.52 } else { r },
+        );
+        if d > end || (!visible && (self.sun.is_none() || d > 126.)) {
             return;
         }
         let (origin, rot) = b.map_or_else(|| o.rest_pose(self.world), |f| f.pose(self.alpha));
@@ -185,6 +192,25 @@ impl Plants<'_> {
         };
         let state = [flex, wet, cut, if loose { 1. } else { 0. }];
         let pose = Pose::new(origin, rot, scale, kind, seed, state);
+        if let Some(matrices) = self.sun {
+            let center = origin + rot * (Vec3::Z * size * 0.46);
+            for (k, vp) in matrices.into_iter().enumerate() {
+                let pos = vp.transform_point3(center);
+                let width = if k == 0 { 15. } else { 68. };
+                if pos.truncate().abs().max_element() > 1. + r / width || pos.z < 0. || pos.z > 1. {
+                    continue;
+                }
+                if k == 1 && size < 0.25 {
+                    continue;
+                }
+                let shadow_lod = if k == 0 { lod } else { lod.max(1) };
+                self.shapes
+                    .cast(species, o.random(333), shadow_lod, pose, k);
+            }
+        }
+        if !visible {
+            return;
+        }
         self.shapes.add(species, o.random(333), lod, pose);
         if tree && d < 25. && !loose {
             let radius = o.radius;

@@ -1,9 +1,12 @@
 //! Dedicated outdoor forward renderer. Scene entities and the ground texture
 //! share the same world coordinates in the simulation. Only the VP is in HU.
 mod canopy;
+mod light;
 mod mesh;
 mod plants;
 mod scans;
+#[cfg(test)]
+mod tests;
 use super::{
     Format, HDR, MOTION, Res, Stats, coast::Frame, color_clear, depth, geometry::buffer, pipeline,
 };
@@ -22,7 +25,9 @@ const SHADER: &str = concat!(
     "\n",
     include_str!("wild.wgsl"),
     "\n",
-    include_str!("leaves.wgsl")
+    include_str!("leaves.wgsl"),
+    "\n",
+    include_str!("sunshade.wgsl")
 );
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -38,6 +43,8 @@ struct Meta {
     right: [f32; 4],
     forward: [f32; 4],
     weather: [f32; 4],
+    sky: [f32; 4],
+    cascade: [[[f32; 4]; 4]; 2],
 }
 
 fn field(d: &Device, q: &Queue, w: &Landscape) -> [TextureView; 3] {
@@ -126,6 +133,7 @@ pub(super) struct Valley {
     solid: RenderPipeline,
     shapes: Option<mesh::Shapes>,
     herbs: plants::GroundCover,
+    sun: light::Sun,
 }
 
 fn mesh(d: &Device) -> (Buffer, Vec<std::ops::Range<u32>>) {
@@ -200,6 +208,7 @@ impl Valley {
             solid: make("wild_scan", "scan_color"),
             shapes,
             herbs: plants::GroundCover::default(),
+            sun: light::Sun::new(d, &module),
         })
     }
     pub fn draw(&mut self, camera: &Camera, f: Frame<'_>) {
@@ -209,6 +218,7 @@ impl Valley {
             encoder,
             uniform,
             linear,
+            compare,
             targets,
             frame,
             stats,
@@ -235,7 +245,10 @@ impl Valley {
         let weather = forest.map_or([2., 0.8, 0., 0.], |s| {
             [s.wind.x, s.wind.y, s.wet, s.weather as u8 as f32]
         });
-        let batches = if let Some(shapes) = &mut self.shapes {
+        let sun = frame.scene.sun.try_normalize().unwrap_or(Vec3::Z);
+        let matrices = light::matrices(eye, forward, sun);
+        let shadows = f.o.shadows && sun.z > 0.005 && self.shapes.is_some();
+        let [batches, near, far] = if let Some(shapes) = &mut self.shapes {
             let mut list = plants::Plants {
                 shapes,
                 world: w,
@@ -243,18 +256,21 @@ impl Valley {
                 eye,
                 inside: &inside,
                 alpha: sim.map_or(1., |s| s.interpolation_alpha()),
+                sun: shadows.then_some(matrices),
             };
             list.nearby();
             self.herbs.gather(&mut list);
             shapes.upload(q)
         } else {
-            Vec::new()
+            Default::default()
         };
         let meta = Meta {
             size: [w.extent(), w.step, w.side as f32, time],
             right: right.extend(tx).to_array(),
             forward: forward.extend(ty).to_array(),
             weather,
+            sky: [shadows as u32 as f32, 0., 0., 0.],
+            cascade: matrices.map(|m| m.to_cols_array_2d()),
         };
         q.write_buffer(&self.config, 0, bytemuck::bytes_of(&meta));
         let mut ground: [Vec<Item>; 7] = Default::default();
@@ -263,7 +279,9 @@ impl Valley {
         for (i, tile) in w.tiles.iter().enumerate() {
             let center = tile.center.extend((tile.min_h + tile.max_h) * 0.5 + 7.);
             let delta = center - eye;
-            if !inside(delta, 31. + (tile.max_h - tile.min_h) * 0.5) {
+            if !(shadows && delta.length_squared() < 129. * 129.)
+                && !inside(delta, 31. + (tile.max_h - tile.min_h) * 0.5)
+            {
                 continue;
             }
             let distance = delta.length();
@@ -339,12 +357,19 @@ impl Valley {
         if let Some(shapes) = &self.shapes {
             resources.push(shapes.vertices.as_entire_binding());
             resources.push(shapes.instances.as_entire_binding());
-            for bank in &self.maps.habitats {
-                for view in bank {
-                    resources.push(Res::TextureView(view));
-                }
+        } else {
+            resources.extend([
+                self.items.as_entire_binding(),
+                self.items.as_entire_binding(),
+            ]);
+        }
+        for bank in &self.maps.habitats {
+            for view in bank {
+                resources.push(Res::TextureView(view));
             }
         }
+        resources.push(Res::TextureView(&self.sun.array));
+        resources.push(Res::Sampler(compare));
         let group = |pipe: &RenderPipeline, bindings: &[u32]| {
             let entries = bindings
                 .iter()
@@ -359,6 +384,31 @@ impl Valley {
                 entries: &entries,
             })
         };
+        if shadows && let Some(shapes) = &self.shapes {
+            for (k, set) in [near, far].into_iter().enumerate() {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Sun through branches"),
+                    depth_stencil_attachment: depth(&self.sun.depth[k]),
+                    ..Default::default()
+                });
+                let land = &self.sun.terrain[k];
+                let flora = &self.sun.foliage[k];
+                pass.set_pipeline(land);
+                pass.set_index_buffer(self.mesh.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_bind_group(0, &group(land, &[0, 1, 2, 3]), &[]);
+                for (idx, inst) in &terrain {
+                    if idx.len() > 3000 || k == 1 && idx.len() > 1000 {
+                        pass.draw_indexed(idx.clone(), 0, inst.clone());
+                    }
+                }
+                pass.set_pipeline(flora);
+                pass.set_index_buffer(shapes.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_bind_group(0, &group(flora, &[0, 1, 6, 10, 12, 13, 14, 17]), &[]);
+                for b in set {
+                    pass.draw_indexed(b.indices, 0, b.instances);
+                }
+            }
+        }
         let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Land and river"),
             color_attachments: &[color_clear(&targets.hdr), color_clear(&targets.motion)],
@@ -371,7 +421,7 @@ impl Valley {
         p.set_pipeline(&self.earth);
         p.set_bind_group(
             0,
-            &group(&self.earth, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+            &group(&self.earth, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 21]),
             &[],
         );
         for (indices, instances) in terrain {
@@ -397,7 +447,9 @@ impl Valley {
                 0,
                 &group(
                     &self.solid,
-                    &[0, 1, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19],
+                    &[
+                        0, 1, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+                    ],
                 ),
                 &[],
             );

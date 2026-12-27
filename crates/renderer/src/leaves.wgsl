@@ -91,18 +91,22 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
     let wet=max(i.tint.w,region.weather.z);
     let exposed=select(0.,smoothstep(0.18,1.08,z),tree);
     let occlusion=1.-0.45*cover_here*(1.-exposed);
-    let shade=1.-smoothstep(0.04,0.96,shadow)*0.92*(1.-exposed)*f32(frame.flags.y);
+    let shade=forest_light(p,normalize(i.n),1.-smoothstep(0.04,0.96,shadow)*0.92*(1.-exposed));
     let contact=smoothstep(-0.02,0.27,z);
     var n=select(normalize(unlit),bump,frame.shading.x!=0u);
     var pigment=m.albedo*mix(0.86,1.16,rnd)*(1.-wet*0.31);
     if kind==2&&!leafy {
-        let grain=noise(vec2f(p.x+p.y,p.z*13.));
-        let stripe=smoothstep(0.64,0.77,grain*0.78+noise(p.xy*15.)*0.43);
-        pigment=mix(vec3f(0.52,0.492,0.434)*(0.55+m.albedo.g*2.2),pigment*0.36,stripe);
+        let a=vec2f(p.x*0.72+p.y*0.84,p.z);
+        let flake=noise(a*vec2f(32.,83.));
+        let grain=noise(a*vec2f(5.3,36.)+flake*0.22+noise(p.xy*21.));
+        let vein=noise(a*vec2f(3.2,0.53));
+        let stripe=smoothstep(0.71,0.89,grain*0.82+flake*0.17+vein*0.12);
+        let bark=vec3f(0.55,0.515,0.466)*(0.56+min(0.33,m.albedo.r)*1.3+0.18*flake+vein*0.15);
+        pigment=mix(mix(pigment*1.52,bark,smoothstep(0.015,0.153,z+0.085*vein+0.043*grain)),pigment*0.55,stripe);
     }
     if leafy {
         let warm=mix(vec3f(0.81,0.95,0.78),vec3f(1.19,1.04,0.76),rnd);
-        pigment*=warm*select(1.04,0.71,kind==3);
+        pigment*=warm*select(0.91,0.71,kind==3)*select(vec3f(1.),vec3f(0.68,0.86,1.14),tree);
         n=normalize(n+vec3f(0.,0.,select(0.31,0.67,kind==5)));
     }
     let local=mix(select(0.24,0.46,tree),1.,contact);
