@@ -21,6 +21,35 @@ struct Uniform {
 }
 @group(0) @binding(0) var<uniform> frame: Uniform;
 
+// Use the inverse projection of this frame for both the editor and outdoor view.
+fn ao_depth(depth: texture_depth_2d, p: vec2i, max_p: vec2i) -> f32 {
+    let z = textureLoad(depth, clamp(p, vec2i(0), max_p), 0);
+    return 1. / max(1e-6, frame.inv_vp[3].w + z * frame.inv_vp[2].w);
+}
+fn contact_occlusion(depth: texture_depth_2d, p: vec2i, max_p: vec2i) -> f32 {
+    let z = ao_depth(depth, p, max_p);
+    // Once a subpixel depth step is comparable to the contact bias, an
+    // unbounded kernel produces contour lines on hills and distant crowns.
+    let visibility = 1. - smoothstep(980., 2150., z);
+    if visibility <= 0. {return 1.;}
+    let rad = clamp(16. * frame.screen.y / z, 3., 46.);
+    var sum = 0.;
+    let rotation = hash(vec2f(p)) * 6.283;
+    for (var i = 0; i < 12; i++) {
+        let a = rotation + f32(i) * 2.40;
+        let t = 0.09 + 0.91 * f32(i) / 12.;
+        let offset = vec2i(round(vec2f(cos(a), sin(a)) * rad * t));
+        let diff = z - ao_depth(depth, p + offset, max_p);
+        let reverse = z - ao_depth(depth, p - offset, max_p);
+        let bias = 0.02 + t * 0.45;
+        let v = max(0., diff - bias);
+        let r = max(0., reverse - bias);
+        let pair = select(0.12, 1., diff + reverse > bias && min(diff, reverse) > -8.);
+        sum += pair * (v / (v + 1.) * (1. - smoothstep(4., 42., v)) + r / (r + 1.) * (1. - smoothstep(4., 42., r)));
+    }
+    return 1. - visibility * min(0.55, sum / 19.);
+}
+
 fn hash(p: vec2f) -> f32 {
     var v = fract(vec3f(p.xyx) * vec3f(0.1031, 0.1030, 0.0973));
     v += dot(v, v.yzx + 33.33);

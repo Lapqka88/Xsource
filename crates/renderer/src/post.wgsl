@@ -9,28 +9,6 @@
 fn fetch(p:vec2i)->vec4f{
     return textureLoad(hdr,clamp(p,vec2i(0),vec2i(frame.screen.xy)-1),0);
 }
-fn zbuf(p:vec2i)->f32{
-    let z=textureLoad(depth,clamp(p,vec2i(0),vec2i(frame.screen.xy)-1),0);
-    return 0.8/(1.-z*(1.-0.8/65000.));
-}
-fn occlusion(p:vec2i,z:f32)->f32{
-    let rad=clamp(16.*frame.screen.y/z,3.,46.);
-    var sum=0.;
-    let rotation=hash(vec2f(p))*6.283;
-    for (var i=0;i<12;i++){
-        let a=rotation+f32(i)*2.40;
-        let t=0.09+0.91*f32(i)/12.;
-        let offset=vec2i(round(vec2f(cos(a),sin(a))*rad*t));
-        let diff=z-zbuf(p+offset);
-        let reverse=z-zbuf(p-offset);
-        let bias=0.02+t*0.45;
-        let v=max(0.,diff-bias);
-        let r=max(0.,reverse-bias);
-        let pair=select(0.12,1.,diff+reverse>bias&&min(diff,reverse)>-8.);
-        sum+=pair*(v/(v+1.)*(1.-smoothstep(4.,42.,v))+r/(r+1.)*(1.-smoothstep(4.,42.,r)));
-    }
-    return 1.-min(0.55,sum/19.);
-}
 fn luminance(c:vec3f)->f32{return dot(c,vec3f(0.299,0.587,0.114));}
 fn tone(c:vec3f)->vec3f{
     let x=max(c*frame.screen.w*0.81,vec3f(0.));
@@ -59,7 +37,7 @@ fn tone(c:vec3f)->vec3f{
                 c=mix(c,filtered,0.57);
             }
         }
-        if frame.flags.z!=0u&&frame.flags.x==0u{c*=occlusion(p,zbuf(p));}
+        if frame.flags.z!=0u&&frame.flags.x==0u{c*=contact_occlusion(depth,p,vec2i(frame.screen.xy)-1);}
         if sel {c=mix(c,vec3f(1.,0.47,0.12),0.08);}
     }
     if frame.flags.x==0u||frame.flags.x==3u{
