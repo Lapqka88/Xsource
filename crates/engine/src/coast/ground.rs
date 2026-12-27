@@ -378,7 +378,13 @@ impl Ground {
         let size = radii.clamp(Vec2::splat(CELL * 1.2), Vec2::splat(1.7));
         let major = size.max_element();
         let moving = (slip.length() * 1.4).min(1.);
-        let spread = 1.18 - moving * 0.68;
+        // A body rolling over its own berm must not shovel the same mass
+        // into a progressively narrower ring on every new contact patch.
+        let spread = if imprint.is_some() {
+            1.58 - moving * 0.54
+        } else {
+            1.18 - moving * 0.68
+        };
         let reach = major * (1. + spread);
         let axis = axis.try_normalize().unwrap_or(Vec2::X);
         let pressure = impulse / (dt * std::f32::consts::PI * size.x * size.y);
@@ -419,7 +425,14 @@ impl Ground {
             };
             if !target.is_finite() || target > self.initial[i] + 0.012 {
                 if r2 < (1. + spread).powi(2) {
-                    let w = rim(i);
+                    let mut w = rim(i);
+                    if imprint.is_some() {
+                        // Favour loose space above undisturbed ground. Once a shoulder
+                        // forms the displaced grains spread along it and downslope.
+                        let excess = (self.z[i] - self.initial[i]).max(0.);
+                        let thickness = (0.117 * scale).clamp(0.022, 0.111);
+                        w /= 1. + (excess / thickness).powi(2);
+                    }
                     if w > 0. {
                         edges.push((i, w));
                         rim_area += w;

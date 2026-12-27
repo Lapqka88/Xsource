@@ -288,6 +288,21 @@ fn lift_uses_the_same_commands_with_multiple_ticks_per_frame() {
     assert!(sim.body_state(id).unwrap().center_m.truncate().distance(at) > 2.);
     let c = sim.coast.as_ref().unwrap();
     assert!(c.ground.elevation(at) < beach_height(at) - 0.25);
+    // The displaced sand used to pile into a 42 cm ring after lifting the
+    // first large boulder. Measure positive relief above the original bed.
+    let mut rim = 0_f32;
+    let mut raised = 0;
+    for (i, &height) in c.ground.heights().iter().enumerate() {
+        let rise = height - beach_height(xsource::coast::Ground::point(i));
+        rim = rim.max(rise);
+        if rise > 0.15 {
+            raised += 1;
+        }
+    }
+    assert!(
+        rim < 0.24 && raised < 460,
+        "rim={rim:.3} m, cells>15cm={raised}"
+    );
     assert!(c.water.sample(at).depth < 0.0001);
     assert!(c.ground.volume_error().abs() < 0.0001);
     assert!(to_meters(sim.player_pos.x) > -3.4);
