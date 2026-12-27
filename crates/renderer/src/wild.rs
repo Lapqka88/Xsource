@@ -471,6 +471,7 @@ impl Valley {
         resources.push(self.meadow.instances.as_entire_binding());
         resources.push(Res::TextureView(&self.sprigs));
         resources.push(Res::TextureView(&self.sky_noise));
+        resources.extend(self.maps.flora.iter().map(Res::TextureView));
         let group = |pipe: &RenderPipeline, bindings: &[u32]| {
             let entries = bindings
                 .iter()
@@ -523,7 +524,11 @@ impl Valley {
                 }
                 pass.set_pipeline(flora);
                 pass.set_index_buffer(shapes.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_bind_group(0, &group(flora, &[0, 1, 6, 10, 12, 13, 14, 17, 26]), &[]);
+                pass.set_bind_group(
+                    0,
+                    &group(flora, &[0, 1, 6, 10, 12, 13, 14, 17, 26, 28]),
+                    &[],
+                );
                 for b in set {
                     pass.draw_indexed(b.indices, 0, b.instances);
                 }
@@ -568,7 +573,8 @@ impl Valley {
                 &group(
                     &self.solid,
                     &[
-                        0, 1, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 26,
+                        0, 1, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 26, 28,
+                        29, 30,
                     ],
                 ),
                 &[],

@@ -14,6 +14,7 @@ use xsource::wild::catalog::{LARGE_SCANS, SCANS};
 #[derive(Clone)]
 pub(super) struct Materials {
     pub views: [TextureView; 3],
+    pub flora: [TextureView; 3],
     pub sampler: wgpu::Sampler,
     pub habitats: [[TextureView; 3]; 2],
 }
@@ -30,6 +31,23 @@ fn pack_path() -> Option<PathBuf> {
         })
 }
 fn load(d: &Device, q: &Queue, path: &Path, side: u32) -> Result<[TextureView; 3]> {
+    let extra = path.with_file_name("upland.xmat");
+    if extra.is_file() {
+        match terrain(d, q, path, side, Some(&extra)) {
+            Ok(maps) => return Ok(maps),
+            Err(err) => eprintln!("Без дополнительных поверхностей долины. {err:#}"),
+        }
+    }
+    terrain(d, q, path, side, None)
+}
+
+fn terrain(
+    d: &Device,
+    q: &Queue,
+    path: &Path,
+    side: u32,
+    upland: Option<&Path>,
+) -> Result<[TextureView; 3]> {
     ensure!(
         d.features()
             .contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
@@ -44,12 +62,51 @@ fn load(d: &Device, q: &Queue, path: &Path, side: u32) -> Result<[TextureView; 3
         d.limits().max_texture_dimension_2d >= side,
         "Недостаточное разрешение на GPU"
     );
-    let maps = textures(d, side, pack::WORLD.len() as u32);
+    let layers = pack::WORLD.len()
+        + if upland.is_some() {
+            pack::UPLAND.len()
+        } else {
+            0
+        };
+    let maps = textures(d, side, layers as u32);
     let mut n = 0;
     let mut queued = 0;
-    pack::stream_catalog(&mut f, side, true, |id, map, lod, width, data| {
+    let mut send = |id: usize, map: usize, lod: u32, width: u32, data: &[u8]| {
         upload_plane(q, &maps[map], id as u32, lod, width, data);
         n += data.len();
+        queued += data.len();
+        if queued >= 48 * 1024 * 1024 {
+            q.submit([]);
+            queued = 0;
+        }
+    };
+    if let Some(extra) = upland {
+        pack::stream_upland(&mut File::open(extra)?, side, |id, m, l, w, data| {
+            send(id + pack::WORLD.len(), m, l, w, data)
+        })?;
+    }
+    pack::stream_catalog(&mut f, side, true, send)?;
+    if queued > 0 {
+        q.submit([]);
+    }
+    eprintln!(
+        "Долина · Poly Haven CC0 · {} × {side} · BC3/BC5 · {:.1} МиБ",
+        layers,
+        n as f64 / 1048576.
+    );
+    Ok(maps.map(|t| t.create_view(&Default::default())))
+}
+
+fn leaves(d: &Device, q: &Queue, path: &Path) -> Result<[TextureView; 3]> {
+    let mut f = File::open(path)?;
+    ensure!(
+        f.metadata()?.len() == pack::catalog_len(&pack::FLORA),
+        "Неверный размер библиотеки растений"
+    );
+    let maps = textures(d, 1024, pack::FLORA.len() as u32);
+    let mut queued = 0;
+    pack::stream_flora(&mut f, 1024, |id, map, lod, width, data| {
+        upload_plane(q, &maps[map], id as u32, lod, width, data);
         queued += data.len();
         if queued >= 48 * 1024 * 1024 {
             q.submit([]);
@@ -60,9 +117,8 @@ fn load(d: &Device, q: &Queue, path: &Path, side: u32) -> Result<[TextureView; 3
         q.submit([]);
     }
     eprintln!(
-        "Долина · Poly Haven CC0 · {} × {side} · BC3/BC5 · {:.1} МиБ",
-        pack::WORLD.len(),
-        n as f64 / 1048576.
+        "Ветви и травы · ambientCG CC0 · {} × 1024 · BC3/BC5",
+        pack::FLORA.len()
     );
     Ok(maps.map(|t| t.create_view(&Default::default())))
 }
@@ -150,6 +206,19 @@ impl Materials {
                 }
             });
 
+        let flora = path
+            .as_deref()
+            .filter(|_| data.is_some())
+            .map(|p| p.with_file_name("flora.xmat"))
+            .filter(|p| p.is_file())
+            .and_then(|p| match leaves(d, q, &p) {
+                Ok(maps) => Some(maps),
+                Err(e) => {
+                    eprintln!("Встроенные листья. {e:#}");
+                    None
+                }
+            })
+            .unwrap_or_else(|| textures(d, 1, 2).map(|t| t.create_view(&Default::default())));
         let habitats = extra.unwrap_or_else(|| {
             std::array::from_fn(|_| textures(d, 1, 2).map(|t| t.create_view(&Default::default())))
         });
@@ -169,6 +238,7 @@ impl Materials {
         });
         Self {
             views,
+            flora,
             sampler,
             habitats,
         }

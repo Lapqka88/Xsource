@@ -38,6 +38,33 @@ pub const WORLD: [(&str, u32); 19] = [
     ("rock_surface", 4096),
     ("pine_bark", 4096),
 ];
+/// Optional temperate ground, streambed and bark. The shader appends these
+/// to WORLD without changing the layout of older packs.
+pub const UPLAND_MAGIC: &[u8; 8] = b"XUPL\x01\0\0\0";
+pub const UPLAND: [(&str, u32); 16] = [
+    ("grass_path_3", 4096),
+    ("rock_path", 4096),
+    ("aerial_grass_rock", 4096),
+    ("grass_ground", 4096),
+    ("forest_leaves_03", 4096),
+    ("forest_ground_05", 4096),
+    ("dry_river_pebbles", 4096),
+    ("river_small_rocks", 4096),
+    ("ganges_river_pebbles", 4096),
+    ("trident_maple_bark", 4096),
+    ("bark_willow_02", 4096),
+    ("bark_brown_02", 4096),
+    ("japanese_hackberry_bark", 4096),
+    ("marble_cliff_03", 4096),
+    ("mossy_sandstone", 4096),
+    ("rocky_trail_02", 4096),
+];
+
+/// Four banks of sixteen 1K cutouts. Offsets in leaves.wgsl and the mesh
+/// builder are part of this layout. A change of ordering bumps the magic.
+pub const FLORA_MAGIC: &[u8; 8] = b"XFLR\x01\0\0\0";
+pub const FLORA: [(&str, u32); 64] = [("foliage", 1024); 64];
+
 pub const CUTOUTS: std::ops::Range<usize> = 8..15;
 
 pub fn levels(side: u32) -> impl Iterator<Item = u32> {
@@ -118,6 +145,22 @@ pub fn stream_habitats(
         &xsource::wild::catalog::SCANS,
         upload,
     )
+}
+
+pub fn stream_upland(
+    input: &mut (impl Read + Seek),
+    max_side: u32,
+    upload: impl FnMut(usize, usize, u32, u32, &[u8]),
+) -> Result<()> {
+    stream_named(input, max_side, UPLAND_MAGIC, &UPLAND, upload)
+}
+
+pub fn stream_flora(
+    input: &mut (impl Read + Seek),
+    max_side: u32,
+    upload: impl FnMut(usize, usize, u32, u32, &[u8]),
+) -> Result<()> {
+    stream_named(input, max_side, FLORA_MAGIC, &FLORA, upload)
 }
 
 fn stream_named(

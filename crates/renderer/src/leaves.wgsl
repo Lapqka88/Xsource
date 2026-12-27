@@ -12,6 +12,18 @@ struct Placement { origin:vec4f, rotation:vec4f, size:vec4f, state:vec4f }
 @group(0) @binding(19) var small_ao:texture_2d_array<f32>;
 
 @group(0) @binding(26) var sprigs:texture_2d_array<f32>;
+@group(0) @binding(28) var flora_color:texture_2d_array<f32>;
+@group(0) @binding(29) var flora_normal:texture_2d_array<f32>;
+@group(0) @binding(30) var flora_ao:texture_2d_array<f32>;
+// Two sets each of oak/birch shoots. Needles use the procedural bank.
+// Keep the mapping shared between the colour and cascaded shadow passes.
+fn leaf_photo(id:i32)->i32{
+    if textureDimensions(flora_color).x<2u {return -1;}
+    if id>=2048 {return id-2048;}
+    let shoot=id-1024;
+    if shoot<0 || shoot%12>=8 {return -1;}
+    return shoot%12+(shoot/12)*8;
+}
 fn spin_axis(q:vec4f,v:vec3f)->vec3f{return v+2.*cross(q.xyz,cross(q.xyz,v)+v*q.w);}
 fn vegetation_vertex(i:u32,j:u32)->View{
     let t=placement[j];let v=vertices[i];
@@ -57,17 +69,26 @@ fn vegetation_vertex(i:u32,j:u32)->View{
     return vegetation_vertex(i,j);
 }
 fn scan_maps(id:i32,uv:vec2f,dx:vec2f,dy:vec2f)->Surface{
+    let leaf=leaf_photo(id);
+    if leaf>=0 {
+        let c=textureSampleGrad(flora_color,aniso,uv,leaf,dx*0.747,dy*0.747);
+        let b=textureSampleGrad(flora_normal,aniso,uv,leaf,dx,dy);
+        let a=textureSampleGrad(flora_ao,aniso,uv,leaf,dx,dy);
+        return Surface(c.rgb,b.xy*2.-1.,a.r,a.g,c.a);
+    }
     if id>=1024{
-        let shoot=textureSampleGrad(sprigs,aniso,uv,id-1024,dx*0.687,dy*0.687);
-        let family=(id-1024)%12/4;
+        let twig=select(id-1024,id%4,id>=2048);
+        let shoot=textureSampleGrad(sprigs,aniso,uv,twig,dx*0.687,dy*0.687);
+        let family=twig%12/4;
         let base=array<vec3f,3>(vec3f(0.059,0.125,0.027),vec3f(0.092,0.168,0.035),vec3f(0.046,0.091,0.042))[family];
         let col=select(vec3f(0.097,0.064,0.033),base*(0.24+1.39*shoot.x),shoot.x>0.09);
         return Surface(col,(shoot.yz-0.5)*1.77,0.89,0.563,shoot.a);
     }
-    if id<19{
-        let col=textureSampleGrad(paint,aniso,uv,id,dx,dy);
-        let norm=textureSampleGrad(bumps,aniso,uv,id,dx,dy);
-        let a=textureSampleGrad(rough,aniso,uv,id,dx,dy);
+    if id<19 || id>=512{
+        let layer=select(id,select(6,id-512,textureNumLayers(paint)>19u),id>=512);
+        let col=textureSampleGrad(paint,aniso,uv,layer,dx,dy);
+        let norm=textureSampleGrad(bumps,aniso,uv,layer,dx,dy);
+        let a=textureSampleGrad(rough,aniso,uv,layer,dx,dy);
         return Surface(col.rgb,norm.rg*2.-1.,a.r,a.g,col.a);
     }
     if id<43{
@@ -102,7 +123,7 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
     let v=normalize(to_eye);
     let l=frame.sun.xyz;
     let dx=dpdx(uv);let dy=dpdy(uv);
-    let available=index>=1024||select(textureDimensions(large_color).x,textureDimensions(paint).x,index<19)>1u;
+    let available=index>=1024||select(textureDimensions(large_color).x,textureDimensions(paint).x,index<19||index>=512)>1u;
     var m=scan_maps(index,uv,dx,dy);
     if !available {
         m=Surface(select(select(vec3f(0.223,0.196,0.162),vec3f(0.135,0.077,0.046),kind!=0),vec3f(0.114,0.226,0.034),leafy),
@@ -111,7 +132,8 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
     let unlit=i.n*select(1.,-1.,index<1024&&dot(i.n,v)<0.);
     let bump=tangent_normal(normalize(unlit),p,dx,dy,m.normal*0.71);
     let leaf_lod=smoothstep(7.,102.,length(to_eye));
-    let edge_cut=select(mix(0.41,0.284,leaf_lod),0.49+0.163*leaf_lod,index>=1024);
+    let photo=leaf_photo(index)>=0;
+    let edge_cut=select(select(mix(0.41,0.284,leaf_lod),0.49+0.163*leaf_lod,index>=1024),mix(0.465,0.348,leaf_lod),photo);
     if alpha&&m.h<edge_cut{discard;}
     let cover_here=textureSampleLevel(cover,lin,map_uv(p.xy),0.).r;
     let shadow=textureSampleLevel(cover,lin,map_uv(p.xy+l.xy*max(0.,11.-select(0.,i.tint.z*14.,tree))/max(l.z,0.19)),0.).r;
@@ -123,7 +145,7 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
     let contact=smoothstep(-0.02,0.27,z);
     var n=select(normalize(unlit),bump,frame.shading.x!=0u);
     var pigment=m.albedo*mix(0.83,1.15,rnd)*(1.-wet*0.31);
-    if index>=1024 {
+    if index>=1024 && !photo {
         let flecks=noise(p.xy*37.+p.z*17.);
         let shoot=noise(p.yz*3.4+p.x*0.942);
         pigment*=(0.235+0.833*flecks+0.515*shoot)*vec3f(0.994,0.884,1.073);

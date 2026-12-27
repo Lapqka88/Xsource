@@ -1,6 +1,8 @@
-//! Offline conversion from verified Poly Haven JPEGs. See tools/fetch-beach.ps1.
+//! Offline conversion of verified Poly Haven and ambientCG sources. See tools/fetch-*.ps1.
 #[path = "pack_beach/bc.rs"]
 mod bc;
+#[path = "pack_beach/flora.rs"]
+mod flora;
 
 use anyhow::{Context, Result, ensure};
 use glam::Vec3;
@@ -128,19 +130,30 @@ fn downsample(src: &[Pixel], side: usize, mask: bool) -> Vec<Pixel> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().collect();
     ensure!(
-        args.len() == 3 || (args.len() == 4 && (args[3] == "--world" || args[3] == "--habitats")),
-        "Укажите каталог JPEG и имя нового файла .xmat [--world | --habitats]"
+        args.len() == 3
+            || ((4..=5).contains(&args.len()) && args[3] == "--flora")
+            || (args.len() == 4
+                && (args[3] == "--world" || args[3] == "--habitats" || args[3] == "--upland")),
+        "Укажите каталог JPEG и имя нового файла .xmat [--world | --habitats | --upland | --flora [обзор.png]]"
     );
     let dir = Path::new(&args[1]);
     let path = Path::new(&args[2]);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
+    let greens = args.len() >= 4 && args[3] == "--flora";
+    let library = greens.then(|| flora::Herbarium::load(dir)).transpose()?;
+    let mut preview = (args.len() == 5).then(|| image::RgbaImage::new(1536, 1536));
     let mut out = BufWriter::new(File::create_new(path)?);
     let habitats = args.len() == 4 && args[3] == "--habitats";
-    let world = args.len() == 4 && !habitats;
-    let (magic, sets) = if habitats {
+    let world = args.len() == 4 && args[3] == "--world";
+    let upland = args.len() == 4 && args[3] == "--upland";
+    let (magic, sets) = if greens {
+        (pack::FLORA_MAGIC, pack::FLORA.as_slice())
+    } else if habitats {
         (pack::HABITAT_MAGIC, SCANS.as_slice())
+    } else if upland {
+        (pack::UPLAND_MAGIC, pack::UPLAND.as_slice())
     } else if world {
         (pack::WORLD_MAGIC, pack::WORLD.as_slice())
     } else {
@@ -148,7 +161,7 @@ fn main() -> Result<()> {
     };
     out.write_all(magic)?;
     for (i, &(name, side)) in sets.iter().enumerate() {
-        let mask = (world && pack::CUTOUTS.contains(&i)) || (habitats && masked(name));
+        let mask = greens || (world && pack::CUTOUTS.contains(&i)) || (habitats && masked(name));
         let original = if name == "sand_03" {
             8192
         } else if habitats {
@@ -156,12 +169,28 @@ fn main() -> Result<()> {
         } else {
             side
         };
-        let mut pixels = source(dir, name, original, mask)?;
+        let mut pixels = if let Some(h) = &library {
+            h.layer(i)
+        } else {
+            source(dir, name, original, mask)?
+        };
         if side < original {
             pixels = downsample(&pixels, original as usize, mask);
         }
-        println!("{name} {side}×{side}");
+        if let Some(sheet) = &mut preview {
+            let rgba = image::RgbaImage::from_fn(side, side, |x, y| {
+                let p = pixels[(y * side + x) as usize];
+                image::Rgba([p[0], p[1], p[2], p[3]])
+            });
+            let thumb =
+                image::imageops::resize(&rgba, 192, 192, image::imageops::FilterType::Lanczos3);
+            image::imageops::replace(sheet, &thumb, (i % 8) as i64 * 192, (i / 8) as i64 * 192);
+        }
+        println!("{i} · {name} {side}×{side}");
         for w in pack::levels(side) {
+            if greens {
+                flora::dilate(&mut pixels, w as usize);
+            }
             for map in 0..pack::MAPS {
                 pack::write_map(&mut out, w, &bc::encode(&pixels, w, map))?;
             }
@@ -177,7 +206,16 @@ fn main() -> Result<()> {
     }
     out.flush()?;
     drop(out);
-    if habitats {
+    if let Some(sheet) = preview {
+        let mut target = BufWriter::new(File::create_new(&args[4])?);
+        sheet.write_to(&mut target, image::ImageFormat::Png)?;
+        target.flush()?;
+    }
+    if greens {
+        pack::stream_flora(&mut File::open(path)?, 1024, |_, _, _, _, _| {})?;
+    } else if upland {
+        pack::stream_upland(&mut File::open(path)?, 4096, |_, _, _, _, _| {})?;
+    } else if habitats {
         pack::stream_habitats(&mut File::open(path)?, 4096, |_, _, _, _, _| {})?;
     } else {
         pack::stream_catalog(&mut File::open(path)?, 8192, world, |_, _, _, _, _| {})?;

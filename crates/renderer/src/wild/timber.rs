@@ -286,7 +286,11 @@ pub(super) fn grow(
         lod,
         span: Vec3::new(width, width, height),
         girth,
-        bark: if family == 2 { 18 } else { 6 },
+        bark: match family {
+            0 => [6, 512 + 28, 512 + 30, 6][plan.seed as usize % 4],
+            1 => 512 + 29 + (plan.seed % 2) * 2,
+            _ => 18,
+        },
         family,
         phase: r(3) * TAU,
     };

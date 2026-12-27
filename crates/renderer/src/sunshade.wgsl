@@ -20,11 +20,13 @@ fn casting(i:u32,j:u32,k:u32)->Caster{
     let dx=dpdx(i.uv);let dy=dpdy(i.uv);
     if (i.layer&4096u)!=0u{
         var a=1.;
-        if id>=1024 {a=textureSampleGrad(sprigs,lin,i.uv,id-1024,dx,dy).a;}
+        let leaf=leaf_photo(id);
+        if leaf>=0 {a=textureSampleGrad(flora_color,lin,i.uv,leaf,dx,dy).a;}
+        else if id>=1024 {a=textureSampleGrad(sprigs,lin,i.uv,select(id-1024,id%4,id>=2048),dx,dy).a;}
         else if id<19 && textureDimensions(paint).x>1u{a=textureSampleGrad(paint,lin,i.uv,id,dx,dy).a;}
         else if id>=19 && id<43 && textureDimensions(large_color).x>1u{a=textureSampleGrad(large_color,lin,i.uv,id-19,dx,dy).a;}
         else if id>=43 && textureDimensions(small_color).x>1u{a=textureSampleGrad(small_color,lin,i.uv,id-43,dx,dy).a;}
-        if a<select(0.353,0.591,id>=1024){discard;}
+        if a<select(0.376,0.591,id>=1024 && leaf<0){discard;}
     }
 }
 @vertex fn wild_shadow_earth0(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->@builtin(position) vec4f{
