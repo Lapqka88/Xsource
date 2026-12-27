@@ -69,6 +69,7 @@ pub struct Basin {
     pub bottom: Vec3,
     pub size: Vec3,
     pub amounts: [f64; 3],
+    pub crystals_kg: f64,
     pub spill: [f64; 3],
     pub modes: [Mode; 5],
     pub displaced_m3: f32,
@@ -100,6 +101,7 @@ impl Basin {
             bottom,
             size,
             amounts: [0.; 3],
+            crystals_kg: 0.,
             spill: [0.; 3],
             modes: [Mode::default(); 5],
             displaced_m3: 0.,
@@ -124,10 +126,11 @@ impl Basin {
         self.amounts[1] + self.amounts[2]
     }
     pub fn mass_kg(&self) -> f64 {
-        Liquid::ALL
-            .into_iter()
-            .map(|l| self.amounts[l as usize] * f64::from(l.density()))
-            .sum()
+        self.crystals_kg
+            + Liquid::ALL
+                .into_iter()
+                .map(|l| self.amounts[l as usize] * f64::from(l.density()))
+                .sum::<f64>()
     }
     pub fn aqueous_density(&self) -> f32 {
         1000. + 200. * (self.amounts[2] / self.water_volume().max(1e-10)) as f32
@@ -156,11 +159,12 @@ impl Basin {
     pub fn add(&mut self, phase: Liquid, m3: f64) {
         if m3 > 0. && m3.is_finite() {
             self.amounts[phase as usize] += m3.min(100.);
+            self.dissolve();
             self.overflow();
         }
     }
 
-    fn overflow(&mut self) {
+    pub(super) fn overflow(&mut self) {
         let room = f64::from((self.size.element_product() - self.displaced_m3).max(0.));
         let excess = (self.volume() - room).max(0.);
         if excess == 0. {

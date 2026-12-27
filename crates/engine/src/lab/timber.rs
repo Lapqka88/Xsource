@@ -1,6 +1,6 @@
 //! Periodic cylindrical surface grid in the object's local coordinate frame.
 //! The grain runs along +X. Heat travels faster along it than around the bark.
-use super::{Environment, Exhaust, Patch, Substrate};
+use super::{Environment, Exhaust, Mixture, Patch, Substrate};
 use crate::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 pub const SECTORS: usize = 10;
@@ -13,6 +13,7 @@ pub struct Timber {
     pub skin: Vec<Patch>,
     pub heat: Vec<f32>,
     pub gas_kg: f64,
+    pub oil_gas_kg: f64,
     pub vapor_kg: f64,
     pub center: Vec3,
     pub rotation: Quat,
@@ -53,6 +54,7 @@ impl Timber {
             skin,
             heat,
             gas_kg: 0.,
+            oil_gas_kg: 0.,
             vapor_kg: 0.,
             center,
             rotation,
@@ -73,20 +75,36 @@ impl Timber {
         remaining / initial
     }
     pub fn soak(&mut self, p: Vec3, r: f32, kg: f32, temp: f32) -> f32 {
-        if !p.is_finite() || !r.is_finite() || !kg.is_finite() || r <= 0. || kg <= 0. {
-            return 0.;
+        self.wet(p, r, Mixture::fresh(kg), temp).water_kg
+    }
+    pub fn wet(&mut self, p: Vec3, r: f32, liquid: Mixture, temp: f32) -> Mixture {
+        if !p.is_finite() || !r.is_finite() || r <= 0. {
+            return Mixture::default();
         }
         let local = self.rotation.inverse() * (p - self.center);
         let weight = |&at: &Vec3| (1. - at.distance_squared(local) / (r * r)).max(0.);
         let sum: f32 = self.offsets.iter().map(weight).sum();
+        let mut total = Mixture::default();
         if sum <= 0. {
-            return 0.;
+            return total;
         }
+        for (c, at) in self.skin.iter_mut().zip(&self.offsets) {
+            let w = weight(at);
+            if w > 0. {
+                total.add(c.retain(liquid.portion(w / sum), temp));
+            }
+        }
+        total
+    }
+
+    pub fn added_mass_kg(&self) -> f64 {
+        // Fuel from the coating belongs to the added mass. Its exhaust
+        // must not be subtracted a second time from the dry cylinder.
         self.skin
-            .iter_mut()
-            .zip(&self.offsets)
-            .map(|(c, at)| c.absorb(kg * weight(at) / sum, temp))
-            .sum()
+            .iter()
+            .map(|p| f64::from(p.contents().mass_kg()))
+            .sum::<f64>()
+            - (self.gas_kg - self.oil_gas_kg)
     }
 
     fn link(&mut self, i: usize, j: usize, along: bool, dt: f32, up: Vec3) {
@@ -137,10 +155,12 @@ impl Timber {
             let out = patch.step(flux, env, dt);
             output.vapor_kg += out.vapor_kg;
             output.gas_kg += out.gas_kg;
+            output.oil_gas_kg += out.oil_gas_kg;
             output.flame_w += out.flame_w;
             output.ember_w += out.ember_w;
         }
         self.gas_kg += f64::from(output.gas_kg);
+        self.oil_gas_kg += f64::from(output.oil_gas_kg);
         self.vapor_kg += f64::from(output.vapor_kg);
         output
     }

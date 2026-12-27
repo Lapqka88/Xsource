@@ -8,7 +8,9 @@ pub use thermal::{Environment, Exhaust, Patch, Substrate};
 mod timber;
 pub use timber::{SECTORS, Timber};
 mod fluid;
+mod mixture;
 pub use fluid::{Basin, FloatSample, Liquid, Mode};
+pub use mixture::Mixture;
 
 mod plume;
 pub use plume::{Cinder, Hotspot, MAX_CINDERS, MAX_PARCELS, Parcel, Plume};

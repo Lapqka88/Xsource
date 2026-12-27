@@ -1,6 +1,7 @@
 //! Lumped surface energy, bound water and finite solid fuel. The mass
 //! bookkeeping is in kg, capacity in J/K and incoming power in W. Rates
 //! and areal loadings are art-directable game parameters, not fire data.
+use super::Mixture;
 use serde::{Deserialize, Serialize};
 
 const WATER_CP: f32 = 4182.;
@@ -37,6 +38,8 @@ impl Default for Environment {
 pub struct Exhaust {
     pub vapor_kg: f32,
     pub gas_kg: f32,
+    /// Portion of the gas that came from the liquid fuel.
+    pub oil_gas_kg: f32,
     pub flame_w: f32,
     pub ember_w: f32,
 }
@@ -52,6 +55,8 @@ pub struct Patch {
     pub char_kg: f32,
     pub ash_kg: f32,
     pub water_kg: f32,
+    pub salt_kg: f32,
+    pub oil_kg: f32,
     pub temp_c: f32,
     pub oxygen: f32,
     pub output: Exhaust,
@@ -60,6 +65,12 @@ pub struct Patch {
 fn ramp(x: f32, lo: f32, hi: f32) -> f32 {
     let a = ((x - lo) / (hi - lo)).clamp(0., 1.);
     a * a * (3. - 2. * a)
+}
+
+impl Mixture {
+    fn capacity_j_k(self) -> f32 {
+        self.water_kg * WATER_CP + self.salt_kg * 850. + self.oil_kg * 1930.
+    }
 }
 
 impl Patch {
@@ -83,6 +94,8 @@ impl Patch {
             char_kg: 0.,
             ash_kg: 0.,
             water_kg: 0.,
+            salt_kg: 0.,
+            oil_kg: 0.,
             temp_c: 22.,
             oxygen: 1.,
             output: Exhaust::default(),
@@ -90,7 +103,7 @@ impl Patch {
     }
 
     pub fn mass_kg(&self) -> f32 {
-        self.fuel_kg + self.char_kg + self.ash_kg + self.water_kg
+        self.fuel_kg + self.char_kg + self.ash_kg + self.water_kg + self.salt_kg + self.oil_kg
     }
 
     pub fn capacity_j_k(&self) -> f32 {
@@ -100,7 +113,7 @@ impl Patch {
             1580.
         };
         let solid = self.fuel_kg * cp + self.char_kg * 1090. + self.ash_kg * 890.;
-        solid.max(self.initial_kg * 42.) + self.water_kg * WATER_CP
+        solid.max(self.initial_kg * 42.) + self.contents().capacity_j_k()
     }
 
     pub fn holding_kg(&self) -> f32 {
@@ -112,6 +125,19 @@ impl Patch {
         self.initial_kg * ratio
     }
 
+    pub fn contents(&self) -> Mixture {
+        Mixture {
+            water_kg: self.water_kg,
+            salt_kg: self.salt_kg,
+            oil_kg: self.oil_kg,
+        }
+    }
+    pub fn free_kg(&self) -> f32 {
+        (self.holding_kg() - self.contents().mass_kg()).max(0.)
+    }
+    pub fn oil_fraction(&self) -> f32 {
+        (self.oil_kg / self.holding_kg()).clamp(0., 1.)
+    }
     pub fn saturation(&self) -> f32 {
         (self.water_kg / self.holding_kg()).min(1.)
     }
@@ -122,16 +148,46 @@ impl Patch {
     /// Retain the admissible amount and mix enthalpy. The caller must pass
     /// rejected liquid onward rather than erasing it from the inventory.
     pub fn absorb(&mut self, kg: f32, temp_c: f32) -> f32 {
-        if !kg.is_finite() || kg <= 0. || !temp_c.is_finite() {
-            return 0.;
+        self.retain(Mixture::fresh(kg), temp_c).water_kg
+    }
+
+    pub fn retain(&mut self, incoming: Mixture, temp_c: f32) -> Mixture {
+        let v = incoming.components();
+        if !v.is_finite() || v.min_element() < 0. || !temp_c.is_finite() || incoming.mass_kg() <= 0.
+        {
+            return Mixture::default();
         }
         let capacity = self.capacity_j_k();
-        let before = self.water_kg;
-        self.water_kg += kg.min((self.holding_kg() - before).max(0.));
-        let gained = self.water_kg - before;
-        self.temp_c += (temp_c.clamp(-40., 100.) - self.temp_c)
-            * (gained * WATER_CP / (capacity + gained * WATER_CP));
-        gained
+        let mut available = incoming;
+        let part = available.take(self.free_kg());
+        let before = self.contents();
+        self.water_kg += part.water_kg;
+        self.salt_kg += part.salt_kg;
+        self.oil_kg += part.oil_kg;
+        let mut added = self.contents();
+        added.remove(before);
+        let heat = added.capacity_j_k();
+        self.temp_c += (temp_c.clamp(-40., 100.) - self.temp_c) * (heat / (capacity + heat));
+        added
+    }
+
+    /// Salt follows the solvent until the pore starts to crystallize.
+    /// Oil has a slower independent flux; dry residue is not transferred.
+    pub fn wick_into(&mut self, dest: &mut Self, water: f32, oil: f32) -> f32 {
+        let water = water.clamp(0., self.water_kg);
+        let salt = water * (self.salt_kg / self.water_kg.max(1e-12)).min(1. / 3.);
+        let moved = dest.retain(
+            Mixture {
+                water_kg: water,
+                salt_kg: salt,
+                oil_kg: oil.clamp(0., self.oil_kg),
+            },
+            self.temp_c,
+        );
+        self.water_kg = (self.water_kg - moved.water_kg).max(0.);
+        self.salt_kg = (self.salt_kg - moved.salt_kg).max(0.);
+        self.oil_kg = (self.oil_kg - moved.oil_kg).max(0.);
+        moved.mass_kg()
     }
 
     /// Same power at both ends of a conductive link, capped at equilibrium.
@@ -229,6 +285,19 @@ impl Patch {
                 - pyrol * 380_000.;
             self.temp_c += local / self.capacity_j_k();
             self.oxygen = (self.oxygen - (oxidized + glowing) * 8.4 / area).max(0.);
+        }
+        // The liquid coating is a separate, finite fuel inventory. It cannot
+        // produce flame without oxygen or while the solvent is boiling off.
+        if self.oil_kg > 0. && self.temp_c > 214. && self.water_kg < self.holding_kg() * 0.001 {
+            let rate = 0.081 * ramp(self.temp_c, 214., 344.) * self.oxygen;
+            let oil = (area * rate * dt).min(self.oil_kg);
+            self.oil_kg -= oil;
+            out.gas_kg += oil;
+            out.oil_gas_kg = oil;
+            let heat = oil * 34_000_000.;
+            out.flame_w += heat / dt;
+            self.temp_c += heat * 0.095 / self.capacity_j_k();
+            self.oxygen = (self.oxygen - oil * 9.7 / area).max(0.);
         }
         self.temp_c = self.temp_c.clamp(-50., 1180.);
         self.output = out;

@@ -133,7 +133,7 @@ impl Coast {
                 if log.mass_at_start == 0. {
                     log.mass_at_start = p.mass_kg;
                 }
-                let kg = (log.mass_at_start + (log.water_kg() - log.gas_kg) as f32).max(0.05);
+                let kg = (log.mass_at_start + log.added_mass_kg() as f32).max(0.05);
                 if (kg - p.mass_kg).abs() > 0.002 && b.is_dynamic() {
                     p.mass_kg = kg;
                     col.set_mass(kg);

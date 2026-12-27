@@ -1,6 +1,6 @@
 //! Orthotropic XPBD membrane. The same particles carry momentum, liquid
 //! and fuel. A missing yarn can no longer support a face or conduct heat.
-use super::{Environment, Exhaust, Patch, Substrate};
+use super::{Environment, Exhaust, Mixture, Patch, Substrate};
 use crate::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -326,8 +326,19 @@ impl Fabric {
 
     /// Wet a finite patch. Capacity, not a cursor mask, limits the uptake.
     pub fn soak(&mut self, p: Vec3, r: f32, kg: f32, temp_c: f32) -> f32 {
-        if !p.is_finite() || !r.is_finite() || !kg.is_finite() || kg <= 0. || r <= 0. {
-            return 0.;
+        self.wet(p, r, Mixture::fresh(kg), temp_c, Vec3::ZERO)
+            .water_kg
+    }
+    pub fn wet(
+        &mut self,
+        p: Vec3,
+        r: f32,
+        liquid: Mixture,
+        temp_c: f32,
+        velocity: Vec3,
+    ) -> Mixture {
+        if !p.is_finite() || !r.is_finite() || !velocity.is_finite() || r <= 0. {
+            return Mixture::default();
         }
         let weight = |n: &Particle| {
             if n.present {
@@ -337,17 +348,19 @@ impl Fabric {
             }
         };
         let sum: f32 = self.nodes.iter().map(weight).sum();
+        let mut total = Mixture::default();
         if sum <= 0. {
-            return 0.;
+            return total;
         }
-        let mut total = 0.;
         for n in &mut self.nodes {
-            let amount = kg * (weight(n) / sum);
-            if amount > 0. {
-                let before = n.patch.mass_kg();
-                total += n.patch.absorb(amount, temp_c);
-                n.velocity *= before / n.patch.mass_kg();
+            let w = weight(n);
+            if w <= 0. {
+                continue;
             }
+            let amount = n.patch.retain(liquid.portion(w / sum), temp_c);
+            total.add(amount);
+            n.velocity +=
+                (velocity - n.velocity) * (amount.mass_kg() / n.patch.mass_kg().max(1e-9));
         }
         total
     }
@@ -382,18 +395,19 @@ impl Fabric {
         let sa = a.patch.saturation();
         let sb = b.patch.saturation();
         let gravity = (a.pos.z - b.pos.z).clamp(-0.15, 0.15) * 6.8 * sa.max(sb).powi(2);
-        let diff = (sa - sb + gravity) * dt * 2.15;
-        let (source, dest) = if diff > 0. { (a, b) } else { (b, a) };
-        let amount = diff.abs() * source.patch.holding_kg().min(dest.patch.holding_kg());
-        if amount < 1e-12 {
-            return;
-        }
-        let mass = dest.patch.mass_kg();
-        let kg = dest
-            .patch
-            .absorb(amount.min(source.patch.water_kg), source.patch.temp_c);
-        source.patch.water_kg = (source.patch.water_kg - kg).max(0.);
-        dest.velocity += (source.velocity - dest.velocity) * (kg / (mass + kg));
+        let capacity = a.patch.holding_kg().min(b.patch.holding_kg());
+        let aqueous = (sa - sb + gravity) * dt * 2.15 * capacity;
+        let oil = (a.patch.oil_fraction() - b.patch.oil_fraction()) * dt * 0.49 * capacity;
+        let wick = |source: &mut Particle, dest: &mut Particle, water: f32, oil: f32| {
+            if water <= 1e-12 && oil <= 1e-12 {
+                return;
+            }
+            let mass = dest.patch.mass_kg();
+            let kg = source.patch.wick_into(&mut dest.patch, water, oil);
+            dest.velocity += (source.velocity - dest.velocity) * (kg / (mass + kg));
+        };
+        wick(a, b, aqueous, oil);
+        wick(b, a, -aqueous, -oil);
     }
 
     /// The graph transports bound liquid, enthalpy and heat even when the
@@ -416,7 +430,7 @@ impl Fabric {
             if !a.present || !b.present {
                 continue;
             }
-            if a.patch.water_kg > 0. || b.patch.water_kg > 0. {
+            if a.patch.water_kg + b.patch.water_kg + a.patch.oil_kg + b.patch.oil_kg > 0. {
                 Self::capillary(a, b, dt);
             }
             let conductance = 0.024 + 0.052 * (a.patch.saturation() + b.patch.saturation());
@@ -435,6 +449,7 @@ impl Fabric {
             let gas = n.patch.step(std::mem::take(heat), env, dt);
             total.vapor_kg += gas.vapor_kg;
             total.gas_kg += gas.gas_kg;
+            total.oil_gas_kg += gas.oil_gas_kg;
             total.flame_w += gas.flame_w;
             total.ember_w += gas.ember_w;
             // Keep the remaining hot char in the mass balance. Its patch
@@ -627,7 +642,8 @@ impl Fabric {
                 let ground = support(n.pos.truncate()) + 0.006;
                 if n.pos.z < ground {
                     let rel = n.pos - n.start;
-                    let friction = (ground - n.pos.z) * (0.59 + 0.21 * n.patch.saturation());
+                    let friction = (ground - n.pos.z)
+                        * (0.59 + 0.21 * n.patch.saturation() - 0.36 * n.patch.oil_fraction());
                     n.pos -= rel.truncate().clamp_length_max(friction).extend(0.);
                     n.pos.z = ground;
                 }
@@ -639,7 +655,9 @@ impl Fabric {
                     let relative = n.pos - n.start - velocity * h;
                     let normal = correction.normalize_or_zero();
                     let slip = relative - normal * normal.dot(relative);
-                    let friction = (0.44 + 0.21 * n.patch.saturation()) * correction.length();
+                    let friction = (0.44 + 0.21 * n.patch.saturation()
+                        - 0.31 * n.patch.oil_fraction())
+                        * correction.length();
                     let dp = correction - slip.clamp_length_max(friction);
                     n.pos += dp;
                     if body.dynamic {
