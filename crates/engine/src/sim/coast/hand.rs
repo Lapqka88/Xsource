@@ -26,6 +26,12 @@ pub struct CoastInput {
     pub surge: bool,
     pub light: bool,
     pub help: bool,
+    pub heat: bool,
+    pub hose: bool,
+    pub unpin: bool,
+    pub wind: bool,
+    pub thermal: bool,
+    pub refill: bool,
 }
 
 impl CoastInput {
@@ -45,11 +51,19 @@ impl CoastInput {
         self.surge |= other.surge;
         self.light |= other.light;
         self.help ^= other.help;
+        self.heat |= other.heat;
+        self.hose |= other.hose;
+        self.unpin |= other.unpin;
+        self.wind ^= other.wind;
+        self.thermal ^= other.thermal;
+        self.refill |= other.refill;
     }
 
     pub(in crate::sim) fn held(self) -> Self {
         Self {
             press: self.press,
+            heat: self.heat,
+            hose: self.hose,
             scoop: self.scoop,
             scrape: self.scrape,
             push: self.push,
@@ -218,6 +232,9 @@ impl Simulation {
             } else {
                 "Обычный захват"
             });
+        }
+        if coast.material_controls(eye, dir, input) {
+            return;
         }
         if coast.work_sand(camera, to_meters(self.player_vel), input) {
             return;

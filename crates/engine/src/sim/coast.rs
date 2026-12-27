@@ -3,6 +3,7 @@ mod bed_contact;
 mod grains;
 pub use grains::{Coating, Grains, Packet};
 mod hand;
+mod lab;
 pub use hand::{CoastInput, Hand, Touch};
 mod moisture;
 pub use moisture::{MAX_SAMPLES as MAX_WET_SAMPLES, WetMap};
@@ -83,6 +84,7 @@ impl Loading {
 #[derive(Clone, Debug)]
 pub struct Coast {
     pub ground: Ground,
+    pub camp: Option<crate::lab::Camp>,
     pub hand: Hand,
     pub trials: BeachTrials,
     pub grains: Grains,
@@ -137,6 +139,7 @@ impl Coast {
             wet_budget: MAX_WET_SAMPLES,
             ground,
             ground_id,
+            camp: crate::lab::Camp::from_scene(scene),
             hand: Hand::default(),
             trials: BeachTrials::default(),
             grains: Grains::default(),

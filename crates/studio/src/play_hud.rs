@@ -32,6 +32,12 @@ pub fn read_actions(i: &egui::InputState, input: &mut xsource::sim::PlayerInput)
         surge: pressed(Key::T),
         light: pressed(Key::L),
         help: pressed(Key::H),
+        heat: i.key_down(Key::C),
+        hose: i.key_down(Key::Z),
+        unpin: pressed(Key::Y),
+        wind: pressed(Key::J),
+        thermal: pressed(Key::K),
+        refill: pressed(Key::N),
     };
     for (slot, key) in [
         Key::Num1,
@@ -60,6 +66,132 @@ pub fn read_actions(i: &egui::InputState, input: &mut xsource::sim::PlayerInput)
     }
 }
 
+fn draw_materials(p: &Painter, view: Rect, scene: &Scene, camp: &xsource::lab::Camp, help: bool) {
+    let target = camp.focus;
+    let mut name = "Мастерская у воды";
+    let mut value = String::new();
+    let mut warm = camp.heating;
+    if let Some(hit) = target
+        && let Some(e) = scene.entities.get(hit.entity)
+    {
+        let sample = if let Some(f) = camp.panels.iter().find(|f| f.entity == hit.entity) {
+            f.cloth.nodes.get(hit.node).map(|p| &p.patch)
+        } else if let Some(wood) = camp.logs.iter().find(|l| l.entity == hit.entity) {
+            (0..wood.skin.len())
+                .min_by(|&a, &b| {
+                    wood.point(a)
+                        .distance_squared(hit.pos)
+                        .total_cmp(&wood.point(b).distance_squared(hit.pos))
+                })
+                .map(|index| &wood.skin[index])
+        } else {
+            None
+        };
+        if let Some(patch) = sample {
+            name = &e.name;
+            warm |= patch.temp_c > 160.;
+            value = format!(
+                "{:.0} °C    Влага {:.0}%    Целостность {:.0}%",
+                patch.temp_c,
+                patch.saturation() * 100.,
+                patch.integrity() * 100.
+            );
+        } else if let Some(t) = camp.tanks.iter().find(|t| t.entity == hit.entity) {
+            name = &e.name;
+            value = format!(
+                "{:.1} л    {:.0} кг/м³    Слой {:.0} мм",
+                t.volume() * 1e3,
+                t.mass_kg() / t.volume().max(1e-8),
+                (t.level() - t.bottom.z) * 1e3
+            );
+        } else if e.property("coast_item") == Some("float") {
+            name = &e.name;
+            if let Some(t) = camp.tanks.iter().find(|t| t.contains(hit.pos.truncate())) {
+                let liquid = scene.entities[t.entity].name.trim_start_matches("Чаша · ");
+                value = format!(
+                    "{liquid}    {:.0} кг/м³",
+                    t.mass_kg() / t.volume().max(1e-8)
+                );
+            }
+        }
+    }
+    let accent = if warm {
+        Color32::from_rgb(255, 172, 80)
+    } else {
+        Color32::from_rgb(148, 229, 224)
+    };
+    if help || camp.infrared || camp.heating || camp.flowing || !value.is_empty() || camp.tick < 540
+    {
+        let width = (view.width() - 28.).clamp(236., 319.);
+        let at = view.left_top() + egui::vec2(16., 16.);
+        let h = if help { 146. } else { 82. };
+        let bg = Rect::from_min_size(at, egui::vec2(width, h));
+        p.rect_filled(bg, 10., Color32::from_rgba_unmultiplied(13, 22, 27, 210));
+        let line = |x: f32, y: f32, text: &str, sz: f32, c: Color32| {
+            p.text(
+                at + egui::vec2(x, y),
+                Align2::LEFT_CENTER,
+                text,
+                FontId::proportional(sz),
+                c,
+            );
+        };
+        let norm = Color32::from_rgb(239, 242, 242);
+        let hint = Color32::from_rgb(197, 210, 217);
+        let meter = if camp.infrared {
+            "Тепловизор"
+        } else {
+            name
+        };
+        line(13., 17., meter, 14.4, accent);
+        let water = format!("{:.1} л", camp.stock_kg);
+        line(
+            width - 54.,
+            17.,
+            &water,
+            13.,
+            Color32::from_rgb(162, 213, 250),
+        );
+        let px = (width / 22.3).min(13.);
+        let details = if value.is_empty() {
+            "Наведите на полотно, чашу или полено"
+        } else {
+            &value
+        };
+        line(13., 40., details, px, norm);
+        line(
+            13.,
+            62.,
+            "C   нагрев       Z   вода       H   управление",
+            px,
+            hint,
+        );
+        if help {
+            line(
+                13.,
+                84.,
+                "ЛКМ   потянуть ткань       Y   снять зажим",
+                px,
+                hint,
+            );
+            line(
+                13.,
+                106.,
+                "J   ветер       K   тепловизор       N   долить",
+                px,
+                hint,
+            );
+            line(
+                13.,
+                128.,
+                "F5   запомнить       F9   восстановить",
+                px,
+                hint,
+            );
+        }
+    }
+}
+
 /// Renders the full in-game HUD overlay (fade, crosshair, HEV health bar, captions, prompts, controls).
 pub fn draw_play_hud(
     painter: &Painter,
@@ -76,6 +208,11 @@ pub fn draw_play_hud(
         if !paused {
             if let Some(s) = sim {
                 draw_beach_trials(painter, rect, scene, s);
+            }
+            if let Some(lab) = &coast.camp
+                && coast.trials.mode == xsource::sim::BeachGame::Free
+            {
+                draw_materials(painter, rect, scene, lab, hand.help);
             }
             if hand.help {
                 let mode = if hand.strong {

@@ -15,6 +15,7 @@ pub struct StepStats {
     pub bodies_ms: f64,
     pub ground_ms: f64,
     pub water_ms: f64,
+    pub materials_ms: f64,
     pub broad_phase_ms: f64,
     pub narrow_phase_ms: f64,
     pub solver_ms: f64,

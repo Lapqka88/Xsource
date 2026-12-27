@@ -8,6 +8,10 @@ pub enum Take {
     Roll,
     Pour,
     Coat,
+    Fire,
+    Douse,
+    Soak,
+    Hearth,
 }
 
 impl std::str::FromStr for Take {
@@ -18,8 +22,12 @@ impl std::str::FromStr for Take {
             "roll" => Ok(Self::Roll),
             "pour" => Ok(Self::Pour),
             "coat" => Ok(Self::Coat),
+            "fire" => Ok(Self::Fire),
+            "douse" => Ok(Self::Douse),
+            "soak" => Ok(Self::Soak),
+            "hearth" => Ok(Self::Hearth),
             _ => Err(format!(
-                "Неизвестный опыт «{name}». Доступны lift, roll, pour, coat"
+                "Неизвестный опыт «{name}». Доступны lift, roll, pour, coat, fire, douse, soak, hearth"
             )),
         }
     }
@@ -39,6 +47,9 @@ fn curve(t: u64, path: &[(u64, f32)]) -> f32 {
 impl Take {
     pub fn ticks(self) -> u64 {
         match self {
+            Self::Fire | Self::Douse => 650,
+            Self::Hearth => 820,
+            Self::Soak => 410,
             Self::Lift => 380,
             Self::Roll => 394,
             Self::Pour | Self::Coat => 253,
@@ -47,6 +58,56 @@ impl Take {
 
     pub fn input(self, t: u64) -> PlayerInput {
         match self {
+            Self::Fire | Self::Douse | Self::Soak | Self::Hearth => {
+                let timber = self == Self::Hearth;
+                let wet = self == Self::Soak;
+                let (yaw, pitch) = if timber {
+                    (65.4, 36.)
+                } else if wet {
+                    (103.8, 19.5)
+                } else {
+                    (76.4, 21.5)
+                };
+                PlayerInput {
+                    yaw: curve(
+                        t,
+                        &[
+                            (0, 90.),
+                            (32, yaw),
+                            (207, yaw),
+                            (311, yaw + 3.1),
+                            (420, yaw - 2.),
+                        ],
+                    ),
+                    pitch: curve(
+                        t,
+                        &[
+                            (0, 19.),
+                            (32, pitch),
+                            (202, pitch),
+                            (285, pitch - 4.),
+                            (370, pitch - 2.),
+                        ],
+                    ),
+                    coast: CoastInput {
+                        heat: if timber {
+                            (39..243).contains(&t)
+                        } else if wet {
+                            (177..227).contains(&t)
+                        } else {
+                            (39..89).contains(&t)
+                        },
+                        hose: if wet {
+                            (38..145).contains(&t)
+                        } else {
+                            self == Self::Douse && (119..336).contains(&t)
+                        },
+                        wind: wet && t == 240,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            }
             Self::Pour | Self::Coat => {
                 let stone = self == Self::Coat;
                 let end = if stone { 60.9 } else { -8. };

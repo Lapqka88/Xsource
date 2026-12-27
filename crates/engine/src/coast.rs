@@ -1,5 +1,7 @@
 //! Procedural beach. All simulation fields here use metres, seconds and kg.
 //! Only the boundary with Scene and the camera uses Hammer units.
+mod camp;
+pub use camp::camp;
 mod geology;
 mod ground;
 mod imprint;
@@ -18,6 +20,10 @@ pub const STONE: u32 = 21;
 pub const SHELL: u32 = 22;
 pub const WOOD: u32 = 23;
 pub const FRACTURE: u32 = 24;
+pub const COTTON: u32 = 25;
+pub const BRASS: u32 = 26;
+pub const ENAMEL: u32 = 27;
+pub const FLOAT: u32 = 28;
 
 use crate::Vec2;
 

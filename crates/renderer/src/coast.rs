@@ -1,5 +1,6 @@
 //! Dedicated forward passes for the moving strand. Keep the opaque buffers
 //! intact while sampling their refraction and reflection on a displaced grid.
+mod lab;
 mod particles;
 use super::{
     Buffer, Camera, DEPTH, Device, Format, HDR, MOTION, Mat4, Options, Queue, RenderPipeline,
@@ -27,7 +28,11 @@ const SHADER: &str = concat!(
     "\n",
     include_str!("water.wgsl"),
     "\n",
-    include_str!("grains.wgsl")
+    include_str!("grains.wgsl"),
+    "\n",
+    include_str!("lab.wgsl"),
+    "\n",
+    include_str!("plume.wgsl")
 );
 
 pub(super) fn light_matrix(camera: &Camera, sun: Vec3) -> Mat4 {
@@ -56,6 +61,7 @@ pub(super) struct Shore {
     opaque: Option<([u32; 2], TextureView, TextureView)>,
     grid: Buffer,
     grains: particles::Granules,
+    lab: lab::Materials,
 }
 
 pub(super) struct Frame<'a> {
@@ -108,7 +114,7 @@ impl Shore {
         let grid = geometry::buffer(d, "Surf grid", wgpu::BufferUsages::INDEX, &indices);
         let ground = ground_from_scene(s);
         let water = Sea::new(&ground, 0., true);
-        let data = vec![[0.; 4]; WET_END];
+        let data = vec![[0.; 4]; lab::END];
         let field = geometry::buffer(
             d,
             "Shore SI fields",
@@ -128,6 +134,7 @@ impl Shore {
             opaque: None,
             grid,
             grains: particles::Granules::new(d, &module),
+            lab: lab::Materials::new(d, &module),
         }
     }
 
@@ -158,7 +165,7 @@ impl Shore {
                 .and_then(|c| c.immersion.get(i))
                 .copied()
                 .unwrap_or_default();
-            self.data[offset] = [wet.wet, wet.fraction, wet.waterline_m, i as f32];
+            self.data[offset] = [wet.wet, wet.fraction, wet.waterline_m, 0.];
             let material = e.material.or_else(|| {
                 frame
                     .scene
@@ -196,6 +203,12 @@ impl Shore {
                 bytemuck::cast_slice(&self.data[WET_BASE..next]),
             );
         }
+        let end = self.lab.update(frame, &mut self.data);
+        q.write_buffer(
+            &self.field,
+            (lab::BASE * 16) as u64,
+            bytemuck::cast_slice(&self.data[lab::BASE..end]),
+        );
         let end = self.grains.update(frame, &mut self.data);
         if end > particles::BASE {
             q.write_buffer(
@@ -270,6 +283,11 @@ impl Shore {
             p.set_pipeline(&self.shadow);
             p.set_bind_group(0, &bind, &[]);
             geometry.draw(&mut p, geometry::Layer::Shadow);
+            if !self.lab.cloth.is_empty() {
+                p.set_pipeline(&self.lab.shadow);
+                p.set_bind_group(0, &group(&self.lab.shadow, &[0, 1]), &[]);
+                p.draw(0..3, self.lab.cloth.clone());
+            }
             self.grains
                 .draw(&mut p, &group(self.grains.bind(true), &[0, 1]), true);
         }
@@ -284,6 +302,13 @@ impl Shore {
             p.set_pipeline(&self.bed);
             p.set_bind_group(0, &bind, &[]);
             geometry.draw(&mut p, geometry::Layer::World);
+            if !self.lab.cloth.is_empty() {
+                p.set_pipeline(&self.lab.textile);
+                p.set_bind_group(0, &group(&self.lab.textile, &[0, 1, 2, 3]), &[]);
+                p.draw(0..3, self.lab.cloth.clone());
+                stats.triangles += self.lab.cloth.len();
+                stats.draws += 1;
+            }
             self.grains.draw(
                 &mut p,
                 &group(self.grains.bind(false), &[0, 1, 2, 3]),
@@ -305,6 +330,20 @@ impl Shore {
         p.set_bind_group(0, &water, &[]);
         p.set_index_buffer(self.grid.slice(..), wgpu::IndexFormat::Uint32);
         p.draw_indexed(0..RES * RINGS * 6, 0, 0..1);
+        if self.lab.tanks > 0 {
+            p.set_pipeline(&self.lab.liquid);
+            p.set_bind_group(0, &group(&self.lab.liquid, &[0, 1, 2, 3, 4, 5, 6]), &[]);
+            p.draw(0..24 * 24 * 6, 0..self.lab.tanks);
+            stats.triangles += self.lab.tanks as usize * 24 * 24 * 2;
+            stats.draws += 1;
+        }
+        if !self.lab.particles.is_empty() {
+            p.set_pipeline(&self.lab.plume);
+            p.set_bind_group(0, &group(&self.lab.plume, &[0, 1, 5]), &[]);
+            p.draw(0..6, self.lab.particles.clone());
+            stats.triangles += self.lab.particles.len() * 2;
+            stats.draws += 1;
+        }
         stats.draws += 2;
         stats.triangles += (RES * RINGS * 2 + 1) as usize;
     }

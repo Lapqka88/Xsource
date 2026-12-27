@@ -17,7 +17,11 @@ fn main() -> anyhow::Result<()> {
         .parse::<u32>()?
         .min(100_000);
     let start = Instant::now();
-    let mut scene = coast::beach();
+    let mut scene = if args.iter().any(|a| a == "--camp") {
+        coast::camp()
+    } else {
+        coast::beach()
+    };
     scene.validate()?;
     println!(
         "build_ms={:.1} meshes={} entities={} triangles={}",
@@ -63,6 +67,28 @@ fn main() -> anyhow::Result<()> {
         }
         sim.step(&mut scene, input, FIXED_STEP);
         let s = sim.frame_stats();
+        if let Some(lab) = sim.coast.as_ref().and_then(|c| c.camp.as_ref())
+            && (i % 30 == 0 || i + 1 == ticks + warmup)
+        {
+            let hit = lab
+                .focus
+                .map(|h| scene.entities[h.entity].name.as_str())
+                .unwrap_or("—");
+            let logs = lab.logs.iter().flat_map(|l| &l.skin);
+            let heat = logs.clone().map(|p| p.temp_c).fold(0., f32::max);
+            let wood: f32 = logs.map(|p| p.output.flame_w).sum();
+            let cloth = lab.panels.iter().flat_map(|p| &p.cloth.nodes);
+            let fire: f32 = cloth.clone().map(|n| n.patch.output.flame_w).sum();
+            let wet: f32 = cloth.map(|n| n.patch.water_kg).sum();
+            let faces: usize = lab.panels.iter().map(|p| p.cloth.triangles().count()).sum();
+            println!(
+                "camp t={i} aim={hit} wood={wood:.0}W {heat:.1}C textile={fire:.0}W {wet:.5}kg triangles={faces} vapor={} sparks={} liquid_err={:.5}g cost={:.3}ms",
+                lab.air.gas.len(),
+                lab.air.sparks.len(),
+                lab.water_error_kg() * 1e3,
+                s.materials_ms
+            );
+        }
         if take.is_some() && (i % 15 == 0 || i + 1 == ticks + warmup) {
             let h = &sim.coast.as_ref().unwrap().hand;
             let g = &sim.coast.as_ref().unwrap().grains;

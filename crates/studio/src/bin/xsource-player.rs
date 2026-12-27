@@ -29,6 +29,7 @@ use xsource_renderer::{Options, Renderer, Stats, UpscaleMode};
 #[derive(Clone)]
 struct Args {
     coast: bool,
+    camp: bool,
     game: Option<xsource::sim::BeachGame>,
     take: Option<xsource::coast::Take>,
     surge: bool,
@@ -53,6 +54,7 @@ impl Default for Args {
     fn default() -> Self {
         Self {
             coast: false,
+            camp: false,
             game: None,
             take: None,
             surge: false,
@@ -85,6 +87,10 @@ fn parse_args() -> Result<Args> {
         };
         match arg.as_str() {
             "--coast" => a.coast = true,
+            "--camp" => {
+                a.coast = true;
+                a.camp = true;
+            }
             "--game" => a.game = Some(value()?.parse().map_err(anyhow::Error::msg)?),
             "--take" => a.take = Some(value()?.parse().map_err(anyhow::Error::msg)?),
             "--surge" => a.surge = true,
@@ -133,7 +139,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --coast  [--game free|aim|distance|mound] [--take lift|roll|pour|coat]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -200,7 +206,16 @@ fn discover_initial(args: &Args) -> Result<(Option<LoadedProject>, Scene, usize,
             args.target.is_none() && args.level.is_none(),
             "Укажите либо --coast, либо свой уровень"
         );
-        return Ok((None, xsource::coast::beach(), 0, mounted_maps));
+        return Ok((
+            None,
+            if args.camp {
+                xsource::coast::camp()
+            } else {
+                xsource::coast::beach()
+            },
+            0,
+            mounted_maps,
+        ));
     }
     if !args.mounts.is_empty() {
         let mut fs = import::Content::default();

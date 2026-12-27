@@ -9,3 +9,8 @@ mod timber;
 pub use timber::{SECTORS, Timber};
 mod fluid;
 pub use fluid::{Basin, FloatSample, Liquid, Mode};
+
+mod plume;
+pub use plume::{Cinder, Hotspot, MAX_CINDERS, MAX_PARCELS, Parcel, Plume};
+mod camp;
+pub use camp::{Camp, Drop, Panel, Selection};

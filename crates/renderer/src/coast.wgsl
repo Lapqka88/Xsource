@@ -104,7 +104,7 @@ fn finish(p:vec3f,n:vec3f,diffuse:vec3f,roughness:f32,wet:f32,ao:f32,submerged:f
     let spec=direct*min(8.,vis*d*fres);
     let sheen=(0.024+pow(1.-nv,5.)*0.82)*wet;
     let reflection=skylight(reflect(-v,n))*sheen*ao;
-    var c=bounce+direct*diffuse*0.31831+spec+reflection;
+    var c=bounce+direct*diffuse*0.31831+spec+reflection+fire_light(p,n,v,diffuse,roughness);
     if frame.lamp.w>0. {
         c+=diffuse*smoothstep(0.83,0.98,dot(-v,frame.lamp.xyz))*nv*4./(0.25+distance(p,frame.eye.xyz*meter));
     }
@@ -145,6 +145,7 @@ fn deform(i:BeachVertex)->vec3f {
     let world=(mat4x4f(i.a,i.b,i.c,i.d)*vec4f(i.pos,1.)).xyz*meter;
     let style=field[props+min(i.ident.y,8191u)*3u+1u].w;
     var p=world;
+    if style==25. && field[props+min(i.ident.y,8191u)*3u].w<0. {return vec3f(0.);}
     if style==20. && all(abs(p.xy)<=half_size+0.001) {
         let v=vec2u(round((p.xy+half_size)*25.));
         p.z=field[v.y*513u+v.x].x;
@@ -360,6 +361,8 @@ fn stone_color(i:BeachOut,p:vec3f,base:vec3f,foot:f32,depth:f32)->vec3f {
     var c=vec3f(0.);
     if i.style==20u {
         c=sand_color(p,n,foot,depth);
+    } else if i.style==23u || i.style>=25u {
+        c=camp_surface(i,n,foot,depth);
     } else {
         c=stone_color(i,p,n,foot,depth);
     }

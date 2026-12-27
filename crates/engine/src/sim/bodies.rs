@@ -235,6 +235,16 @@ impl Simulation {
             let start = Instant::now();
             coast.couple_water(&self.props, &mut self.rigids, dt);
             self.clock.stats.water_ms += start.elapsed().as_secs_f64() * 1000.;
+            if coast.camp.is_some() {
+                let lab = Instant::now();
+                coast.material_step(
+                    &mut self.props,
+                    &mut self.rigids,
+                    to_meters(self.player_pos),
+                    dt,
+                );
+                self.clock.stats.materials_ms += lab.elapsed().as_secs_f64() * 1000.;
+            }
         }
         if self.props.is_empty() {
             self.update_beach(dt);
