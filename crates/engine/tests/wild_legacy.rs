@@ -1,0 +1,77 @@
+//! Versioned seed compatibility, independent of external model packages.
+use xsource::{
+    Vec2,
+    wild::{Config, Landmark, Landscape, Species, VISITS, hash},
+};
+
+#[test]
+fn old_world_markers_still_select_the_original_layout() {
+    let config = Config {
+        legacy: true,
+        span: 1024,
+        ..Config::default()
+    };
+    let scene = config.scene(Landmark::Forest).unwrap();
+    assert_eq!(Config::from_scene(&scene), Some(config));
+    assert_eq!(scene.entities[0].property("xsource_world"), Some("valley1"));
+    let old = Landscape::generate(config).unwrap();
+    let creek = old.config.channel(0.);
+    assert!(old.at(Vec2::new(0., creek.y)).depth() > 0.05);
+    let surf = config.view(Landmark::Surf).0;
+    assert!((surf.x + 362.496).abs() < 0.01 && (surf.y + 135.526).abs() < 0.01);
+    let tree = old
+        .trees
+        .iter()
+        .fold(0u32, |d, t| hash(d, t.id as i32, t.height.to_bits() as i32));
+    assert_eq!((old.trees.len(), tree), (21268, 0xbd168808));
+    let current = Config {
+        legacy: false,
+        ..config
+    };
+    let world = Landscape::generate(current).unwrap();
+    assert_ne!(world.trees, old.trees);
+    assert_eq!(
+        current.scene(Landmark::Forest).unwrap().entities[0].property("xsource_world"),
+        Some("valley2")
+    );
+}
+
+#[test]
+fn the_footpath_remains_walkable_through_the_groves() {
+    for seed in [115, 731, 1204] {
+        let c = Config {
+            span: 1024,
+            seed,
+            density: 1.6,
+            ..Config::default()
+        };
+        let w = Landscape::generate(c).unwrap();
+        let start = c.view(Landmark::Trail).0.truncate();
+        assert!(c.path_offset(start) < 0.001);
+        assert!(w.at(start).depth() < 0.01);
+        let mut count = 0;
+        for i in 0..w.tiles.len() {
+            for t in w.trees_in(i) {
+                assert!(c.path_offset(t.pos.truncate()) >= 2.13);
+                for j in w.tile_ids(t.pos.truncate(), 1.1) {
+                    for b in w.trees_in(j) {
+                        assert!(
+                            b.id == t.id
+                                || b.pos.truncate().distance_squared(t.pos.truncate()) > 1.
+                        );
+                    }
+                }
+            }
+            w.scatter(i, |o| {
+                if o.kind != Species::Pebble {
+                    assert!(c.path_offset(o.pos.truncate()) >= o.radius + 0.76);
+                    count += 1;
+                }
+            });
+        }
+        assert!(count > 500);
+        for m in VISITS {
+            assert_eq!(m.key().parse(), Ok(m));
+        }
+    }
+}

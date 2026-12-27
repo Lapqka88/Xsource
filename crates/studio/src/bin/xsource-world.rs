@@ -195,7 +195,7 @@ impl Map {
                 "--upscale",
                 "native",
                 "--sun",
-                "34",
+                "43",
             ])
             .arg("--seed")
             .arg(c.seed.to_string())

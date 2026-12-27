@@ -3,7 +3,7 @@ use crate::{Vec2, Vec3};
 use rayon::prelude::*;
 
 pub const TILE: usize = 32;
-pub const VISITS: [Landmark; 8] = [
+pub const VISITS: [Landmark; 10] = [
     Landmark::Forest,
     Landmark::River,
     Landmark::Meadow,
@@ -12,6 +12,8 @@ pub const VISITS: [Landmark; 8] = [
     Landmark::Snow,
     Landmark::Vista,
     Landmark::Surf,
+    Landmark::Trail,
+    Landmark::Field,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -25,6 +27,8 @@ pub enum Landmark {
     Snow,
     Vista,
     Surf,
+    Trail,
+    Field,
 }
 impl Landmark {
     pub fn key(self) -> &'static str {
@@ -37,6 +41,8 @@ impl Landmark {
             Self::Snow => "snow",
             Self::Vista => "vista",
             Self::Surf => "surf",
+            Self::Trail => "trail",
+            Self::Field => "field",
         }
     }
     pub fn label(self) -> &'static str {
@@ -49,16 +55,17 @@ impl Landmark {
             Self::Snow => "Вершина",
             Self::Vista => "Панорама",
             Self::Surf => "Кромка воды",
+            Self::Trail => "Тропа к броду",
+            Self::Field => "Пойменный луг",
         }
     }
 }
 impl std::str::FromStr for Landmark {
     type Err = &'static str;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        VISITS
-            .into_iter()
-            .find(|m| m.key() == s)
-            .ok_or("Укажите forest, river, meadow, beach, ridge, snow, vista или surf")
+        VISITS.into_iter().find(|m| m.key() == s).ok_or(
+            "Укажите forest, river, meadow, beach, ridge, snow, vista, surf, trail или field",
+        )
     }
 }
 
@@ -180,7 +187,9 @@ impl Landscape {
                         tile.max_h = tile.max_h.max(a.h);
                     }
                 }
-                if tile.max_h > 1.45 {
+                if tile.max_h > 1.45 && !self.config.legacy {
+                    self.grove(id, corner, &mut trees);
+                } else if tile.max_h > 1.45 {
                     for j in 0..64 {
                         let id = (id * 64 + j) as u32;
                         let k = |salt| unit(hash(self.config.seed ^ 0x81dca2, id as i32, salt));
@@ -257,6 +266,10 @@ impl Landscape {
     /// The same scatter is used by the local collision set, interactions
     /// and drawing. Small items outside the active radius need no allocation.
     pub fn scatter(&self, tile: usize, mut emit: impl FnMut(Object)) {
+        if !self.config.legacy {
+            self.margin(tile, &mut emit);
+            return;
+        }
         let corner = self.tiles[tile].center - Vec2::splat(TILE as f32 * 0.5);
         for j in 0..256 {
             let id = 0x80000000_u32 | ((tile * 256 + j) as u32);

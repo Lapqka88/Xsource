@@ -48,7 +48,9 @@ impl Landscape {
                 * (1. - a.snow)
                 * smooth(1.46, 2.4, a.h)
                 * moisture;
-            if f(0) > cover {
+            if f(0) > cover
+                || (!self.config.legacy && self.config.path_offset(p) < 0.63 + f(14) * 0.33)
+            {
                 continue;
             }
             let height = 0.104 + 0.145 * density + 0.142 * f(4) + 0.039 * large;

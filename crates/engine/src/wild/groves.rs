@@ -1,0 +1,115 @@
+//! Selection in world space with a shared guard strip at each tile edge.
+//! Lower rank wins. Decisions depend on the sampled stand, not tile order.
+use super::{Landscape, Object, Species, TILE, hash, relief::noise, smooth, unit};
+use crate::Vec2;
+const ATTEMPTS: usize = 80;
+#[derive(Clone, Copy)]
+struct Site {
+    at: Vec2,
+    rank: u32,
+    radius: f32,
+}
+impl Landscape {
+    pub(super) fn grove(&self, id: usize, corner: Vec2, trees: &mut Vec<Object>) {
+        let s = self.config.seed;
+        let n = self.tile_count();
+        let random = |i: u32, j: i32| unit(hash(s ^ 0x78721, i as i32, j));
+        let site = |i: u32, origin: Vec2| Site {
+            at: origin + Vec2::new(random(i, 1), random(i, 2)) * TILE as f32,
+            rank: hash(s ^ 0x44821, i as i32, 3),
+            radius: 1.04 + random(i, 4) * 2.27,
+        };
+        let mut nearby = Vec::with_capacity(160);
+        for y in -1..=1 {
+            for x in -1..=1 {
+                let Some(col) = (id % n).checked_add_signed(x).filter(|a| *a < n) else {
+                    continue;
+                };
+                let Some(row) = (id / n).checked_add_signed(y).filter(|a| *a < n) else {
+                    continue;
+                };
+                let origin = corner + Vec2::new(x as f32, y as f32) * TILE as f32;
+                for i in 0..ATTEMPTS {
+                    let a = site(((row * n + col) * ATTEMPTS + i) as u32, origin);
+                    if (a.at - corner - Vec2::splat(16.)).abs().max_element() < 19.5 {
+                        nearby.push(a)
+                    }
+                }
+            }
+        }
+        let altitude = self.config.relief * (self.config.span as f32 / 4096.).sqrt();
+        for j in 0..ATTEMPTS {
+            let uid = (id * ATTEMPTS + j) as u32;
+            let u = |i| random(uid, i);
+            let candidate = site(uid, corner);
+            let p = candidate.at;
+            let a = self.at(p);
+            if a.h < 1.88 || a.h < a.water + 0.12 || a.snow > 0.54 || a.rock > 0.751 {
+                continue;
+            }
+            let edge = smooth(0.026, 0.65, a.canopy);
+            let bank = smooth(1.05, 0.24, a.h - a.water);
+            let young = smooth(
+                -0.2,
+                0.64,
+                noise(s ^ 37, p * 0.042) + noise(s ^ 198, p * 0.11) * 0.27,
+            );
+            let knot = smooth(0.5, 0.805, noise(s ^ 521, p * 0.051));
+            let allow = 0.00073 + 0.037 * knot + bank * 0.047 + edge * (0.62 + 0.287 * young);
+            if u(6) >= allow * self.config.density
+                || self.normal(p).z < 0.7
+                || self.clearings.iter().any(|q| q.distance_squared(p) < 5.4)
+                || self.config.path_offset(p) < 2.13
+            {
+                continue;
+            }
+            if nearby.iter().any(|b| {
+                b.rank < candidate.rank
+                    && b.at.distance_squared(p) < ((b.radius + candidate.radius) * 0.5).powi(2)
+            }) {
+                continue;
+            }
+            // Tree families mix along ecological boundaries, rather than
+            // picking a different species independently for every trunk.
+            let cool = noise(s ^ 121, p * 0.0058) * 0.53 + noise(s ^ 53, p * 0.021) * 0.219;
+            let fir = smooth(207., 325., a.h / altitude + cool * 79. + a.rock * 9.);
+            let light = noise(s ^ 43, p * 0.011) + noise(s ^ 21, p * 0.036) * 0.35;
+            let birch = 0.037 + 0.63 * smooth(0.15, 0.8, light) + 0.21 * bank;
+            let kind = if u(7) < fir {
+                if u(9) < 0.42 + cool * 0.38 {
+                    Species::Fir
+                } else {
+                    Species::Pine
+                }
+            } else if u(8) < birch {
+                Species::Birch
+            } else {
+                Species::Oak
+            };
+            let juvenile = u(12) < 0.062 + 0.22 * (1. - edge) + 0.14 * young;
+            let age = if juvenile {
+                0.269 + u(13) * 0.408
+            } else {
+                0.725 + u(13) * 0.383
+            };
+            let (h, w, r) = match kind {
+                Species::Oak => (18.6, 0.326, 0.0168),
+                Species::Birch => (17.4, 0.219, 0.0105),
+                Species::Fir => (20., 0.19, 0.012),
+                _ => (21.7, 0.164, 0.0123),
+            };
+            let height = age * h * (0.86 + 0.128 * edge + 0.15 * u(14)) * (1. - 0.45 * a.snow);
+            let width = height * w * (0.849 + 0.263 * u(15) + 0.21 * (1. - edge));
+            let radius = height * r * (0.693 + u(16) * 0.628) * (if juvenile { 0.85 } else { 1. });
+            trees.push(Object {
+                id: uid,
+                kind,
+                pos: p.extend(a.h),
+                height,
+                radius,
+                width,
+                yaw: std::f32::consts::TAU * u(17),
+            });
+        }
+    }
+}

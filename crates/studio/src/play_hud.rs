@@ -50,6 +50,7 @@ pub fn read_actions(i: &egui::InputState, input: &mut xsource::sim::PlayerInput)
         Key::Num7,
         Key::Num8,
         Key::Num9,
+        Key::Num0,
     ]
     .iter()
     .enumerate()
@@ -238,7 +239,7 @@ fn wild_hud(p: &Painter, view: Rect, sim: &Simulation, w: &xsource::sim::Wildern
             w.moved.len()
         );
         let lines = format!(
-            "{title}\n{info}\n1 Роща     2 Ручей     3 Поляна     4 Пляж     5 Перевал     6 Снег     7 Панорама     8 Прибой\nV Полёт     Shift Быстрее     Пробел Вверх     Ctrl Вниз\nПКМ Рубить     Е Взять     Q Бросить     СКМ Толкнуть     G Сила\nB Набрать песок     ПКМ Сыпать     Q Высыпать     Y Волна\nT Погода     J Порывы ветра     L Солнце     H Скрыть"
+            "{title}\n{info}\n1 Роща     2 Ручей     3 Поляна     4 Пляж     5 Перевал     6 Снег     7 Панорама     8 Прибой\n9 Тропа к броду     0 Пойменный луг     V Полёт     Shift Быстрее     Пробел Вверх     Ctrl Вниз\nПКМ Рубить     Е Взять     Q Бросить     СКМ Толкнуть     G Сила\nB Набрать песок     ПКМ Сыпать     Q Высыпать     Y Волна\nT Погода     J Порывы ветра     L Солнце     H Скрыть"
         );
         draw_badge_centered(p, position - egui::vec2(0., 51.), &lines, BORDER_HUD);
         return;
@@ -315,7 +316,7 @@ fn wild_hud(p: &Painter, view: Rect, sim: &Simulation, w: &xsource::sim::Wildern
         draw_badge_centered(
             p,
             position,
-            "1–8   Места      V   Полёт      H   Управление",
+            "1–9, 0   Места      V   Полёт      H   Управление",
             BORDER_HUD,
         );
     }

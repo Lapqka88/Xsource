@@ -2,11 +2,14 @@
 //! Save the generator parameters, not a separate mesh for each tree.
 mod botany;
 pub mod catalog;
+mod groves;
 pub mod growth;
 mod herbs;
 mod kinds;
+mod valley;
 pub use herbs::Herb;
 mod library;
+mod margin;
 pub use botany::{Plant, read_collection};
 pub use kinds::Model;
 pub use library::{Collection, Detail, Form, LEVELS, Point, SCULPT, habitat_path};
@@ -23,13 +26,16 @@ pub use stands::{Landmark, Object, Species, TILE, Tile, VISITS};
 use std::sync::{Arc, Mutex, Weak};
 pub use tuft::Tuft;
 
-pub const VERSION: &str = "valley1";
+pub const VERSION: &str = "valley2";
+const PREVIOUS: &str = "valley1";
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
     pub seed: u32,
     pub span: u32,
     pub density: f32,
     pub relief: f32,
+    /// Restore the first valley layout for maps created by Wilds 1–3.
+    pub legacy: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -38,6 +44,7 @@ impl Default for Config {
             span: 4096,
             density: 1.,
             relief: 1.,
+            legacy: false,
         }
     }
 }
@@ -55,11 +62,11 @@ impl Config {
         Ok(self)
     }
     pub fn from_scene(scene: &Scene) -> Option<Self> {
-        let e = scene
-            .entities
-            .iter()
-            .find(|e| e.kind == Kind::World && e.property("xsource_world") == Some(VERSION))?;
+        let e = scene.entities.iter().find(|e| {
+            e.kind == Kind::World && matches!(e.property("xsource_world"), Some(VERSION | PREVIOUS))
+        })?;
         Self {
+            legacy: e.property("xsource_world") == Some(PREVIOUS),
             seed: e.property("seed")?.parse().ok()?,
             span: e.property("span")?.parse().ok()?,
             density: e.property("density")?.parse().ok()?,
@@ -74,7 +81,10 @@ impl Config {
         let mut e = Entity::new("Рельеф и лес", Kind::World, Vec3::ZERO);
         e.solid = false;
         e.properties = vec![
-            ("xsource_world".into(), VERSION.into()),
+            (
+                "xsource_world".into(),
+                (if self.legacy { PREVIOUS } else { VERSION }).into(),
+            ),
             ("seed".into(), self.seed.to_string()),
             ("span".into(), self.span.to_string()),
             ("density".into(), self.density.to_string()),
@@ -88,12 +98,12 @@ impl Config {
             pos: feet + Vec3::Z * STAND_EYE,
             yaw,
             pitch,
-            fov: 66.,
+            fov: if self.legacy { 66. } else { 53. },
         };
         let mut spawn = Entity::new("Начало пути", Kind::Spawn, feet);
         spawn.angles = Vec3::new(pitch, yaw, 0.);
         s.entities.push(spawn);
-        crate::coast::daylight(&mut s, 34.);
+        crate::coast::daylight(&mut s, if self.legacy { 34. } else { 43. });
         Ok(s)
     }
     /// A hand-picked map position starts in free flight just above the
@@ -130,6 +140,11 @@ impl Config {
     /// Resolve a stable choice for both a player start and an editor bookmark.
     pub fn view(self, mark: Landmark) -> (Vec3, f32, f32) {
         let size = self.span as f32;
+        if !self.legacy
+            && let Some(view) = self.crossing_view(mark)
+        {
+            return view;
+        }
         let x = |v: f32| self.channel(v).y;
         let (anchor, yaw, pitch, alt) = match mark {
             Landmark::Surf => return self.surf(),
@@ -140,7 +155,7 @@ impl Config {
                 11.,
                 0.,
             ),
-            Landmark::Meadow => (
+            Landmark::Meadow | Landmark::Trail | Landmark::Field => (
                 Vec2::new(-0.104 * size, x(-0.104 * size) + 63.),
                 20.,
                 6.,
@@ -179,7 +194,9 @@ impl Config {
                     -(a.h - a.water - 0.18).abs() * 30.
                         - (p.y - self.channel(p.x).y + self.channel(p.x).half_width + 1.6).abs()
                 }
-                Landmark::Meadow => -a.canopy * 5. - a.rock * 2. + (a.h - a.water).min(9.) * 0.072,
+                Landmark::Meadow | Landmark::Trail | Landmark::Field => {
+                    -a.canopy * 5. - a.rock * 2. + (a.h - a.water).min(9.) * 0.072
+                }
                 Landmark::Beach => -(a.h - 0.94).abs() * 4. - a.canopy * 3.,
                 Landmark::Ridge => a.canopy * 1.65 + a.rock + a.h * 0.003 - a.snow * 4.,
                 Landmark::Snow => a.snow * 6. + a.h * 0.006,
@@ -358,7 +375,13 @@ impl Landscape {
             grid,
             tiles: vec![],
             trees: vec![],
-            clearings: VISITS.map(|m| config.view(m).0.truncate()),
+            clearings: VISITS.map(|m| {
+                if config.legacy && matches!(m, Landmark::Trail | Landmark::Field) {
+                    Vec2::splat(f32::MAX)
+                } else {
+                    config.view(m).0.truncate()
+                }
+            }),
         };
         w.populate();
         Ok(w)

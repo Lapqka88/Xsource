@@ -41,9 +41,12 @@ fn timber(o: Object, cut: bool) -> Vec<(Vec3, Vec3, f32)> {
     let scale = Vec3::new(o.width, o.width, o.height);
     let at = |n: usize| plan.leader[n].at * scale;
     let r = o.radius;
-    let z0 = if cut { 0.39 + r * 0.94 } else { r * 0.94 };
+    // At ground level the player contacts the full trunk including the root flare.
+    let lower = if cut { r * 0.94 } else { r };
+    let z0 = if cut { 0.39 + lower } else { lower };
     let mut beams = vec![
-        (Vec3::Z * z0, at(8), r * 0.94),
+        (Vec3::Z * z0, at(5), lower),
+        (at(5), at(8), r * 0.94),
         (at(8), at(11), r * 0.79),
         (at(11), at(14), r * 0.53),
         (at(14), at(17), r * 0.275),

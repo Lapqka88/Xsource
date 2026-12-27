@@ -81,7 +81,33 @@ fn walked_spawns_share_the_surface_and_load_matching_shapes() {
 }
 #[test]
 fn trunk_blocks_the_player_falls_by_gravity_and_persists_across_streaming() {
-    let (mut s, mut m) = start(Landmark::Forest);
+    // The original map and a low-density temperate stand both have a
+    // clear fall sector. A full stand can catch a released crown on its way.
+    for (legacy, density) in [(true, 1.), (false, 0.12)] {
+        fell_at_spawn(
+            Config {
+                span: 1024,
+                legacy,
+                density,
+                ..Config::default()
+            },
+            true,
+        );
+    }
+}
+#[test]
+fn full_stand_transfers_the_released_tree_to_physics_even_if_caught() {
+    fell_at_spawn(
+        Config {
+            span: 1024,
+            ..Config::default()
+        },
+        false,
+    );
+}
+fn fell_at_spawn(c: Config, clear: bool) {
+    let mut s = c.scene(Landmark::Forest).unwrap();
+    let mut m = Simulation::start(&s);
     let world = m.wilderness.as_ref().unwrap().world.clone();
     let place = to_meters(m.player_pos);
     let oak = world
@@ -98,19 +124,22 @@ fn trunk_blocks_the_player_falls_by_gravity_and_persists_across_streaming() {
     let approach = (oak.pos - place).truncate().normalize();
     let xy = oak.pos.truncate() - approach * 1.35;
     m.player_pos = to_hammer(xy.extend(world.at(xy).h));
-    let input = PlayerInput {
-        yaw: approach.to_angle().to_degrees(),
-        ..Default::default()
-    };
-    tick(
-        &mut s,
-        &mut m,
-        PlayerInput {
-            forward: 1.,
-            ..input
-        },
-        90,
-    );
+    // Continue aiming at the bole: on sloping terrain the capsule slides
+    // tangentially and walking at a fixed heading can take us past a tree.
+    let mut input = PlayerInput::default();
+    for _ in 0..90 {
+        let aim = oak.pos.truncate() - to_meters(m.player_pos).truncate();
+        input.yaw = aim.to_angle().to_degrees();
+        tick(
+            &mut s,
+            &mut m,
+            PlayerInput {
+                forward: 1.,
+                ..input
+            },
+            1,
+        );
+    }
     let p = to_meters(m.player_pos).truncate();
     assert!(p.distance(oak.pos.truncate()) >= oak.radius + 0.22);
     assert!(p.distance(oak.pos.truncate()) < oak.radius + 0.29);
@@ -152,7 +181,11 @@ fn trunk_blocks_the_player_falls_by_gravity_and_persists_across_streaming() {
         oak.height,
         body.linvel.length()
     );
-    assert!(tilt < 0.96);
+    if clear {
+        assert!(tilt < 0.96);
+    } else {
+        assert!(body.pos.is_finite() && tilt.is_finite() && tilt < 1.);
+    }
     tick(&mut s, &mut m, PlayerInput { slot: 6, ..input }, 1);
     tick(&mut s, &mut m, PlayerInput { slot: 1, ..input }, 1);
     let w = m.wilderness.as_ref().unwrap();
@@ -173,6 +206,7 @@ fn river_current_and_deep_water_support_the_player() {
     m.player_pos = to_hammer(p.extend(a.h));
     tick(&mut s, &mut m, PlayerInput::default(), 36);
     assert!(!m.wilderness.as_ref().unwrap().swimming);
+    println!("river drift {:?}", to_meters(m.player_pos) - p.extend(a.h));
     assert!(to_meters(m.player_pos).x < p.x - 0.09);
     let sea = Vec2::new(-world.extent() + 5., 0.);
     let water = world.at(sea);
