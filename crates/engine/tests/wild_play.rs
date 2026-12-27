@@ -140,9 +140,29 @@ fn fell_at_spawn(c: Config, clear: bool) {
             1,
         );
     }
-    let p = to_meters(m.player_pos).truncate();
-    assert!(p.distance(oak.pos.truncate()) >= oak.radius + 0.22);
-    assert!(p.distance(oak.pos.truncate()) < oak.radius + 0.29);
+    // A leaning leader can touch a shoulder before the foot reaches the
+    // stump. Require real contact within millimetres on its collision shape.
+    use rapier3d::{
+        parry::{query::contact, shape::Capsule},
+        prelude::Pose,
+    };
+    let radius = xsource::sim::Wilderness::WALK_RADIUS;
+    let half = to_meters(m.height()) * 0.5;
+    let player = Capsule::new_z(half - radius, radius);
+    let at = Pose::from_translation(to_meters(m.player_pos) + Vec3::Z * half);
+    let (base, rotation) = oak.rest_pose(&world);
+    let trunk = Pose::from_parts(base, rotation);
+    let gap = oak
+        .timber_beams(false)
+        .into_iter()
+        .filter_map(|(a, b, r)| {
+            contact(&at, &player, &trunk, &Capsule::new(a, b, r), 0.007)
+                .unwrap()
+                .map(|hit| hit.dist)
+        })
+        .min_by(f32::total_cmp)
+        .expect("player missed the tree");
+    assert!((-0.003..=0.007).contains(&gap), "tree contact gap {gap} m");
     assert_eq!(m.wilderness.as_ref().unwrap().focus.unwrap().id, oak.id);
     for _ in 0..1500 {
         tick(

@@ -34,42 +34,48 @@ pub(super) fn ground(w: &Landscape, i: usize) -> ColliderBuilder {
         ))
         .friction(0.76)
 }
-// Only load-bearing limbs receive contacts. Smaller shoots flex through one
-// another. Endpoints are sampled on the same centre lines as the render mesh.
-fn timber(o: Object, cut: bool) -> Vec<(Vec3, Vec3, f32)> {
-    let plan = &crate::wild::growth::stock()[o.architecture().expect("tree")];
-    let scale = Vec3::new(o.width, o.width, o.height);
-    let at = |n: usize| plan.leader[n].at * scale;
-    let r = o.radius;
-    // At ground level the player contacts the full trunk including the root flare.
-    let lower = if cut { r * 0.94 } else { r };
-    let z0 = if cut { 0.39 + lower } else { lower };
-    let mut beams = vec![
-        (Vec3::Z * z0, at(5), lower),
-        (at(5), at(8), r * 0.94),
-        (at(8), at(11), r * 0.79),
-        (at(11), at(14), r * 0.53),
-        (at(14), at(17), r * 0.275),
-    ];
-    let stride = if matches!(o.kind, Species::Pine | Species::Fir) {
-        6
-    } else {
-        1
-    };
-    for limb in plan
-        .limbs
-        .iter()
-        .step_by(stride)
-        .filter(|l| l[0].radius > 0.125)
-        .take(7)
-    {
-        let thick = r * limb[0].radius;
-        beams.push((limb[0].at * scale, limb[2].at * scale, thick * 0.81));
-        if thick > 0.042 {
-            beams.push((limb[2].at * scale, limb[3].at * scale, thick * 0.47));
+impl Object {
+    /// Load-bearing limbs in local metres. Each pair of endpoints and its
+    /// radius specifies a capsule. The smaller shoots flex past one another.
+    pub fn timber_beams(self, cut: bool) -> Vec<(Vec3, Vec3, f32)> {
+        let o = self;
+        let Some(index) = o.architecture() else {
+            return vec![];
+        };
+        let plan = &crate::wild::growth::stock()[index];
+        let scale = Vec3::new(o.width, o.width, o.height);
+        let at = |n: usize| plan.leader[n].at * scale;
+        let r = o.radius;
+        // At ground level the player contacts the full trunk including the root flare.
+        let lower = if cut { r * 0.94 } else { r };
+        let z0 = if cut { 0.39 + lower } else { lower };
+        let mut beams = vec![
+            (Vec3::Z * z0, at(5), lower),
+            (at(5), at(8), r * 0.94),
+            (at(8), at(11), r * 0.79),
+            (at(11), at(14), r * 0.53),
+            (at(14), at(17), r * 0.275),
+        ];
+        let stride = if matches!(o.kind, Species::Pine | Species::Fir) {
+            6
+        } else {
+            1
+        };
+        for limb in plan
+            .limbs
+            .iter()
+            .step_by(stride)
+            .filter(|l| l[0].radius > 0.125)
+            .take(7)
+        {
+            let thick = r * limb[0].radius;
+            beams.push((limb[0].at * scale, limb[2].at * scale, thick * 0.81));
+            if thick > 0.042 {
+                beams.push((limb[2].at * scale, limb[3].at * scale, thick * 0.47));
+            }
         }
+        beams
     }
-    beams
 }
 
 fn shape(o: Object, w: &Landscape, lib: Option<&crate::wild::Collection>) -> ColliderBuilder {
@@ -107,7 +113,7 @@ fn shape(o: Object, w: &Landscape, lib: Option<&crate::wild::Collection>) -> Col
                 Quat::from_rotation_x(FRAC_PI_2),
             )),
             _ => ColliderBuilder::new(SharedShape::compound(
-                timber(o, false)
+                o.timber_beams(false)
                     .into_iter()
                     .map(|(a, b, r)| (Pose::IDENTITY, SharedShape::capsule(a, b, r)))
                     .collect(),
@@ -158,7 +164,7 @@ fn insert_loose(
     }
     let h = r.world.insert_body(builder);
     if o.kind.tree() {
-        let beams = timber(o, true);
+        let beams = o.timber_beams(true);
         // Distribute the measured total mass by wood volume. Intersections
         // inside a fork do not create extra mass.
         let volume: f32 = beams.iter().map(|(a, b, r)| a.distance(*b) * r * r).sum();

@@ -2,7 +2,11 @@
 //! a damped swimmer controller, with the local river tangent as its rest frame.
 use super::*;
 use rapier3d::parry::{query::contact, shape::Capsule};
-const RADIUS: f32 = 0.235;
+impl Wilderness {
+    /// Radius of the swept player capsule in metres.
+    pub const WALK_RADIUS: f32 = 0.235;
+}
+const RADIUS: f32 = Wilderness::WALK_RADIUS;
 
 impl Simulation {
     pub(in crate::sim) fn wild_swim(
