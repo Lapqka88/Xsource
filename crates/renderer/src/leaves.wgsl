@@ -47,6 +47,12 @@ fn vegetation_vertex(i:u32,j:u32)->View{
     let world=spin_axis(t.rotation,scaled);
     var p=world+t.origin.xyz;
     let root=t.origin.xy;
+    // Fit buttress roots to the same bilinear ground as the physics body.
+    // The felled trunk is transformed rigidly, with no remaining anchors.
+    if trunk && !foliage && t.state.w<0.5 && rel.z<0.052 {
+        let fit=1.-smoothstep(0.002,0.038,rel.z);
+        p.z+=fit*(heights(p.xy).x-t.origin.z);
+    }
     let breeze=region.weather.xy;
     let wave=region.size.w;
     let pulse=sin(dot(root,vec2f(0.35,0.17))-wave*2.013);
@@ -154,17 +160,24 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
     }
     if kind==1&&!leafy { pigment*=vec3f(1.21,1.168,1.016); }
     if kind==2&&!leafy {
-        let a=vec2f(p.x*0.72+p.y*0.84,p.z);
-        let flake=noise(a*vec2f(32.,83.));
-        let grain=noise(a*vec2f(5.3,36.)+flake*0.22+noise(p.xy*21.));
-        let vein=noise(a*vec2f(3.2,0.53));
-        let stripe=smoothstep(0.71,0.89,grain*0.82+flake*0.17+vein*0.12);
-        let bark=vec3f(0.55,0.515,0.466)*(0.56+min(0.33,m.albedo.r)*1.3+0.18*flake+vein*0.15);
-        pigment=mix(mix(pigment*1.52,bark,smoothstep(0.015,0.153,z+0.085*vein+0.043*grain)),pigment*0.55,stripe);
+        let a=vec2f(uv.x*2.23,p.z);
+        let micro=noise(a*vec2f(126.,171.));
+        let grain=noise(a*vec2f(9.3,36.)+micro*0.32+noise(p.xy*31.));
+        let splinter=noise(a*vec2f(17.,3.8))+noise(a*39.4)*0.57;
+        let flake=smoothstep(0.72,0.93,grain+0.23*micro+0.097*splinter);
+        let white=smoothstep(0.022,0.218,z+0.082*splinter+0.055*grain-0.123);
+        let moss=vec3f(0.163,0.193,0.112)*(0.5+micro);
+        let ivory=vec3f(0.397,0.394,0.368)*(0.54+min(0.27,m.albedo.r)*1.9+0.24*micro);
+        let lichen=smoothstep(0.87,1.35,splinter)*(0.61+0.14*grain);
+        let film=mix(mix(ivory,pigment*0.43,flake*0.84),moss,lichen);
+        pigment=mix(pigment,film,white*(0.66+0.291*rnd)*(1.-wet*0.32));
     }
     if leafy {
         let warm=mix(vec3f(0.83,0.937,0.93),vec3f(1.16,1.04,0.92),rnd);
-        pigment*=warm*select(0.85,0.96,tree)*select(vec3f(0.95,0.92,1.02),vec3f(0.97,0.96,1.08),tree);
+        pigment*=warm*select(0.85,0.84,tree)*select(vec3f(0.95,0.92,1.02),vec3f(0.879,0.94,1.16),tree);
+        if photo&&tree {
+            n=normalize(n*0.82+normalize(i.n)*0.18);
+        }
         n=normalize(n+vec3f(0.,0.,select(0.31,0.67,kind==5)));
     }
     let local=mix(select(0.34,0.68,tree),1.,contact);

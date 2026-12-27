@@ -89,15 +89,15 @@ impl Architecture {
         let open = variety < 4;
         let fork = if oak {
             if open {
-                0.066 + 0.095 * r(1)
+                0.102 + 0.128 * r(1)
             } else {
-                0.187 + 0.209 * r(1)
+                0.262 + 0.183 * r(1)
             }
         } else if birch {
             if open {
-                0.081 + 0.124 * r(1)
+                0.118 + 0.161 * r(1)
             } else {
-                0.252 + 0.151 * r(1)
+                0.29 + 0.172 * r(1)
             }
         } else if fir {
             0.047 + 0.132 * r(1)
@@ -136,7 +136,11 @@ impl Architecture {
             let jitter = Vec2::from_angle(r(100 + i as i32) * std::f32::consts::TAU)
                 * f
                 * (if needle { 0.013 } else { 0.051 });
-            let p = lean * (f * f * 0.79 + 0.21 * f) + skew * (f * 6.4).sin() * f + jitter;
+            // A slight sweep starts at the collar. The low part is shared by
+            // the collision capsules and the full LOD.
+            let sway = (z.max(0.) * 4.6).min(1.);
+            let heel = (lean * 0.29 + skew * 0.16) * sway * (1. - f).powi(2);
+            let p = lean * (f * f * 0.79 + 0.21 * f) + skew * (f * 6.4).sin() * f + jitter + heel;
             let scale = if z > fork && oak {
                 1. - 0.3 * ((z - fork) * 5.).min(1.)
             } else {
@@ -148,7 +152,7 @@ impl Architecture {
         let count = if needle {
             if fir { 69 } else { 49 }
         } else if oak {
-            if open { 26 } else { 22 }
+            if open { 30 } else { 26 }
         } else if open {
             22
         } else {
@@ -164,7 +168,17 @@ impl Architecture {
             let theta = i as f32 * 2.3999631 + (u(1) - 0.5) * 0.921;
             let dir = Vec2::from_angle(theta);
             let side = Vec2::new(-dir.y, dir.x);
-            let (dz, spread) = if needle {
+            // Larger broadleaves often split into two or three leaders.
+            // These are load-bearing limbs, not a second unrelated sapling.
+            let strong = !needle
+                && i < if oak {
+                    1 + (variety as i32 % 3)
+                } else {
+                    i32::from(!variety.is_multiple_of(3))
+                };
+            let (dz, spread) = if strong {
+                ((0.496 + u(14) * 0.314) * (1. - h), 0.378 + 0.312 * u(15))
+            } else if needle {
                 let profile = if fir {
                     (1. - f).powf(0.81)
                 } else {
@@ -188,7 +202,7 @@ impl Architecture {
                 let crown = ((z - low) / (0.984 - low)).clamp(0., 1.);
                 let profile = (4. * crown * (1. - crown)).sqrt();
                 let broad = if oak {
-                    0.716 + u(4) * 0.185
+                    0.684 + u(4) * 0.211
                 } else {
                     0.526 + u(4) * 0.321
                 };
@@ -206,14 +220,22 @@ impl Architecture {
             };
             let bend = |t: f32, s: f32, z: f32| start.lerp(end, t) + (side * (crook * s)).extend(z);
             let radius = joint.radius
-                * (if needle {
+                * (if strong {
+                    0.64 + u(6) * 0.157
+                } else if needle {
                     0.098 + u(6) * 0.101
                 } else if oak {
                     0.361 + u(6) * 0.236
                 } else {
                     0.231 + u(6) * 0.186
                 });
-            let a = if needle { 0.25 } else { 0.167 };
+            let a = if needle {
+                0.25
+            } else if strong {
+                0.133
+            } else {
+                0.173
+            };
             let b = bend(a, 0.49, tilt * 0.86);
             let c = bend(0.424, 0.73, tilt + 0.026 * (u(7) - 0.59));
             let d = bend(0.746, 0.42, tilt * 0.5 + 0.047 * (u(8) - 0.5));
@@ -226,13 +248,13 @@ impl Architecture {
             ]);
         }
         let mut snags = Vec::new();
-        let n = if needle { 21 } else { 5 };
+        let n = if needle { 21 } else { 1 + variety as i32 % 3 };
         for i in 0..n {
             let t = 0.092 + ((fork + 0.085 - 0.092).max(0.012)) * r(519 + i);
             let p = along(&leader, t);
             let d = Vec2::from_angle(2.3999631 * i as f32 + r(546 + i));
             let g = (0.051 + 0.13 * r(591 + i)) * p.radius;
-            let end = p.at + (d * (0.084 + 0.197 * r(i + 631))).extend(0.062 * (r(671 + i) - 0.32));
+            let end = p.at + (d * (0.062 + 0.087 * r(i + 631))).extend(0.062 * (r(671 + i) - 0.32));
             let middle = p.at.lerp(end, 0.66) + Vec3::Z * (0.019 * (r(697 + i) - 0.35));
             snags.push([
                 Joint::new(p.at, g),

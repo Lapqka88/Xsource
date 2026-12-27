@@ -17,6 +17,7 @@ struct Grow<'a> {
     span: Vec3,
     girth: f32,
     bark: u32,
+    shoot: u32,
     family: u32,
     phase: f32,
 }
@@ -119,8 +120,12 @@ impl Grow<'_> {
         let side = outward.any_orthonormal_vector();
         let lateral = (side * turn.cos() + outward.cross(side) * turn.sin()).normalize();
         let up = lateral.cross(outward);
-        let width = if self.family == 2 { 0.411 } else { 0.545 };
-        let weight = if self.lod == 0 { 0.144 } else { 0. };
+        let width = if self.family == 2 {
+            0.411
+        } else {
+            0.52 + 0.12 * (turn * 2.7).sin()
+        };
+        let weight = if self.lod == 0 { 0.162 } else { 0. };
         let half = lateral * len * width;
         let mid = self.lod == 0;
         let folds = if mid { 2 } else { 1 };
@@ -142,7 +147,7 @@ impl Grow<'_> {
                     + Vec3::Z * 0.176
                     + up * 0.21)
                     .normalize_or_zero();
-                let uv = Vec2::new(u, 1. - along);
+                let uv = Vec2::new(if turn > TAU * 0.5 { 1. - u } else { u }, 1. - along);
                 self.points.push(Vertex::from_parts(
                     p / self.span,
                     LEAF + layer,
@@ -170,8 +175,14 @@ impl Grow<'_> {
         let scale = self.span.x;
         for i in 0..n {
             let f = (i as f32 + 0.64 * r(31 + i)) / n as f32;
-            let source =
-                (if needle { 0.1 } else { 0.298 }) + (if needle { 0.857 } else { 0.682 }) * f;
+            let first = if needle {
+                0.1
+            } else if arm[0].radius > 0.63 {
+                0.453
+            } else {
+                0.377
+            };
+            let source = first + (0.981 - first) * f;
             let j = (source * 4.) as usize;
             let a = arm[j];
             let b = arm[j + 1];
@@ -192,7 +203,7 @@ impl Grow<'_> {
             } else {
                 // Alternate pendulous shoots and strong ascending forks through the
                 // crown. Restrict leaders near the top to avoid clipping.
-                let tilt = if birch { -0.071 } else { -0.087 };
+                let tilt = if birch { -0.098 } else { -0.059 };
                 (0.202 * r(i + 108) + tilt).clamp(
                     -start.z / self.span.z * 0.47,
                     (0.952 - start.z / self.span.z).max(0.) * 0.68,
@@ -201,7 +212,7 @@ impl Grow<'_> {
             let mid = start + (dir * branch_span * scale).extend(offset * self.span.z);
             let end = start.lerp(mid, 1.24) + Vec3::Z * (0.27 * r(i + 140));
             if self.lod == 0 && !needle {
-                let rad = a.radius * 0.314;
+                let rad = a.radius * 0.428;
                 let knots = [
                     Joint {
                         at: start / self.span,
@@ -224,16 +235,17 @@ impl Grow<'_> {
                 [12, 6, 3][self.lod]
             };
             for k in 0..sprays {
-                let f2 = (k as f32 + 0.73 * r(211 + i * 40 + k)) / sprays as f32;
+                let f2 = 0.047
+                    + 0.953 * ((k as f32 + 0.73 * r(211 + i * 40 + k)) / sprays as f32).sqrt();
                 let g = |index| unit(hash(seed ^ (i as u32 * 719), k, index));
                 let fan = (if k % 2 == 0 { 1. } else { -1. }) * (0.26 + 1.74 * g(11));
                 let angle = Vec2::from_angle(fan).rotate(dir);
                 let mut pitch = if needle {
                     g(13) * 0.92 - 0.45
                 } else if birch {
-                    g(13) * 1.46 - 0.974
+                    g(13) * 1.54 - 1.045
                 } else {
-                    g(13) * 1.52 - 0.59
+                    g(13) * 1.95 - 0.76
                 };
                 if arm[4].at.z > 0.83 {
                     pitch = pitch.min(0.426);
@@ -254,8 +266,13 @@ impl Grow<'_> {
                         1.
                     };
                 let pos = start.lerp(end, f2);
-                let layer =
-                    self.family * 4 + (g(17) * 4.) as u32 + if self.lod > 0 { 12 } else { 0 };
+                let layer = self.family * 4
+                    + if needle {
+                        (g(17) * 4.) as u32
+                    } else {
+                        self.shoot
+                    }
+                    + if self.lod > 0 { 12 } else { 0 };
                 let bend = if self.lod == 2 { 0.218 } else { 0.086 };
                 self.spray(
                     pos - aim * reach * bend,
@@ -286,9 +303,11 @@ pub(super) fn grow(
         lod,
         span: Vec3::new(width, width, height),
         girth,
+        // Every shoot on one tree comes from the same species.
+        shoot: (plan.seed >> 7) % 4,
         bark: match family {
-            0 => [6, 512 + 28, 512 + 30, 6][plan.seed as usize % 4],
-            1 => 512 + 29 + (plan.seed % 2) * 2,
+            0 => [6, 512 + 30, 512 + 31, 512 + 28][(plan.seed as usize >> 7) % 4],
+            1 => [512 + 29, 512 + 29, 512 + 31, 512 + 29][(plan.seed as usize >> 7) % 4],
             _ => 18,
         },
         family,
@@ -302,27 +321,29 @@ pub(super) fn grow(
     }
     if lod < 2 {
         // Buttresses taper into the soil instead of a visible cone.
-        for i in 0..8 {
-            let dir = Vec2::from_angle((TAU / 8.) * i as f32 + 0.556 * r(i + 36));
-            let length = 0.15 + 0.148 * r(88 + i);
+        let fingers = if family == 1 { 4 } else { 6 };
+        for i in 0..fingers {
+            let dir = Vec2::from_angle((TAU / fingers as f32) * i as f32 + 0.81 * r(i + 36));
+            let growth = (0.53 + 0.47 * r(i + 125)) * if family == 1 { 0.65 } else { 1. };
+            let length = 0.157 + 0.161 * r(88 + i);
             let mid = Vec2::from_angle(0.45 * (r(112 + i) - 0.5)).rotate(dir);
             let start = girth / width;
             let root = [
                 Joint {
-                    at: (dir * start * 0.49).extend(0.042),
-                    radius: 0.61,
+                    at: (dir * start * 0.51).extend(0.013 + 0.021 * growth),
+                    radius: 0.68 * growth,
                 },
                 Joint {
-                    at: (dir * start * 1.14).extend(0.012),
-                    radius: 0.524,
+                    at: (dir * start * 1.29).extend(0.004 * growth),
+                    radius: 0.55 * growth,
                 },
                 Joint {
-                    at: (mid * length * 0.52).extend(0.002),
-                    radius: 0.347,
+                    at: (mid * length * 0.52).extend(-0.0007),
+                    radius: 0.303 * growth,
                 },
                 Joint {
-                    at: (mid * length).extend(-0.006),
-                    radius: 0.169,
+                    at: (mid * length * 0.88).extend(-0.0014),
+                    radius: 0.158 * growth,
                 },
                 Joint {
                     at: (dir * length * 1.159).extend(-0.023),

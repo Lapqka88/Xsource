@@ -526,7 +526,7 @@ impl Valley {
                 pass.set_index_buffer(shapes.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_bind_group(
                     0,
-                    &group(flora, &[0, 1, 6, 10, 12, 13, 14, 17, 26, 28]),
+                    &group(flora, &[0, 1, 3, 6, 10, 12, 13, 14, 17, 26, 28]),
                     &[],
                 );
                 for b in set {
@@ -573,7 +573,7 @@ impl Valley {
                 &group(
                     &self.solid,
                     &[
-                        0, 1, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 26, 28,
+                        0, 1, 3, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 26, 28,
                         29, 30,
                     ],
                 ),
