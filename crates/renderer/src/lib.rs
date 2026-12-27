@@ -2,13 +2,16 @@
 mod atlas;
 pub mod beach_materials;
 mod coast;
+mod device;
 mod dlss;
+mod reconstruct;
+pub use device::GraphicsDevice;
 mod geometry;
 pub mod grade;
 pub use grade::{ColorGrade, Dial};
 mod probes;
 mod wild;
-pub use dlss::{DlssStatus, UpscaleMode, halton_jitter};
+pub use dlss::{DlssStatus, Reconstructor, UpscaleMode, halton_jitter};
 pub use geometry::Stats;
 
 use anyhow::Result;
@@ -144,10 +147,19 @@ pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'sta
             wgpu::ExperimentalFeatures::disabled(),
         )
     };
+    let available = adapter.features();
+    let fidelity = sp_fidelity_wgpu::features_for(available).unwrap_or_default();
+    limits.max_storage_textures_per_shader_stage =
+        adapter_limits.max_storage_textures_per_shader_stage.min(16);
+    limits.max_sampled_textures_per_shader_stage =
+        adapter_limits.max_sampled_textures_per_shader_stage.min(32);
+    limits.max_storage_buffers_per_shader_stage =
+        adapter_limits.max_storage_buffers_per_shader_stage.min(16);
     wgpu::DeviceDescriptor {
         label: Some("Xsource Device"),
         required_features: required_features
-            | (adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC),
+            | fidelity
+            | (available & wgpu::Features::TEXTURE_COMPRESSION_BC),
         required_limits: limits,
         experimental_features,
         ..Default::default()
@@ -224,6 +236,9 @@ struct World {
 }
 
 pub struct Renderer {
+    scale: reconstruct::Scale,
+    last_draw: std::time::Instant,
+    last_view: Option<(Vec3, Vec3, f32, View)>,
     device: Device,
     queue: Queue,
     uniform: Buffer,
@@ -582,6 +597,9 @@ impl Renderer {
         Self {
             device: d.clone(),
             queue: q.clone(),
+            scale: Default::default(),
+            last_draw: std::time::Instant::now(),
+            last_view: None,
             uniform,
             capabilities,
             shadow,
@@ -602,6 +620,39 @@ impl Renderer {
             prev_vp: Mat4::IDENTITY,
             history_valid: false,
             frame_index: 0,
+        }
+    }
+
+    pub fn with_adapter(d: &Device, q: &Queue, adapter: &wgpu::Adapter, ngx: bool) -> Self {
+        let mut renderer = Self::new(d, q, &adapter.get_info());
+        if cfg!(feature = "dlss")
+            && ngx
+            && renderer.capabilities.dlss.nvidia_gpu
+            && adapter.get_info().backend == wgpu::Backend::Vulkan
+        {
+            #[cfg(feature = "dlss")]
+            {
+                renderer.scale.adapter = Some(adapter.clone());
+            }
+            renderer.capabilities.dlss.supported = true;
+            renderer.capabilities.dlss.summary = "Расширения NVIDIA NGX доступны".into();
+        }
+        renderer
+    }
+
+    pub fn active_upscale(&self) -> UpscaleMode {
+        self.scale.active
+    }
+
+    pub fn upscale_problem(&self) -> Option<&str> {
+        self.scale.fault.as_deref()
+    }
+
+    pub fn supports_upscale(&self, mode: UpscaleMode) -> bool {
+        match mode.backend() {
+            Reconstructor::Ngx => self.capabilities.dlss.supported,
+            Reconstructor::FidelityFx => reconstruct::supports_fsr(&self.device),
+            _ => true,
         }
     }
 
@@ -750,7 +801,12 @@ impl Renderer {
         let max_dim = self.device.limits().max_texture_dimension_2d;
         let out = output_size.map(|x| x.clamp(1, max_dim));
         let internal = upscale.internal_size(out).map(|x| x.clamp(1, max_dim));
-        if self.targets.output_size == out && self.targets.internal_size == internal {
+        let resize = self.targets.output_size != out || self.targets.internal_size != internal;
+        if resize || upscale != self.scale.mode {
+            self.scale.reset(upscale);
+            self.history_valid = false;
+        }
+        if !resize {
             return false;
         }
         self.targets = Targets::new(
@@ -848,6 +904,17 @@ impl Renderer {
         } else {
             camera.matrix(out_w / out_h)
         };
+        if !backdrop {
+            if let Some((pos, dir, fov, view)) = self.last_view
+                && (camera.pos.distance_squared(pos) > 250_f32.powi(2)
+                    || camera.forward().dot(dir) < 0.87
+                    || (camera.fov - fov).abs() > 3.
+                    || o.view != view)
+            {
+                self.history_valid = false;
+            }
+            self.last_view = Some((camera.pos, camera.forward(), camera.fov, o.view));
+        }
         let use_temporal = !backdrop && o.upscale.is_temporal();
         let (vp, jitter) = if use_temporal {
             let j = halton_jitter(self.frame_index);
@@ -894,7 +961,11 @@ impl Renderer {
                 .to_array(),
             sun: sun.extend(s.sunlight).to_array(),
             screen: [in_w, in_h, s.haze, o.dial(Dial::Exposure)],
-            output_jitter: [out_w, out_h, jitter[0], jitter[1]],
+            output_jitter: if backdrop {
+                [in_w, in_h, 0., 0.]
+            } else {
+                [out_w, out_h, jitter[0], jitter[1]]
+            },
             misc: [
                 if s.lightmap.is_some() { 1. } else { 0. },
                 o.grid as u32 as f32,
@@ -1108,7 +1179,36 @@ impl Renderer {
             Some(pair) => &pair.main,
             None => &self.targets.view,
         };
-        if use_temporal {
+        let mut reconstructed = false;
+        if !backdrop {
+            let now = std::time::Instant::now();
+            let ms = (now - self.last_draw).as_secs_f32() * 1000.;
+            self.last_draw = now;
+            let input = reconstruct::Inputs {
+                device: d,
+                queue: q,
+                targets: &self.targets,
+                uniform: &self.uniform,
+                sky: &self.sky_view,
+                lin: &self.linear,
+                view: resolved,
+                jitter,
+                reset: !self.history_valid || ms > 480.,
+                clip: if world.valley.is_some() {
+                    [3., 324000.]
+                } else {
+                    [0.8, 65000.]
+                },
+                fov: camera.fov.to_radians(),
+                ms: ms.clamp(1., 140.),
+            };
+            reconstructed = self.scale.resolve(&mut encoder, &input);
+            self.capabilities.dlss.active =
+                reconstructed && self.scale.active.backend() == Reconstructor::Ngx;
+        }
+        if reconstructed {
+            self.history_valid = true;
+        } else if use_temporal {
             let idx = self.targets.history_idx;
             let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("TAAU Resolve"),

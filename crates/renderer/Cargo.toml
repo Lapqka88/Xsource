@@ -5,7 +5,15 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = []
+dlss = ["dep:dlss_wgpu", "dep:uuid"]
+
 [dependencies]
+dlss_wgpu = { version = "=6.0.0", optional = true }
+uuid = { version = "1", optional = true }
+sp-fidelity = { version = "=0.3.8", features = ["frame-generation"] }
+sp-fidelity-wgpu = { path = "../../third_party/sp-fidelity-wgpu", version = "=0.3.8", features = ["frame-generation"] }
 anyhow.workspace = true
 crc32fast = "1"
 bytemuck.workspace = true

@@ -4,6 +4,7 @@ mod capture;
 mod commands;
 mod editor;
 mod glass;
+mod graphics_device;
 mod io_inspector;
 mod palette;
 mod panels;

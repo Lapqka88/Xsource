@@ -1,6 +1,7 @@
 [workspace]
 members = ["crates/engine", "crates/renderer", "crates/studio"]
 default-members = ["crates/studio"]
+exclude = ["third_party/sp-fidelity-wgpu"]
 resolver = "3"
 
 [workspace.package]

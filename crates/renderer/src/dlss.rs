@@ -1,6 +1,5 @@
-//! Temporal upscaling presets, Halton jitter sequence and NVIDIA DLSS runtime detection.
-use std::path::Path;
-
+//! Presets describe requested quality. Native backends are selected only
+//! after a successful capability check and are reported separately at runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UpscaleMode {
     #[default]
@@ -10,72 +9,140 @@ pub enum UpscaleMode {
     TaauBalanced,
     TaauPerformance,
     TaauUltra,
+    FsrNative,
+    FsrQuality,
+    FsrBalanced,
+    FsrPerformance,
+    Dlaa,
+    DlssQuality,
+    DlssBalanced,
+    DlssPerformance,
+    DlssUltra,
 }
-
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Reconstructor {
+    #[default]
+    Raster,
+    Taau,
+    FidelityFx,
+    Ngx,
+}
+use UpscaleMode::*;
 impl UpscaleMode {
-    pub const ALL: [Self; 6] = [
-        Self::Off,
-        Self::TaauNative,
-        Self::TaauQuality,
-        Self::TaauBalanced,
-        Self::TaauPerformance,
-        Self::TaauUltra,
+    pub const ALL: [Self; 15] = [
+        Off,
+        TaauNative,
+        TaauQuality,
+        TaauBalanced,
+        TaauPerformance,
+        TaauUltra,
+        FsrNative,
+        FsrQuality,
+        FsrBalanced,
+        FsrPerformance,
+        Dlaa,
+        DlssQuality,
+        DlssBalanced,
+        DlssPerformance,
+        DlssUltra,
     ];
 
+    pub fn backend(self) -> Reconstructor {
+        match self {
+            Off => Reconstructor::Raster,
+            TaauNative | TaauQuality | TaauBalanced | TaauPerformance | TaauUltra => {
+                Reconstructor::Taau
+            }
+            FsrNative | FsrQuality | FsrBalanced | FsrPerformance => Reconstructor::FidelityFx,
+            Dlaa | DlssQuality | DlssBalanced | DlssPerformance | DlssUltra => Reconstructor::Ngx,
+        }
+    }
+
+    pub fn fallback(self) -> Self {
+        match self {
+            FsrNative | Dlaa => TaauNative,
+            FsrQuality | DlssQuality => TaauQuality,
+            FsrBalanced | DlssBalanced => TaauBalanced,
+            FsrPerformance | DlssPerformance => TaauPerformance,
+            DlssUltra => TaauUltra,
+            _ => self,
+        }
+    }
     pub fn scale(self) -> f32 {
         match self {
-            Self::Off | Self::TaauNative => 1.0,
-            Self::TaauQuality => 1.0 / 1.5,
-            Self::TaauBalanced => 1.0 / 1.7,
-            Self::TaauPerformance => 0.5,
-            Self::TaauUltra => 1.0 / 3.0,
+            Off | TaauNative | Dlaa | FsrNative => 1.,
+            TaauQuality | FsrQuality | DlssQuality => 1. / 1.5,
+            TaauBalanced | FsrBalanced => 1. / 1.7,
+            DlssBalanced => 0.58,
+            TaauPerformance | FsrPerformance | DlssPerformance => 0.5,
+            TaauUltra | DlssUltra => 1. / 3.,
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Off => "Выкл (FXAA)",
-            Self::TaauNative => "TAAU Нативный (100%)",
-            Self::TaauQuality => "TAAU Качество (67%)",
-            Self::TaauBalanced => "TAAU Баланс (58%)",
-            Self::TaauPerformance => "TAAU Произв. (50%)",
-            Self::TaauUltra => "TAAU Ультра (33%)",
+            Off => "Нативное разрешение",
+            TaauNative => "TAAU · Нативное",
+            TaauQuality => "TAAU · Качество",
+            TaauBalanced => "TAAU · Баланс",
+            TaauPerformance => "TAAU · Скорость",
+            TaauUltra => "TAAU · Макс. скорость",
+            Dlaa => "NVIDIA DLAA",
+            DlssQuality => "DLSS · Качество",
+            DlssBalanced => "DLSS · Баланс",
+            DlssPerformance => "DLSS · Скорость",
+            DlssUltra => "DLSS · Макс. скорость",
+            FsrNative => "FSR 3.1 · Нативное AA",
+            FsrQuality => "FSR 3.1 · Качество",
+            FsrBalanced => "FSR 3.1 · Баланс",
+            FsrPerformance => "FSR 3.1 · Скорость",
         }
     }
 
     pub fn short_label(self) -> &'static str {
         match self {
-            Self::Off => "FXAA",
-            Self::TaauNative => "TAAU 100%",
-            Self::TaauQuality => "TAAU Q",
-            Self::TaauBalanced => "TAAU B",
-            Self::TaauPerformance => "TAAU P",
-            Self::TaauUltra => "TAAU U",
+            Off => "1:1",
+            TaauNative => "TAAU 100%",
+            TaauQuality => "TAAU Q",
+            TaauBalanced => "TAAU B",
+            TaauPerformance => "TAAU P",
+            TaauUltra => "TAAU U",
+            FsrNative => "FSR AA",
+            FsrQuality => "FSR Q",
+            FsrBalanced => "FSR B",
+            FsrPerformance => "FSR P",
+            Dlaa => "DLAA",
+            DlssQuality => "DLSS Q",
+            DlssBalanced => "DLSS B",
+            DlssPerformance => "DLSS P",
+            DlssUltra => "DLSS U",
         }
     }
-
     pub fn is_temporal(self) -> bool {
-        !matches!(self, Self::Off)
+        self != Off
     }
-
     pub fn internal_size(self, output: [u32; 2]) -> [u32; 2] {
-        let s = self.scale();
-        [
-            ((output[0] as f32 * s).round() as u32).clamp(64, output[0].max(64)),
-            ((output[1] as f32 * s).round() as u32).clamp(64, output[1].max(64)),
-        ]
+        output.map(|x| ((x as f32 * self.scale()).round() as u32).clamp(x.min(64), x))
     }
-
     pub fn from_cli(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "off" | "none" | "fxaa" => Some(Self::Off),
-            "native" | "dlaa" | "taau" => Some(Self::TaauNative),
-            "quality" | "q" => Some(Self::TaauQuality),
-            "balanced" | "b" => Some(Self::TaauBalanced),
-            "performance" | "perf" | "p" => Some(Self::TaauPerformance),
-            "ultra" | "u" => Some(Self::TaauUltra),
-            _ => None,
-        }
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "fxaa" => Off,
+            "native" | "taau" => TaauNative,
+            "quality" | "q" => TaauQuality,
+            "balanced" | "b" => TaauBalanced,
+            "performance" | "perf" | "p" => TaauPerformance,
+            "ultra" | "u" => TaauUltra,
+            "dlss" | "dlss-quality" => DlssQuality,
+            "dlaa" => Dlaa,
+            "dlss-balanced" => DlssBalanced,
+            "dlss-performance" => DlssPerformance,
+            "dlss-ultra" => DlssUltra,
+            "fsr" | "fsr-quality" | "fsr3" => FsrQuality,
+            "fsr-native" => FsrNative,
+            "fsr-balanced" => FsrBalanced,
+            "fsr-performance" => FsrPerformance,
+            _ => return None,
+        })
     }
 }
 
@@ -99,54 +166,60 @@ pub fn halton_jitter(frame_index: u32) -> [f32; 2] {
 #[derive(Clone, Debug)]
 pub struct DlssStatus {
     pub nvidia_gpu: bool,
-    pub streamline_dll_found: bool,
     pub dlss_dll_found: bool,
+    pub supported: bool,
     pub active: bool,
     pub summary: String,
 }
 
-fn has_file_in(dir: &Path, name: &str) -> bool {
-    dir.join(name).is_file()
-}
-
-/// Detects NVIDIA GPU and locally installed Streamline/NGX DLSS libraries.
-/// Native DLSS execution requires an optional Streamline SDK adapter built
-/// separately; until then, the engine runs its built-in WGSL TAAU backend.
-pub fn detect_dlss(adapter_info: &wgpu::AdapterInfo) -> DlssStatus {
-    let nvidia_gpu = adapter_info.vendor == 0x10DE;
-    let mut search_dirs = Vec::new();
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        search_dirs.push(dir.to_owned());
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        search_dirs.push(cwd);
-    }
-    if let Ok(sdk) = std::env::var("NVIDIA_STREAMLINE_SDK") {
-        let p = Path::new(&sdk);
-        search_dirs.push(p.join("bin/x64"));
-        search_dirs.push(p.to_owned());
-    }
-
-    let streamline_dll_found = search_dirs
-        .iter()
-        .any(|d| has_file_in(d, "sl.interposer.dll"));
-    let dlss_dll_found = search_dirs.iter().any(|d| has_file_in(d, "nvngx_dlss.dll"));
-
-    let summary = if !nvidia_gpu {
-        "Доступен TAAU на WGSL. DLSS не подключён.".into()
-    } else if streamline_dll_found && dlss_dll_found {
-        "Найдены файлы Streamline и DLSS. Используется собственный рендерер без DLSS.".into()
+pub fn detect_dlss(info: &wgpu::AdapterInfo) -> DlssStatus {
+    let nvidia_gpu = info.vendor == 0x10de;
+    let dlss_dll_found = std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            exe.parent().map(|dir| {
+                dir.join(if cfg!(windows) {
+                    "nvngx_dlss.dll"
+                } else {
+                    "libnvidia-ngx-dlss.so.310.9.1"
+                })
+            })
+        })
+        .is_some_and(|p| p.is_file());
+    let summary = if !cfg!(feature = "dlss") {
+        "DLSS не входит в эту сборку"
+    } else if !nvidia_gpu {
+        "Для DLSS нужна видеокарта NVIDIA RTX"
+    } else if info.backend != wgpu::Backend::Vulkan {
+        "DLSS требует Vulkan"
+    } else if !dlss_dll_found {
+        "Библиотека DLSS рядом с приложением не найдена"
     } else {
-        "Доступен TAAU на WGSL. DLSS не подключён.".into()
+        "Расширения NVIDIA NGX недоступны"
     };
-
     DlssStatus {
         nvidia_gpu,
-        streamline_dll_found,
         dlss_dll_found,
+        supported: false,
         active: false,
-        summary,
+        summary: summary.into(),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_and_vendor_modes_keep_their_identity() {
+        assert_eq!(UpscaleMode::from_cli("dlaa"), Some(Dlaa));
+        assert_eq!(Dlaa.backend(), Reconstructor::Ngx);
+        assert_eq!(FsrNative.backend(), Reconstructor::FidelityFx);
+        assert_eq!(DlssQuality.internal_size([1920, 1080]), [1280, 720]);
+        for mode in UpscaleMode::ALL {
+            assert!(matches!(
+                mode.fallback().backend(),
+                Reconstructor::Raster | Reconstructor::Taau
+            ));
+            assert_eq!(mode.internal_size([4, 1]), [4, 1]);
+        }
     }
 }

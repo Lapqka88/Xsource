@@ -3,6 +3,8 @@
 mod audio_out;
 #[path = "../glass.rs"]
 mod glass;
+#[path = "../graphics_device.rs"]
+mod graphics_device;
 #[path = "../pause.rs"]
 mod pause;
 #[path = "../play_hud.rs"]
@@ -391,6 +393,7 @@ impl PlayerApp {
         level_idx: usize,
         mounted_maps: Vec<String>,
         args: &Args,
+        ngx: bool,
     ) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         cc.egui_ctx.set_visuals(glass::visuals());
 
@@ -400,7 +403,12 @@ impl PlayerApp {
             .ok_or("Требуется wgpu backend для Xsource Player")?;
         let info = render_state.adapter.get_info();
         let gpu_name = info.name.clone();
-        let mut renderer = Renderer::new(&render_state.device, &render_state.queue, &info);
+        let mut renderer = Renderer::with_adapter(
+            &render_state.device,
+            &render_state.queue,
+            &render_state.adapter,
+            ngx,
+        );
 
         let mut settings = project
             .as_ref()
@@ -854,7 +862,7 @@ impl eframe::App for PlayerApp {
             };
             let title = format!(
                 "{rtx_tag}{}  •  {:.0} FPS ({:.1} ms)  •  {}  •  {}",
-                self.options.upscale.short_label(),
+                self.renderer.active_upscale().short_label(),
                 self.fps,
                 self.frame_ms,
                 self.scene.name,
@@ -939,10 +947,7 @@ fn main() -> Result<()> {
     if let Some(angle) = args.sun {
         xsource::coast::daylight(&mut scene, angle);
     }
-    let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
-    if let egui_wgpu::WgpuSetup::CreateNew(ref mut create) = wgpu_options.wgpu_setup {
-        create.device_descriptor = Arc::new(xsource_renderer::device_descriptor);
-    }
+    let (wgpu_options, ngx) = crate::graphics_device::configuration()?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Xsource Player")
@@ -962,6 +967,7 @@ fn main() -> Result<()> {
                 level_idx,
                 mounted_maps,
                 &args,
+                ngx,
             )?))
         }),
     )

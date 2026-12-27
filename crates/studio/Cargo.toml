@@ -14,6 +14,10 @@ path = "src/main.rs"
 name = "xsource-player"
 path = "src/bin/xsource-player.rs"
 
+[features]
+default = []
+dlss = ["xsource-renderer/dlss"]
+
 [dependencies]
 anyhow.workspace = true
 glam.workspace = true

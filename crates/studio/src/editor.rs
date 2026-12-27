@@ -185,6 +185,7 @@ impl StudioApp {
         cc: &eframe::CreationContext<'_>,
         scene: Scene,
         args: &Args,
+        ngx: bool,
     ) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         theme::apply(&cc.egui_ctx);
         let render_state = cc
@@ -193,7 +194,12 @@ impl StudioApp {
             .ok_or("Требуется wgpu backend для Xsource Studio")?;
         let info = render_state.adapter.get_info();
         let gpu_name = info.name.clone();
-        let mut renderer = Renderer::new(&render_state.device, &render_state.queue, &info);
+        let mut renderer = Renderer::with_adapter(
+            &render_state.device,
+            &render_state.queue,
+            &render_state.adapter,
+            ngx,
+        );
         renderer.resize_scaled([800, 500], args.options.upscale);
         let tex_id = render_state.renderer.write().register_native_texture(
             &render_state.device,
@@ -1682,10 +1688,7 @@ impl eframe::App for StudioApp {
 }
 
 pub(super) fn run(args: &Args, scene: Scene) -> Result<()> {
-    let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
-    if let egui_wgpu::WgpuSetup::CreateNew(ref mut create) = wgpu_options.wgpu_setup {
-        create.device_descriptor = Arc::new(xsource_renderer::device_descriptor);
-    }
+    let (wgpu_options, ngx) = crate::graphics_device::configuration()?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Xsource Studio")
@@ -1698,7 +1701,7 @@ pub(super) fn run(args: &Args, scene: Scene) -> Result<()> {
     eframe::run_native(
         "Xsource Studio",
         options,
-        Box::new(move |cc| Ok(Box::new(StudioApp::new(cc, scene, &args_owned)?))),
+        Box::new(move |cc| Ok(Box::new(StudioApp::new(cc, scene, &args_owned, ngx)?))),
     )
     .map_err(|e| anyhow::anyhow!("Ошибка запуска Xsource Studio: {e}"))
 }

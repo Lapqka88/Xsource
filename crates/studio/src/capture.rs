@@ -41,20 +41,19 @@ pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
         } else {
             None
         };
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        ..Default::default()
-    }))?;
+    let xsource_renderer::GraphicsDevice {
+        adapter,
+        device: d,
+        queue: q,
+        ngx,
+        instance: _instance,
+    } = pollster::block_on(xsource_renderer::GraphicsDevice::create())?;
     let info = adapter.get_info();
     println!(
         "GPU {} {:?} {}x{}",
         info.name, info.backend, args.size[0], args.size[1]
     );
-    let (d, q) =
-        pollster::block_on(adapter.request_device(&xsource_renderer::device_descriptor(&adapter)))?;
-    let mut renderer = Renderer::new(&d, &q, &info);
+    let mut renderer = Renderer::with_adapter(&d, &q, &adapter, ngx);
     println!(
         "RTX Ray Query: {} | Upscale: {} | {}",
         if simulation.is_none() && renderer.capabilities().ray_tracing && args.options.rtx_enabled()
@@ -86,6 +85,18 @@ pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
         renderer.draw_interpolated(scene, &scene.camera, args.options, simulation.as_ref())
     };
     let mut stats = draw(&mut renderer);
+    println!(
+        "Реконструкция {} · {}",
+        renderer.active_upscale().title(),
+        if renderer.capabilities().dlss.active {
+            "NGX выполнен"
+        } else {
+            "wgpu"
+        }
+    );
+    if let Some(e) = renderer.upscale_problem() {
+        eprintln!("{e}");
+    }
     d.poll(wgpu::PollType::wait_indefinitely())?;
     println!(
         "Upload and first frame: {:.1} ms (internal {}x{} -> output {}x{})",
