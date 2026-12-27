@@ -2,6 +2,7 @@
 //! share the same world coordinates in the simulation. Only the VP is in HU.
 mod bank;
 mod canopy;
+mod clouds;
 mod impostor;
 mod light;
 mod meadow;
@@ -36,7 +37,9 @@ const SHADER: &str = concat!(
     "\n",
     include_str!("river.wgsl"),
     "\n",
-    include_str!("grass.wgsl")
+    include_str!("grass.wgsl"),
+    "\n",
+    include_str!("clouds.wgsl")
 );
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -157,6 +160,7 @@ pub(super) struct Valley {
     world: Arc<Landscape>,
     maps: scans::Materials,
     fields: [TextureView; 3],
+    sky_noise: TextureView,
     crowns: TextureView,
     sprigs: TextureView,
     config: Buffer,
@@ -241,6 +245,9 @@ impl Valley {
             world,
             maps,
             fields,
+            sky_noise: old
+                .map(|v| v.sky_noise.clone())
+                .unwrap_or_else(|| clouds::texture(d, q)),
             crowns,
             sprigs,
             config,
@@ -463,6 +470,7 @@ impl Valley {
         resources.push(self.bank.buffer.as_entire_binding());
         resources.push(self.meadow.instances.as_entire_binding());
         resources.push(Res::TextureView(&self.sprigs));
+        resources.push(Res::TextureView(&self.sky_noise));
         let group = |pipe: &RenderPipeline, bindings: &[u32]| {
             let entries = bindings
                 .iter()
@@ -599,7 +607,7 @@ impl Valley {
             draws += 1;
         }
         p.set_pipeline(&self.sky);
-        p.set_bind_group(0, &group(&self.sky, &[0, 1]), &[]);
+        p.set_bind_group(0, &group(&self.sky, &[0, 1, 9, 27]), &[]);
         p.draw(0..3, 0..1);
         drop(p);
         let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

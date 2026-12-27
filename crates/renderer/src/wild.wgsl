@@ -22,8 +22,13 @@ fn sunlight()->vec3f{
 fn day()->f32{return 0.045+smoothstep(-0.12,0.21,frame.sun.z)*0.955;}
 fn air(v:vec3f)->vec3f{
     let l=max(0.,dot(v,frame.sun.xyz));
-    let horizon=mix(vec3f(1.3,0.52,0.19),vec3f(0.625,0.821,1.08),smoothstep(-0.08,0.44,frame.sun.z));
-    return mix(horizon,vec3f(0.092,0.245,0.531),pow(clamp(v.z,0.,1.),0.5))*day()+sunlight()*(0.127*pow(l,6.)+0.46*pow(l,152.));
+    let clear=smoothstep(-0.08,0.44,frame.sun.z);
+    let horizon=mix(vec3f(1.37,0.536,0.146),vec3f(0.564,0.712,0.971),clear);
+    let cap=mix(vec3f(0.086,0.096,0.201),vec3f(0.046,0.126,0.287),clear);
+    let gradient=mix(cap,horizon,exp(-5.914*max(v.z,0.)));
+    let glare=(0.026*pow(l,5.)+0.059*pow(l,18.)+0.217*pow(l,144.));
+    let overcast=clamp(region.weather.z*0.52+0.074*region.weather.w,0.,1.);
+    return mix(gradient*day()+sunlight()*glare,vec3f(0.294,0.355,0.456)*day(),overcast);
 }
 fn atmosphere_at(p:vec3f,col:vec3f)->vec3f{
     let dir=p-frame.eye.xyz*metre;
@@ -332,14 +337,4 @@ fn crown_face(i:u32,j:u32,axis:vec3f)->View{
 }
 @vertex fn wild_sky(@builtin(vertex_index)i:u32)->@builtin(position) vec4f{
     return vec4f(array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.))[i],1.,1.);
-}
-@fragment fn atmosphere(@builtin(position)clip:vec4f)->Lit{
-    let ndc=(clip.xy/frame.screen.xy-0.5)*vec2f(2.,-2.);
-    let rd=normalize(region.forward.xyz+region.right.xyz*(ndc.x*region.right.w)+cross(region.right.xyz,region.forward.xyz)*(ndc.y*region.forward.w));
-    let p=rd.xy*2.4/max(0.034,rd.z+0.094)+region.size.w*0.0031;
-    let cloud=noise(p)+0.51*noise(p*2.29)+0.27*noise(p*4.53)+0.11*noise(p*9.7)+0.06*noise(p*21.51);
-    let mask=smoothstep(0.99,1.26,cloud)*smoothstep(0.022,0.26,rd.z);
-    let sunlight_disc=2.7*smoothstep(0.99992,0.99998,dot(rd,frame.sun.xyz))*sunlight();
-    let rgb=mix(air(rd)+sunlight_disc,(vec3f(0.37,0.45,0.58)*day()+sunlight()*max(0.04,1.67-cloud)*0.51),mask);
-    return Lit(vec4f(rgb,1.),projected(frame.prev_vp*vec4f(rd,0.))-clip.xy/frame.screen.xy);
 }
