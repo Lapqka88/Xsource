@@ -25,6 +25,10 @@ cargo run --release --locked --bin xsource
 | «Док 07» с меню паузы | `cargo run --release --locked --bin xsource-player -- --paused` |
 | Отчёт по VMF без окна и GPU | `cargo run --release --locked -p xsource --example inspect -- examples/test_chamber.vmf` |
 
+## Мастерская у воды
+
+В [Beach4](docs/devlog/06-workshop.md) можно снять полотно с зажимов, поджечь сухой край, погасить огонь водой и переложить один поплавок из масла в рассол. Откройте `cargo run --release --locked --bin xsource-player -- --camp`. В Studio выберите `--camp --play`. [Клавиши и готовые опыты](docs/guide.md#мастерская-у-воды) · [Что пока упрощено](docs/simulation/known_issues.md#мастерская-у-воды).
+
 ## Физика и берег
 
 Studio и Player используют общий шаг 60 Гц и пространственную динамику предметов. В [руководстве по материалам](docs/simulation/materials.md) показано, как задать форму, массу, трение и захват. Для [опытов с песком](docs/simulation/coast.md) установленные игры не нужны.
@@ -66,6 +70,8 @@ cargo run --release --locked --bin xsource-player -- "$game" --level d1_trainsta
 ![Меню паузы Xsource Player на встроенной сцене «Док 07»](docs/images/player.png)
 
 ## Дневник разработки
+
+[06 · Ветер, вода и огонь](docs/devlog/06-workshop.md) — провисание мокрого полотна, пламя на древесине и три жидкости.
 
 [05 · Когда вода отступает](docs/devlog/05-surf.md) — высокий накат, перенос пены и замер во время волны.
 
