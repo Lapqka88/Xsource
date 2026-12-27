@@ -187,7 +187,7 @@ impl Landscape {
                         tile.max_h = tile.max_h.max(a.h);
                     }
                 }
-                if tile.max_h > 1.45 && !self.config.legacy {
+                if tile.max_h > 1.45 && !self.config.legacy() {
                     self.grove(id, corner, &mut trees);
                 } else if tile.max_h > 1.45 {
                     for j in 0..64 {
@@ -266,7 +266,7 @@ impl Landscape {
     /// The same scatter is used by the local collision set, interactions
     /// and drawing. Small items outside the active radius need no allocation.
     pub fn scatter(&self, tile: usize, mut emit: impl FnMut(Object)) {
-        if !self.config.legacy {
+        if !self.config.legacy() {
             self.margin(tile, &mut emit);
             return;
         }

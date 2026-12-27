@@ -23,7 +23,13 @@ pub fn daylight(s: &mut Scene, degrees: f32) {
         return;
     }
     let (a, b) = degrees.clamp(-8., 85.).to_radians().sin_cos();
-    let (y, x) = 46_f32.to_radians().sin_cos();
+    let bearing = if crate::wild::Config::from_scene(s).is_some_and(crate::wild::Config::highlands)
+    {
+        -68_f32
+    } else {
+        46_f32
+    };
+    let (y, x) = bearing.to_radians().sin_cos();
     s.sun = Vec3::new(x * b, y * b, a);
     s.sunlight = 2.65 + 1.6 * a;
     s.haze = 0.00015;

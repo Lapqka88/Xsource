@@ -150,6 +150,41 @@ fn ground_vertex(index:u32,id:u32,water:bool)->View{
     let pos=vec3f(xy,select(levels.x-down,levels.y,water));
     return View(frame.vp*vec4f(pos/metre,1.),pos,n,map_uv(xy),vec4f(levels,exact,1.));
 }
+
+// Rings outside the walkable map. The two adjacent samples on each side
+// produce continuous slope normals even across the common corner vertices.
+@group(0) @binding(31) var<storage,read> far_points:array<vec4f>;
+@vertex fn wild_far_face(@builtin(vertex_index)i:u32)->View{
+    let span=u32(region.sky.w);
+    let last=arrayLength(&far_points)-1u;
+    let col=i%span;
+    let row=i-col;
+    let here=far_points[i];
+    let a=far_points[row+(col+span-1u)%span].xyz;
+    let b=far_points[row+(col+1u)%span].xyz;
+    let near=far_points[max(row,2u*span)-span+col].xyz;
+    let beyond=far_points[min(row+span,last-(span-1u))+col].xyz;
+    let normal=normalize(cross(beyond-near,b-a)+vec3f(0.,0.,0.0001));
+    return View(frame.vp*vec4f(here.xyz/metre,1.),here.xyz,normal,vec2f(0.),vec4f(here.w,0.,0.,0.));
+}
+@fragment fn far_color(i:View)->Lit{
+    let p=i.pos;
+    let n=normalize(i.n);
+    let family=noise(p.xy*0.0031);
+    let hill=noise(p.xy*0.037+family);
+    let twig=noise(p.xy*0.143+hill*0.36);
+    let crowns=smoothstep(0.239,0.697,i.tint.x+0.29*(hill-0.45)+0.29*(twig-0.5));
+    let sun=frame.sun.xyz;
+    let turf=mix(vec3f(0.073,0.119,0.021),vec3f(0.139,0.202,0.026),family);
+    let tree=mix(vec3f(0.014,0.032,0.008),vec3f(0.035,0.062,0.026),hill);
+    let cover=mix(turf,tree,crowns);
+    let rough=(0.51+0.814*twig+0.185*hill);
+    let radiance=cover*rough*(vec3f(0.203,0.279,0.354)*day()
+        +sunlight()*max(0.,dot(n,sun)+0.18*(twig-0.54))*0.56);
+    let sea=vec3f(0.042,0.124,0.178)*day();
+    return finish(p,mix(sea,radiance,smoothstep(0.03,1.9,p.z)));
+}
+
 @vertex fn wild_land(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->View{return ground_vertex(i,j,false);}
 @vertex fn wild_water(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->View{return ground_vertex(i,j,true);}
 
@@ -242,7 +277,10 @@ fn hill_light(p:vec3f,far:f32)->f32{
         if flood.y>0.004 {wet=1.;}
     }
     wet=max(wet,region.weather.z*0.74);
-    let rock=max(smoothstep(0.42,0.77,b.b+0.26*(fleck-0.5)),1.-smoothstep(0.68,0.88,n.z));
+    // Connected turf covers the shoulder. Only fractured scarps and
+    // exposed ledges reveal rock. Break up both the contour and UVs.
+    let cliff=1.-smoothstep(0.487,0.693,n.z+(fleck-0.5)*0.13);
+    let rock=max(smoothstep(0.48,0.848,b.b+0.26*(fleck-0.5)),cliff);
     let stand=b.x*0.68+canopy*0.32;
     let shade=smoothstep(0.38,0.92,stand+0.364*(fleck-0.5));
     let frost=smoothstep(0.29,0.75,b.a+fleck*0.48-0.24-(1.-n.z)*1.5);
@@ -254,6 +292,8 @@ fn hill_light(p:vec3f,far:f32)->f32{
     // forest mask as the placement rules. Micro-height breaks up their edges.
     let soil=select(select(3,0,shade>0.37),16,sand>0.5);
     let stone=select(select(select(select(1,2,wet>0.37),17,dry< -0.007),5,rock>0.31),7,frost>0.36);
+    let face_uv=vec2f(p.y*0.712-p.x*0.602,p.z+p.x*0.136+p.y*0.127);
+    let rough_scarp=vec2f(noise(p.xy*0.119+p.z*0.037),noise(p.yx*0.146));
     let uv=p.xy+vec2f(p.z*0.19,p.z*0.07);
     let a=sample_ground(soil,uv*select(0.5,0.317,soil==0));
     let c=sample_ground(stone,vec2f(uv.y,uv.x)*0.558);
@@ -282,6 +322,10 @@ fn hill_light(p:vec3f,far:f32)->f32{
         // a material so the edges do not fall back to a blurred mip.
         let soil_uv=vec2f(dot(uv,vec2f(0.874,0.486)),dot(uv,vec2f(-0.486,0.874)));
         let du=dpdx(soil_uv);let dv=dpdy(soil_uv);
+        let cliff_uv=face_uv+rough_scarp*1.7;
+        let bank_uv=soil_uv*vec2f(0.79,1.31)+rough_scarp*1.4;
+        let du_cliff=dpdx(cliff_uv);let dv_cliff=dpdy(cliff_uv);
+        let du_bank=dpdx(bank_uv);let dv_bank=dpdy(bank_uv);
         let coarse=0.36*fleck+0.38*noise(p.xy*0.68)+0.26*gravel;
         var turf=topsoil(22,0.314,soil_uv,du,dv);
         var other=topsoil(21,0.108,soil_uv,du,dv);
@@ -306,11 +350,11 @@ fn hill_light(p:vec3f,far:f32)->f32{
             mask=smoothstep(0.005,0.817,track);
             tint=vec3f(0.975,1.031,1.137)*(0.687+0.534*gravel);
         } else if fade_rock>0.003 {
-            turf=topsoil(33,0.178,soil_uv,du,dv);
-            other=topsoil(32,0.123,soil_uv,du,dv);
-            w=smoothstep(0.366,0.752,coarse+0.472*(1.-n.z));
+            turf=topsoil(33,0.139,bank_uv,du_bank,dv_bank);
+            other=topsoil(32,0.084,cliff_uv,du_cliff,dv_cliff);
+            w=smoothstep(0.31,0.984,coarse+0.516*(1.-n.z)+0.4*(rough_scarp.x-0.65));
             mask=fade_rock;
-            tint=vec3f(0.813,0.966,1.272);
+            tint=vec3f(0.612,0.751,0.91)*(0.57+0.75*stand_tone);
         } else if fade_soil>0.004 {
             turf=topsoil(24,0.51,soil_uv,du,dv);
             other=topsoil(23,0.47,soil_uv,du,dv);
@@ -340,6 +384,10 @@ fn hill_light(p:vec3f,far:f32)->f32{
     }
     let detail=normalize(n+vec3f(xy,0.)*select(0.,0.72,frame.shading.x!=0u));
     let light=forest_light(p,n,hill_light(p,distance));
+    let distant_wood=smoothstep(56.,174.,distance)*smoothstep(0.19,0.84,stand);
+    // Litter under a distant crown receives less skylight than an open
+    // hillside. Keep warm litter visible from the path through the wood.
+    col=mix(col,col*vec3f(0.145,0.323,0.256),distant_wood);
     let occl=1.-(0.248*canopy+0.24*stand)*f32(frame.flags.z);
     var rad=shade_floor(p,detail,col,ao,mix(grit,0.19,min(1.,film*0.84+wet*0.16)),light,occl);
     // Sub-pixel grass should shade like the surrounding blades. Keep

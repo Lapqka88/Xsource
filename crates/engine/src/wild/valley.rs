@@ -59,7 +59,7 @@ impl Config {
         Vec2::new(ford.x + bend, end)
     }
     pub fn path_offset(self, p: Vec2) -> f32 {
-        if self.legacy {
+        if self.legacy() {
             return 30.;
         }
         let cross = self.path_crossing(p.y);
@@ -84,6 +84,24 @@ impl Config {
         // rather than copying all the small meanders into the hill contours.
         let macro_y = (q.y - noise(s ^ 0x7f329c ^ 2, Vec2::new(q.x, 63.4) * 0.0026) * 148.).abs();
         let outer = floodplain + (macro_y - floodplain) * smooth(40., 348., floodplain);
+        let ford_x = (0.021 + 0.108 * unit(hash(s, 132, 847))) * size;
+        // Don't carry the bends of the rivulet up every face. The valley
+        // floor picks up the foothills over three successively broader bands.
+        let reach = Vec2::new(q.x, 63.4);
+        let secondary = noise(s ^ 0x7f329c ^ 2, reach * 0.0026) * 148.
+            + noise(s ^ 0x7f329c ^ 34, reach * 0.0058) * 48.;
+        let terrace_d = (q.y - secondary).abs();
+        let lower = floodplain + (terrace_d - floodplain) * smooth(11., 95., floodplain);
+        let divide = lower + (macro_y - lower) * smooth(86., 307., lower);
+        let shape = super::highlands::Hillside {
+            seed: s,
+            q,
+            warped: m,
+            along: (p.x - ford_x) / stretch,
+            ford_to_pass: 0.155 * size / stretch,
+            section,
+            outer: divide,
+        };
         let basement =
             0.46 * noise(s ^ 4, rotate(m) * 0.00121) + 0.54 * noise(s ^ 229, m * 0.00183);
         let spurs = 1. - noise(s ^ 169, rotate(m) * 0.00268).abs();
@@ -103,7 +121,11 @@ impl Config {
             (12. + roll * 0.53 + 0.068 * outer.min(363.) + massif + outcrop * (5. + 11. * spine))
                 * toe;
         let detail = noise(s ^ 101, rotate(m) * 0.0247) * 1.71 + noise(s ^ 94, p * 0.0531) * 0.35;
-        let flank = (rise + toe * (detail + roll * 0.47 * hilltop)).max(0.11);
+        let flank = if !self.highlands() {
+            (rise + toe * (detail + roll * 0.47 * hilltop)).max(0.11)
+        } else {
+            shape.height(near, outcrop, roll, detail)
+        };
         let bank_h = 0.086 * bank + 0.053 + bank_grit * 0.33;
         let plain = r.level
             + bank_h
@@ -138,7 +160,6 @@ impl Config {
             (0.08 + 0.37 * noise(s ^ 828, m * 0.012)) * (1. - smooth(12., 61., floodplain));
         let strip = smooth(8., 45., floodplain) * (1. - smooth(124., 332., floodplain));
         let farmland = (0.2 + 0.27 * side) * strip;
-        let ford_x = (0.021 + 0.108 * unit(hash(s, 132, 847))) * size;
         let clearing = (1. - smooth(41., 226., (p.x - ford_x).abs() / stretch))
             * side
             * (1. - smooth(105., 268., floodplain));
@@ -151,12 +172,24 @@ impl Config {
             - 1.22 * clearing
             + 0.859 * scarp
             - 0.85 * smooth(19., 9., terrace.abs()) * approach;
+        let (growth, tree_limit, snow) = if !self.highlands() {
+            (
+                growth,
+                smooth(284., 358., elevation),
+                smooth(323., 388., elevation + 14. * ledge),
+            )
+        } else {
+            (
+                shape.cover(pasture, growth, terrace),
+                smooth(369., 439., elevation),
+                smooth(404., 467., elevation + 14. * ledge),
+            )
+        };
         let canopy = smooth(-0.15, 0.124, growth)
             * smooth(0.83, 6.1, bank)
             * smooth(2.1, 6.1, h)
-            * (1. - smooth(284., 358., elevation))
+            * (1. - tree_limit)
             * (1. - 0.87 * outcrop);
-        let snow = smooth(323., 388., elevation + 14. * ledge);
         let rock = outcrop * smooth(6., 29., bank) * smooth(1.7, 6., h);
         Sample {
             h,
@@ -172,6 +205,9 @@ impl Config {
 impl Config {
     pub(super) fn crossing_view(self, mark: Landmark) -> Option<(Vec3, f32, f32)> {
         let ford = self.ford();
+        if self.highlands() {
+            return self.highland_view(mark, ford);
+        }
         let size = self.span as f32;
         let s = (size / 4096.).sqrt();
         let (anchor, reach, dir, pitch) = match mark {

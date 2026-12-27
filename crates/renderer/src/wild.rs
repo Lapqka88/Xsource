@@ -10,6 +10,7 @@ mod meadow;
 mod mesh;
 mod plants;
 mod scans;
+mod skyline;
 mod sprigs;
 #[cfg(test)]
 mod tests;
@@ -119,7 +120,7 @@ fn field(d: &Device, q: &Queue, w: &Landscape) -> [TextureView; 3] {
     // Signed lateral offset / distance beyond the two ends of the path
     // are interpolated separately, allowing sub-texel widths in the shader.
     let mut cover = vec![[0u8, 0, 255, 255]; side * side];
-    if !w.config.legacy {
+    if !w.config.legacy() {
         for (row, line) in cover.chunks_mut(side).enumerate() {
             let crossing = w.config.path_crossing(row as f32 * w.step - w.extent());
             if crossing.y > 6. {
@@ -162,6 +163,7 @@ pub(super) struct Valley {
     maps: scans::Materials,
     fields: [TextureView; 3],
     sky_noise: TextureView,
+    skyline: Option<skyline::RangeMesh>,
     crowns: TextureView,
     sprigs: TextureView,
     config: Buffer,
@@ -243,7 +245,11 @@ impl Valley {
             world.trees.len(),
             world.tiles.len()
         );
+        let skyline = c
+            .highlands()
+            .then(|| skyline::RangeMesh::new(d, &world, &module));
         Ok(Self {
+            skyline,
             world,
             maps,
             fields,
@@ -302,7 +308,7 @@ impl Valley {
         let inside = |rel: Vec3, r: f32| {
             let z = rel.dot(forward);
             z > -r
-                && z < 3900. + r
+                && z < 8120. + r
                 && rel.dot(right).abs() < tx * z + r * (1. + tx * tx).sqrt()
                 && rel.dot(up).abs() < ty * z + r * (1. + ty * ty).sqrt()
         };
@@ -343,7 +349,12 @@ impl Valley {
             right: right.extend(tx).to_array(),
             forward: forward.extend(ty).to_array(),
             weather,
-            sky: [shadows as u32 as f32, waterline - eye.z, 0., 0.],
+            sky: [
+                shadows as u32 as f32,
+                waterline - eye.z,
+                0.,
+                self.skyline.as_ref().map_or(0., |r| r.stride as f32),
+            ],
             cascade: matrices.map(|m| m.to_cols_array_2d()),
         };
         q.write_buffer(&self.config, 0, bytemuck::bytes_of(&meta));
@@ -474,6 +485,9 @@ impl Valley {
         resources.push(Res::TextureView(&self.sprigs));
         resources.push(Res::TextureView(&self.sky_noise));
         resources.extend(self.maps.flora.iter().map(Res::TextureView));
+        if let Some(far) = &self.skyline {
+            resources.push(far.sites.as_entire_binding());
+        }
         let group = |pipe: &RenderPipeline, bindings: &[u32]| {
             let entries = bindings
                 .iter()
@@ -629,6 +643,14 @@ impl Valley {
             );
             p.draw(0..6, 0..grains);
             triangles += 2 * grains as usize;
+            draws += 1;
+        }
+        if let Some(far) = &self.skyline {
+            p.set_pipeline(&far.pipe);
+            p.set_index_buffer(far.indices.slice(..), wgpu::IndexFormat::Uint32);
+            p.set_bind_group(0, &group(&far.pipe, &[0, 1, 31]), &[]);
+            p.draw_indexed(0..far.count, 0, 0..1);
+            triangles += far.count as usize / 3;
             draws += 1;
         }
         p.set_pipeline(&self.sky);

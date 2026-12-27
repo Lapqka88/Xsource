@@ -10,6 +10,13 @@ fn outdoor_bindings_and_host_layout_match() {
     Validator::new(ValidationFlags::all(), Capabilities::all())
         .validate(&module)
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
+    // pipeline() reserves the wild_ prefix for vertex pulling. An
+    // unprefixed entry point would incorrectly require a vertex binding.
+    for entry in &module.entry_points {
+        if entry.stage == naga::ShaderStage::Vertex {
+            assert!(entry.name.starts_with("wild_"), "{}", entry.name);
+        }
+    }
     let mut matched = 0;
     for (_, ty) in module.types.iter() {
         let naga::TypeInner::Struct { span, .. } = ty.inner else {

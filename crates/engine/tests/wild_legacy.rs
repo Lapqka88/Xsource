@@ -1,13 +1,13 @@
 //! Versioned seed compatibility, independent of external model packages.
 use xsource::{
     Vec2,
-    wild::{Config, Landmark, Landscape, Species, VISITS, hash},
+    wild::{Config, Landmark, Landscape, Layout, Species, VISITS, hash},
 };
 
 #[test]
 fn old_world_markers_still_select_the_original_layout() {
     let config = Config {
-        legacy: true,
+        layout: Layout::Original,
         span: 1024,
         ..Config::default()
     };
@@ -25,7 +25,7 @@ fn old_world_markers_still_select_the_original_layout() {
         .fold(0u32, |d, t| hash(d, t.id as i32, t.height.to_bits() as i32));
     assert_eq!((old.trees.len(), tree), (21268, 0xbd168808));
     let current = Config {
-        legacy: false,
+        layout: Layout::Lowlands,
         ..config
     };
     let world = Landscape::generate(current).unwrap();
@@ -34,6 +34,25 @@ fn old_world_markers_still_select_the_original_layout() {
         current.scene(Landmark::Forest).unwrap().entities[0].property("xsource_world"),
         Some("valley2")
     );
+    let upland = Config {
+        layout: Layout::Highlands,
+        ..current
+    };
+    let scene = upland.scene(Landmark::Trail).unwrap();
+    assert_eq!(Config::from_scene(&scene), Some(upland));
+    assert_eq!(scene.entities[0].property("xsource_world"), Some("valley3"));
+    let former = current.scene(Landmark::Trail).unwrap();
+    assert_eq!(Config::from_scene(&former), Some(current));
+    assert_ne!(former.camera.pos, scene.camera.pos);
+    let point = Vec2::new(73., 184.);
+    assert!((current.at(point).h - upland.at(point).h).abs() > 0.1);
+    // The change to the divide must not move the river itself or its bed.
+    for x in -430..442 {
+        let q = Vec2::new(x as f32, current.channel(x as f32).y);
+        let a = current.at(q);
+        let b = upland.at(q);
+        assert_eq!((a.h, a.water), (b.h, b.water));
+    }
 }
 
 #[test]

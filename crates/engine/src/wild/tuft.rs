@@ -49,7 +49,7 @@ impl Landscape {
                 * smooth(1.46, 2.4, a.h)
                 * moisture;
             if f(0) > cover
-                || (!self.config.legacy
+                || (!self.config.legacy()
                     && self.config.path_offset(p) < 0.424 + f(14) * 0.462 + patch * 0.184)
             {
                 continue;
@@ -111,7 +111,7 @@ impl Landscape {
             let density_mask =
                 (grass + forest * density.powi(3) * 0.63) * pool * (1. - a.rock) * (1. - a.snow);
             if f(0) > density_mask
-                || (!self.config.legacy
+                || (!self.config.legacy()
                     && self.config.path_offset(p) < 0.56 + f(12) * 0.37 + 0.15 * patch)
             {
                 continue;

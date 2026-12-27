@@ -37,7 +37,7 @@ impl Landscape {
                 continue;
             }
             let water = smooth(2.4, 0.12, shore);
-            if !self.config.legacy && self.config.path_offset(p) < 0.526 + f(9) * 0.46 {
+            if !self.config.legacy() && self.config.path_offset(p) < 0.526 + f(9) * 0.46 {
                 continue;
             }
             let tree_cover = smooth(0.25, 0.79, a.canopy);

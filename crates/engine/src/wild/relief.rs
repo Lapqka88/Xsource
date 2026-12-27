@@ -32,7 +32,7 @@ pub struct Channel {
 }
 impl Config {
     pub fn channel(self, x: f32) -> Channel {
-        if !self.legacy {
+        if !self.legacy() {
             return self.reach(x);
         }
         let k = self.seed ^ 0x21cd1;
@@ -68,7 +68,7 @@ impl Config {
     }
 
     pub(super) fn column(self, p: Vec2, r: Channel) -> Sample {
-        if !self.legacy {
+        if !self.legacy() {
             return self.lowlands(p, r);
         }
         let s = self.seed;

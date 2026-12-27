@@ -237,13 +237,22 @@ fn main() -> Result<()> {
         scene.camera.yaw = yaw;
         scene.camera.pitch = pitch;
     }
-    println!(
-        "{} | {} objects | {} triangles | import {:.1} ms",
-        scene.name,
-        scene.entities.len(),
-        scene.triangles(),
-        t.elapsed().as_secs_f64() * 1000.
-    );
+    if let Some(c) = xsource::wild::Config::from_scene(&scene) {
+        println!(
+            "{} | {} м | {} | рельеф и лес формируются при запуске",
+            scene.name,
+            c.span,
+            c.layout.marker()
+        );
+    } else {
+        println!(
+            "{} | {} объектов | {} треугольников | импорт {:.1} мс",
+            scene.name,
+            scene.entities.len(),
+            scene.triangles(),
+            t.elapsed().as_secs_f64() * 1000.
+        );
+    }
     for note in &scene.notes {
         println!("{note}");
     }

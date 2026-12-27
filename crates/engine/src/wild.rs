@@ -5,6 +5,7 @@ pub mod catalog;
 mod groves;
 pub mod growth;
 mod herbs;
+mod highlands;
 mod kinds;
 mod valley;
 pub use herbs::Herb;
@@ -26,16 +27,35 @@ pub use stands::{Landmark, Object, Species, TILE, Tile, VISITS};
 use std::sync::{Arc, Mutex, Weak};
 pub use tuft::Tuft;
 
-pub const VERSION: &str = "valley2";
+pub const VERSION: &str = "valley3";
+const LOWLANDS: &str = "valley2";
 const PREVIOUS: &str = "valley1";
+
+/// Layout markers determine the terrain, stand rules and bookmark positions.
+/// Leave previously saved spawn points in their original surroundings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    Original,
+    Lowlands,
+    #[default]
+    Highlands,
+}
+impl Layout {
+    pub fn marker(self) -> &'static str {
+        match self {
+            Self::Original => PREVIOUS,
+            Self::Lowlands => LOWLANDS,
+            Self::Highlands => VERSION,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
     pub seed: u32,
     pub span: u32,
     pub density: f32,
     pub relief: f32,
-    /// Restore the first valley layout for maps created by Wilds 1–3.
-    pub legacy: bool,
+    pub layout: Layout,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -44,11 +64,17 @@ impl Default for Config {
             span: 4096,
             density: 1.,
             relief: 1.,
-            legacy: false,
+            layout: Layout::default(),
         }
     }
 }
 impl Config {
+    pub fn legacy(self) -> bool {
+        self.layout == Layout::Original
+    }
+    pub fn highlands(self) -> bool {
+        self.layout == Layout::Highlands
+    }
     pub fn checked(self) -> Result<Self, &'static str> {
         if !matches!(self.span, 1024 | 2048 | 4096 | 8192) {
             return Err("Размер карты должен быть 1024, 2048, 4096 или 8192 м");
@@ -63,10 +89,19 @@ impl Config {
     }
     pub fn from_scene(scene: &Scene) -> Option<Self> {
         let e = scene.entities.iter().find(|e| {
-            e.kind == Kind::World && matches!(e.property("xsource_world"), Some(VERSION | PREVIOUS))
+            e.kind == Kind::World
+                && matches!(
+                    e.property("xsource_world"),
+                    Some(VERSION | LOWLANDS | PREVIOUS)
+                )
         })?;
         Self {
-            legacy: e.property("xsource_world") == Some(PREVIOUS),
+            layout: match e.property("xsource_world")? {
+                PREVIOUS => Layout::Original,
+                LOWLANDS => Layout::Lowlands,
+                VERSION => Layout::Highlands,
+                _ => return None,
+            },
             seed: e.property("seed")?.parse().ok()?,
             span: e.property("span")?.parse().ok()?,
             density: e.property("density")?.parse().ok()?,
@@ -81,10 +116,7 @@ impl Config {
         let mut e = Entity::new("Рельеф и лес", Kind::World, Vec3::ZERO);
         e.solid = false;
         e.properties = vec![
-            (
-                "xsource_world".into(),
-                (if self.legacy { PREVIOUS } else { VERSION }).into(),
-            ),
+            ("xsource_world".into(), self.layout.marker().into()),
             ("seed".into(), self.seed.to_string()),
             ("span".into(), self.span.to_string()),
             ("density".into(), self.density.to_string()),
@@ -98,12 +130,12 @@ impl Config {
             pos: feet + Vec3::Z * STAND_EYE,
             yaw,
             pitch,
-            fov: if self.legacy { 66. } else { 53. },
+            fov: if self.legacy() { 66. } else { 53. },
         };
         let mut spawn = Entity::new("Начало пути", Kind::Spawn, feet);
         spawn.angles = Vec3::new(pitch, yaw, 0.);
         s.entities.push(spawn);
-        crate::coast::daylight(&mut s, if self.legacy { 34. } else { 43. });
+        crate::coast::daylight(&mut s, if self.legacy() { 34. } else { 43. });
         Ok(s)
     }
     /// A hand-picked map position starts in free flight just above the
@@ -140,7 +172,7 @@ impl Config {
     /// Resolve a stable choice for both a player start and an editor bookmark.
     pub fn view(self, mark: Landmark) -> (Vec3, f32, f32) {
         let size = self.span as f32;
-        if !self.legacy
+        if !self.legacy()
             && let Some(view) = self.crossing_view(mark)
         {
             return view;
@@ -376,7 +408,7 @@ impl Landscape {
             tiles: vec![],
             trees: vec![],
             clearings: VISITS.map(|m| {
-                if config.legacy && matches!(m, Landmark::Trail | Landmark::Field) {
+                if config.legacy() && matches!(m, Landmark::Trail | Landmark::Field) {
                     Vec2::splat(f32::MAX)
                 } else {
                     config.view(m).0.truncate()

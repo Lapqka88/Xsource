@@ -213,7 +213,7 @@ impl Object {
     /// Stable and patch-coherent species selector. The side of a trail
     /// can flower, wet channels recruit willows, shade favours hazel.
     pub fn coppice(self, w: &Landscape) -> Option<usize> {
-        if self.kind != Species::Shrub || w.config.legacy || self.height < 0.43 {
+        if self.kind != Species::Shrub || w.config.legacy() || self.height < 0.43 {
             return None;
         }
         let p = self.pos.truncate();

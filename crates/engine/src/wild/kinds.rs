@@ -168,20 +168,20 @@ impl Object {
                 WildRooibosBush,
                 DideltaSpinosa,
             ]),
-            Species::Shrub if s.h > (if world.config.legacy { 86. } else { 197. }) => pick(&[
+            Species::Shrub if s.h > (if world.config.legacy() { 86. } else { 197. }) => pick(&[
                 FirSapling,
                 PineSaplingSmall,
                 SearsiaBurchellii,
                 Shrub02,
                 FirSapling,
             ]),
-            Species::Shrub if !world.config.legacy && self.height > 1.73 => {
+            Species::Shrub if !world.config.legacy() && self.height > 1.73 => {
                 pick(&[TreeSmall02, Shrub02, TreeSmall02, Shrub04])
             }
-            Species::Shrub if !world.config.legacy && self.height > 0.74 => {
+            Species::Shrub if !world.config.legacy() && self.height > 0.74 => {
                 pick(&[Shrub01, Shrub02, Shrub03, TreeSmall02])
             }
-            Species::Shrub if !world.config.legacy => {
+            Species::Shrub if !world.config.legacy() => {
                 pick(&[Fern02, NettlePlant, WeedPlant02, Shrub03, Fern02])
             }
             Species::Shrub if self.height > 0.95 => pick(&[

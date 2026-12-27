@@ -4,7 +4,7 @@ use xsource::{
         CoastInput, FIXED_STEP, PlayerInput, Simulation,
         units::{to_hammer, to_meters},
     },
-    wild::{Config, Landmark, VISITS},
+    wild::{Config, Landmark, Layout, VISITS},
 };
 fn start(mark: Landmark) -> (Scene, Simulation) {
     let scene = Config {
@@ -83,11 +83,15 @@ fn walked_spawns_share_the_surface_and_load_matching_shapes() {
 fn trunk_blocks_the_player_falls_by_gravity_and_persists_across_streaming() {
     // The original map and a low-density temperate stand both have a
     // clear fall sector. A full stand can catch a released crown on its way.
-    for (legacy, density) in [(true, 1.), (false, 0.12)] {
+    for (layout, density) in [
+        (Layout::Original, 1.),
+        (Layout::Lowlands, 0.12),
+        (Layout::Highlands, 0.12),
+    ] {
         fell_at_spawn(
             Config {
                 span: 1024,
-                legacy,
+                layout,
                 density,
                 ..Config::default()
             },

@@ -69,9 +69,24 @@ impl Landscape {
                 + bank * (0.068 + 0.143 * thicket)
                 + verge * (0.062 + 0.27 * thicket)
                 + margin * 0.33;
-            let allow = pioneer + edge * (0.337 + 0.27 * young);
+            let mut allow = pioneer + edge * (0.337 + 0.27 * young);
+            let mut min_normal = 0.7;
+            if self.config.highlands() {
+                // In a pasture most seedlings are grazed, including on the
+                // sunny bench at the ford. Outside it clumps take hold on
+                // rocky margins, in ravines and beside existing stands.
+                let pasture = (1. - edge) * (1. - bank) * (1. - margin);
+                allow *= 1. - (0.805 - 0.296 * verge) * pasture;
+                let openings = smooth(
+                    0.22,
+                    0.759,
+                    noise(s ^ 0x9a71, p * 0.058) + noise(s ^ 0x27f, p * 0.097) * 0.3,
+                );
+                allow *= 1. - 0.891 * openings * edge;
+                min_normal = 0.578;
+            }
             if u(6) >= allow * self.config.density
-                || self.normal(p).z < 0.7
+                || self.normal(p).z < min_normal
                 || self.clearings.iter().any(|q| q.distance_squared(p) < 5.4)
                 || path < 2.13
             {
@@ -86,7 +101,12 @@ impl Landscape {
             // Tree families mix along ecological boundaries, rather than
             // picking a different species independently for every trunk.
             let cool = noise(s ^ 121, p * 0.0058) * 0.53 + noise(s ^ 53, p * 0.021) * 0.219;
-            let fir = smooth(207., 325., a.h / altitude + cool * 79. + a.rock * 9.);
+            let h_belt = if self.config.highlands() { 73. } else { 0. };
+            let fir = smooth(
+                207.,
+                325.,
+                a.h / altitude + cool * 79. + a.rock * 9. - h_belt,
+            );
             let light = noise(s ^ 43, p * 0.011) + noise(s ^ 21, p * 0.036) * 0.35;
             let birch = 0.036 + (0.21 + 0.43 * edge) * smooth(0.15, 0.8, light) + 0.16 * bank;
             let kind = if u(7) < fir {

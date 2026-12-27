@@ -838,7 +838,7 @@ impl Renderer {
                 camera.fov.to_radians(),
                 out_w / out_h,
                 3.,
-                188000.,
+                324000.,
             ) * glam::camera::rh::view::look_to_mat4(camera.pos, camera.forward(), Vec3::Z)
         } else {
             camera.matrix(out_w / out_h)
