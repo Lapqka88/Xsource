@@ -2,6 +2,7 @@
 //! Save the generator parameters, not a separate mesh for each tree.
 mod botany;
 pub mod catalog;
+pub mod growth;
 mod herbs;
 mod kinds;
 pub use herbs::Herb;

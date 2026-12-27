@@ -71,6 +71,8 @@ impl Simulation {
                 + 0.2
                 + if o.kind == Species::Driftwood {
                     o.height * 0.5
+                } else if o.kind.tree() {
+                    o.width * 0.71
                 } else {
                     0.
                 };

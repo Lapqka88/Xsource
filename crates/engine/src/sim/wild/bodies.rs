@@ -34,6 +34,41 @@ pub(super) fn ground(w: &Landscape, i: usize) -> ColliderBuilder {
         ))
         .friction(0.76)
 }
+// Only load-bearing limbs receive contacts. Smaller shoots flex through one
+// another. Endpoints are sampled on the same centre lines as the render mesh.
+fn timber(o: Object, cut: bool) -> Vec<(Vec3, Vec3, f32)> {
+    let plan = &crate::wild::growth::stock()[o.architecture().expect("tree")];
+    let scale = Vec3::new(o.width, o.width, o.height);
+    let at = |n: usize| plan.leader[n].at * scale;
+    let r = o.radius;
+    let z0 = if cut { 0.39 + r * 0.94 } else { r * 0.94 };
+    let mut beams = vec![
+        (Vec3::Z * z0, at(8), r * 0.94),
+        (at(8), at(11), r * 0.79),
+        (at(11), at(14), r * 0.53),
+        (at(14), at(17), r * 0.275),
+    ];
+    let stride = if matches!(o.kind, Species::Pine | Species::Fir) {
+        6
+    } else {
+        1
+    };
+    for limb in plan
+        .limbs
+        .iter()
+        .step_by(stride)
+        .filter(|l| l[0].radius > 0.125)
+        .take(7)
+    {
+        let thick = r * limb[0].radius;
+        beams.push((limb[0].at * scale, limb[2].at * scale, thick * 0.81));
+        if thick > 0.042 {
+            beams.push((limb[2].at * scale, limb[3].at * scale, thick * 0.47));
+        }
+    }
+    beams
+}
+
 fn shape(o: Object, w: &Landscape, lib: Option<&crate::wild::Collection>) -> ColliderBuilder {
     let r = o.radius;
     let h = o.height;
@@ -68,7 +103,12 @@ fn shape(o: Object, w: &Landscape, lib: Option<&crate::wild::Collection>) -> Col
                 Vec3::Z * h * 0.5,
                 Quat::from_rotation_x(FRAC_PI_2),
             )),
-            _ => ColliderBuilder::capsule_from_endpoints(Vec3::Z * r, Vec3::Z * (h * 0.84), r),
+            _ => ColliderBuilder::new(SharedShape::compound(
+                timber(o, false)
+                    .into_iter()
+                    .map(|(a, b, r)| (Pose::IDENTITY, SharedShape::capsule(a, b, r)))
+                    .collect(),
+            )),
         }
     };
     builder
@@ -115,26 +155,15 @@ fn insert_loose(
     }
     let h = r.world.insert_body(builder);
     if o.kind.tree() {
-        let z = Vec3::Z;
-        // Taper and branch volume give the bole a low centre of mass. Model
-        // the break at stump height and the two coarsest limbs independently.
-        let a = o.radius;
-        let l = o.height;
-        let fork = l * 0.55;
-        let trunk = ColliderBuilder::capsule_from_endpoints(z * (0.39 + a), z * fork, a * 0.94);
-        let top = ColliderBuilder::capsule_from_endpoints(z * fork, z * (l * 0.925), a * 0.55);
-        let wing = Vec3::X * o.width * 0.56;
-        let limb = |axis: Vec3| {
-            ColliderBuilder::capsule_from_endpoints(z * fork, z * (l * 0.69) + axis, a * 0.43)
-        };
-        for (c, ratio) in [
-            (trunk, 0.70),
-            (top, 0.18),
-            (limb(wing), 0.06),
-            (limb(-wing), 0.06),
-        ] {
+        let beams = timber(o, true);
+        // Distribute the measured total mass by wood volume. Intersections
+        // inside a fork do not create extra mass.
+        let volume: f32 = beams.iter().map(|(a, b, r)| a.distance(*b) * r * r).sum();
+        for (a, b, radius) in beams {
+            let mass = o.mass_kg() * a.distance(b) * radius * radius / volume;
             r.world.insert_collider(
-                c.mass(o.mass_kg() * ratio)
+                ColliderBuilder::capsule_from_endpoints(a, b, radius)
+                    .mass(mass)
                     .friction(0.63)
                     .restitution(0.011),
                 Some(h),
