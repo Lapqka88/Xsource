@@ -42,7 +42,9 @@ const SHADER: &str = concat!(
     "\n",
     include_str!("grass.wgsl"),
     "\n",
-    include_str!("clouds.wgsl")
+    include_str!("clouds.wgsl"),
+    "\n",
+    include_str!("boulder.wgsl")
 );
 
 #[derive(Clone, Copy, Pod, Zeroable)]

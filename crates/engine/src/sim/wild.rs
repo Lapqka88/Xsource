@@ -315,6 +315,7 @@ impl Simulation {
         let feet = to_meters(self.player_pos);
         w.stream(&mut self.rigids, feet);
         w.shift_shore(feet);
+        w.settle_stones(&mut self.rigids, feet);
         w.update_air(input.coast, feet);
         w.push_brush(feet, to_meters(self.player_vel), self.noclip, FIXED_STEP);
         let eye = feet + Vec3::Z * to_meters(self.eye_height);

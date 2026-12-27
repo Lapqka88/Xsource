@@ -74,7 +74,7 @@ impl Shore {
             left: old.is_some_and(|s| s.left),
         }
     }
-    fn obstacle(&mut self, o: Object, pos: Vec3, rotation: Quat) {
+    fn obstacle(&mut self, o: Object, pos: Vec3, rotation: Quat, collider: Option<&Collider>) {
         let p = pos - self.origin;
         let r = o.radius;
         let tree = o.kind.tree();
@@ -82,6 +82,13 @@ impl Shore {
         if o.kind == Species::Shrub
             || (p.truncate().abs() - EXTENT).max_element() > o.height + o.width
         {
+            return;
+        }
+        if o.stone_id().is_some()
+            && let Some(hull) = collider.and_then(|c| c.shape().as_convex_polyhedron())
+        {
+            self.water
+                .obstacle_hull(&self.ground, hull, Pose::from_parts(p, rotation));
             return;
         }
         if tree || log {
@@ -315,8 +322,34 @@ impl Wilderness {
         )
     }
 
+    pub(super) fn settle_bed(&mut self, r: &RigidWorld) {
+        let Some(s) = self.shore.as_mut() else { return };
+        if !s.ground.unstable() {
+            return;
+        }
+        let roofs = self
+            .moved
+            .values()
+            .filter_map(|f| {
+                let b = r.world.bodies.get(f.handle?)?;
+                let col = r.world.colliders.get(*b.colliders().first()?)?;
+                let hull = col.shape().as_convex_polyhedron()?;
+                let mut pose = *col.position();
+                pose.translation -= s.origin;
+                if (pose.translation.truncate().abs() - EXTENT).max_element()
+                    > f.source.height.max(f.source.radius)
+                {
+                    return None;
+                }
+                crate::coast::Imprint::from_hull(&s.ground, hull, pose)
+            })
+            .collect::<Vec<_>>();
+        s.ground.settle_below(&roofs);
+    }
+
     pub(in crate::sim) fn step_shore(
         &mut self,
+        rigids: &RigidWorld,
         feet: Vec3,
         velocity: Vec3,
         no_clip: bool,
@@ -356,18 +389,23 @@ impl Wilderness {
             let o = a.object;
             if !o.kind.tree() && (o.pos.truncate() - s.origin.truncate()).length_squared() < 250. {
                 let (p, r) = o.rest_pose(&self.world);
-                s.obstacle(o, p, r);
+                s.obstacle(o, p, r, rigids.world.colliders.get(a.handle));
             }
         }
         for f in self.moved.values() {
-            if f.handle.is_some() {
-                s.obstacle(f.source, f.pos, f.rotation);
+            if let Some(h) = f.handle {
+                let col = rigids.world.bodies[h]
+                    .colliders()
+                    .first()
+                    .and_then(|&id| rigids.world.colliders.get(id));
+                s.obstacle(f.source, f.pos, f.rotation, col);
             }
         }
         if !no_clip {
             s.step_foot(feet, velocity, dt)
         }
-        s.ground.settle();
+        self.settle_bed(rigids);
+        let s = self.shore.as_mut().unwrap();
         s.water.set_wind(self.wind);
         s.water.rain(self.air.rainfall_m_per_s() * dt);
         if s.water.peak_depth() > 0.00001

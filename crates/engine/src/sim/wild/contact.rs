@@ -9,7 +9,15 @@ use crate::{
 use rapier3d::parry::shape::HeightFieldCellStatus;
 
 #[derive(Clone, Debug, Default)]
+struct Stress {
+    load: Vec3,
+    history: coast::Loading,
+    missing: u8,
+}
+
+#[derive(Clone, Debug, Default)]
 pub(super) struct Bed {
+    stress: BTreeMap<(u32, u32), Stress>,
     origin: Option<Vec3>,
     tiles: Vec<ColliderHandle>,
     masked: BTreeMap<usize, ColliderHandle>,
@@ -19,6 +27,7 @@ impl Wilderness {
         let bed = &mut self.bed;
         let next = self.shore.as_ref().map(|s| s.origin);
         if next != bed.origin {
+            bed.stress.clear();
             for h in bed.tiles.drain(..) {
                 r.world.remove_collider(h);
             }
@@ -79,8 +88,11 @@ impl Wilderness {
         coast::sync_field(&mut s.ground, &bed.tiles, r);
     }
 
-    pub(in crate::sim) fn press_shore(&mut self, r: &RigidWorld, dt: f32) {
-        let Some(s) = &mut self.shore else { return };
+    // Each Rapier substep can emit many manifolds for a single hull resting
+    // across two or more heightfield tiles. Keep the vertical resultant and
+    // its first moment. Apply the soil law once per collider per full step.
+    pub(in crate::sim) fn collect_shore(&mut self, r: &RigidWorld) {
+        let Some(s) = &self.shore else { return };
         let world = &r.world;
         for pair in world.contact_pairs() {
             if !pair.has_any_active_contact() {
@@ -93,49 +105,230 @@ impl Wilderness {
             } else {
                 continue;
             };
-            let col = &world.colliders[handle];
-            let Some(h) = col.parent() else { continue };
+            let Some(h) = world.colliders[handle].parent() else {
+                continue;
+            };
             let b = &world.bodies[h];
             if !b.is_dynamic() || b.is_sleeping() {
                 continue;
             }
-            let aabb = col.compute_aabb();
-            let radius = aabb.half_extents().min_element().clamp(0.042, 0.31);
+            let mut load = Vec3::ZERO;
             for m in pair.solver_manifolds() {
-                let mut total = 0.;
-                let mut point = Vec3::ZERO;
+                let vertical = if first {
+                    m.data.normal.z
+                } else {
+                    -m.data.normal.z
+                };
+                if vertical <= 0. {
+                    continue;
+                }
                 for hit in &m.data.solver_contacts {
-                    let impulse = m.points[hit.contact_indices()[0] as usize].data.impulse;
-                    if impulse <= 0. {
+                    let j = m.points[hit.contact_indices()[0] as usize].data.impulse * vertical;
+                    if j <= 0. {
                         continue;
                     }
                     let (p, q) = m.data.solver_contact_world_points(hit, &world.bodies);
-                    total += impulse;
-                    point += if first { p } else { q } * impulse;
-                }
-                if total < 0.005 {
-                    continue;
-                }
-                let point = point / total;
-                let xy = s.local(point.truncate());
-                if !crate::coast::Ground::contains(xy) {
-                    continue;
-                }
-                let slip = b.velocity_at_point(point).truncate();
-                let axis = slip.try_normalize().unwrap_or(Vec2::X);
-                if slip.length_squared() > 0.00006 || total > b.mass() * dt * 9.81 * 1.16 {
-                    s.ground.compress(
-                        Footprint {
-                            center: xy,
-                            axis,
-                            radii: Vec2::new(radius * 1.24, radius),
-                            impulse: total,
-                            slip,
-                        },
-                        dt,
-                    );
+                    let xy = s.local(if first { p } else { q }.truncate());
+                    load += xy.extend(1.) * j;
                 }
             }
+            if load.z > 0.00001 {
+                self.bed
+                    .stress
+                    .entry(handle.into_raw_parts())
+                    .or_default()
+                    .load += load;
+            }
         }
+    }
+
+    pub(in crate::sim) fn press_shore(&mut self, r: &mut RigidWorld, dt: f32) {
+        let Some(s) = &mut self.shore else { return };
+        let world = &mut r.world;
+        self.bed.stress.retain(|&(index, generation), stamp| {
+            let load = std::mem::take(&mut stamp.load);
+            if load.z <= 0.0001 {
+                stamp.missing += 1;
+                return stamp.missing <= 4;
+            }
+            stamp.missing = 0;
+            let col = &world.colliders[ColliderHandle::from_raw_parts(index, generation)];
+            let Some(h) = col.parent() else { return false };
+            let b = &mut world.bodies[h];
+            let support = load.truncate() / load.z;
+            if !crate::coast::Ground::contains(support) {
+                return false;
+            }
+            let point = s.origin + support.extend(s.ground.elevation(support));
+            let slip = b.velocity_at_point(point).truncate();
+            let response = s.ground.response(support);
+            let half = col.compute_aabb().half_extents();
+            let radius = half.min_element().max(0.012);
+            // Hysteresis of the berm resists rolling most on yielding
+            // ground. Limit both impulses by the actual momentum available.
+            let sink = (0.12 + 0.04 * response.saturated - 0.068 * response.bond)
+                * (1. - 0.42 * (s.ground.compaction(support) / 0.05).clamp(0., 1.));
+            let rot = *b.rotation();
+            let l = rot
+                * (b.mass_properties()
+                    .local_mprops
+                    .reconstruct_inertia_matrix()
+                    * (rot.inverse() * b.angvel()));
+            let torque = -l.clamp_length_max(load.z * radius * sink);
+            b.apply_torque_impulse(torque, false);
+            let lateral = b.linvel().truncate();
+            if let Some(dir) = slip.try_normalize() {
+                let limit = lateral.dot(dir).max(0.) * b.mass();
+                let j = -dir * (sink * load.z * 0.68).min(limit);
+                b.apply_impulse(j.extend(0.), false);
+            }
+
+            let mut pose = *col.position();
+            pose.translation -= s.origin;
+            let hull = col.shape().as_convex_polyhedron();
+            let (center, radii, axis) = if let Some(hull) = hull {
+                // A tipped standing slab has very different projected
+                // dimensions. Fit the actual projected support in the bed.
+                let axis = (pose.rotation * Vec3::X)
+                    .truncate()
+                    .try_normalize()
+                    .unwrap_or(Vec2::X);
+                let mut low = Vec2::splat(f32::INFINITY);
+                let mut high = -low;
+                for &p in hull.points() {
+                    let d = (pose * p).truncate();
+                    let local = Vec2::new(axis.dot(d), axis.perp_dot(d));
+                    low = low.min(local);
+                    high = high.max(local);
+                }
+                let mid = (high + low) * 0.5;
+                (axis * mid.x + axis.perp() * mid.y, (high - low) * 0.5, axis)
+            } else {
+                (
+                    support,
+                    Vec2::new(1.24, 1.) * radius.min(0.31),
+                    slip.try_normalize().unwrap_or(Vec2::X),
+                )
+            };
+            let Some(impulse) = stamp
+                .history
+                .advance(center, axis, load.z, b.mass() * dt * 9.81)
+            else {
+                return true;
+            };
+            let imprint = hull.and_then(|h| crate::coast::Imprint::from_hull(&s.ground, h, pose));
+            s.ground.press(
+                Footprint {
+                    center,
+                    axis,
+                    radii,
+                    impulse,
+                    slip,
+                },
+                dt,
+                imprint.as_ref(),
+            );
+            true
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{coast::SoilMemory, sim::rigid::SUBSTEPS};
+
+    // Identical dynamic body across four Rapier tiles, with no wave or
+    // external edits. Isolate the material response from the slope.
+    fn trial(wet: f32, shift: f32, lift: f32) -> (f32, f32, f32) {
+        let c = Config {
+            span: 1024,
+            ..Default::default()
+        };
+        let scene = c.scene(Landmark::Surf).unwrap();
+        let mut sim = Simulation::start(&scene);
+        let w = sim.wilderness.as_mut().unwrap();
+        let r = &mut sim.rigids;
+        let s = w.shore.as_mut().unwrap();
+        let origin = s.origin;
+        s.ground = SoilMemory::default().load(origin.truncate(), |_| (0., wet, 0.));
+        // Replace the field colliders to match the artificial level bed.
+        w.bed.origin = None;
+        w.sync_shore(r);
+        for (_, a) in std::mem::take(&mut w.active) {
+            r.world.remove_collider(a.handle);
+        }
+        let o = Object {
+            id: 0xffe00009,
+            kind: Species::Rock,
+            pos: origin + Vec3::new(shift, shift, lift),
+            yaw: 0.23,
+            radius: 0.342,
+            width: 0.239,
+            height: 0.375,
+        };
+        let expected = o.rest_pose(&w.world);
+        w.release_object(r, o);
+        let f = &w.moved[&o.id];
+        assert_eq!(f.pos, expected.0);
+        assert!(f.rotation.dot(expected.1) > 0.99999);
+        let h = f.handle.unwrap();
+        r.world.bodies[h].set_position(Pose::from_parts(o.pos, Quat::from_rotation_z(o.yaw)), true);
+        let mut lost = 0.;
+        let mut cutoff = 0.;
+        for frame in 0..165 {
+            w.settle_bed(r);
+            w.sync_shore(r);
+            for k in 0..SUBSTEPS {
+                r.substep(k, None);
+                w.collect_shore(r);
+            }
+            w.press_shore(r, FIXED_STEP);
+            let b = &r.world.bodies[h];
+            let lowest = crate::wild::boulder::stock()[o.stone_id().unwrap()]
+                .support
+                .iter()
+                .map(|&v| (*b.position() * (v * o.stone_scale())).z - origin.z)
+                .fold(f32::INFINITY, f32::min);
+            lost = -lowest;
+            if frame == 110 {
+                cutoff = lost;
+            }
+        }
+        let g = &w.shore.as_ref().unwrap().ground;
+        let rim = g.heights().iter().copied().fold(0., f32::max);
+        let displaced = g
+            .heights()
+            .iter()
+            .copied()
+            .filter(|z| *z < 0.)
+            .sum::<f32>()
+            .abs()
+            * crate::coast::CELL.powi(2);
+        println!(
+            "wet {wet} x {shift} height {lift}, sink {lost:.4} m, berm {rim:.4} m, displ {displaced:.6} m3, mass error {:.8}",
+            g.volume_error()
+        );
+        assert!(rim > 0.0001 && displaced > 0.00001);
+        assert!(g.volume_error().abs() < 1e-5);
+        assert!((cutoff - lost).abs() < 0.005, "bed kept sinking");
+        assert!(r.world.bodies[h].linvel().length() < 0.045);
+        (lost, displaced, rim)
+    }
+
+    #[test]
+    fn boulder_load_follows_hull_bearing_and_survives_tile_boundaries() {
+        let dry = trial(0., 0., 0.);
+        let damp = trial(0.34, 0., 0.);
+        let saturated = trial(1., 0., 0.);
+        let offset = trial(0., 0.8, 0.);
+        let impact = trial(0., 0.8, 0.62);
+        assert!(damp.0 + 0.001 < dry.0 && damp.1 < dry.1);
+        // A fully saturated bed has a lower angle of repose. The
+        // resulting depression is wider, so compare volume and berm
+        // rather than the height of a single extremal hull point.
+        assert!(saturated.0 > damp.0 && saturated.1 > dry.1 && saturated.2 > dry.2);
+        assert!((offset.0 - dry.0).abs() < 0.01);
+        assert!(impact.1 > offset.1);
     }
 }

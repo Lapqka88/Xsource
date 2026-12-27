@@ -4,6 +4,7 @@
 mod flow;
 mod reach;
 mod residue;
+mod solid;
 mod spray;
 use super::{
     CELL, EXTENT, Ground, HEIGHT, SandResponse, WIDTH,
@@ -382,16 +383,7 @@ impl Sea {
                 continue;
             }
             let dz = radii.z * f.sqrt();
-            let bed = ground.z[Self::bed_index(i)];
-            let bot = center.z - dz;
-            let top = center.z + dz;
-            let occupied = if bot < bed + 0.052 {
-                top - bed
-            } else {
-                // A suspended object only displaces its immersed fraction.
-                (top.min(self.cells[i].level()) - bot).min(self.cells[i].depth + 0.5)
-            };
-            self.cover[i] = self.cover[i].max(occupied.min(3.));
+            self.occupy(ground, i, center.z - dz, center.z + dz);
         }
     }
 

@@ -126,7 +126,9 @@ pub struct Object {
 }
 impl Object {
     pub fn mass_kg(self) -> f32 {
-        let v = if self.kind.tree() {
+        let v = if let Some(i) = self.stone_id() {
+            super::boulder::stock()[i].volume * self.radius * self.width * self.height
+        } else if self.kind.tree() {
             self.radius.powi(2) * self.height * 1.53
         } else if matches!(self.kind, Species::Driftwood | Species::Stump) {
             std::f32::consts::PI * self.radius.powi(2) * self.height

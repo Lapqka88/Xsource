@@ -1,6 +1,7 @@
 //! Streamable outdoor worlds. Coordinates are in metres until the Scene boundary.
 //! Save the generator parameters, not a separate mesh for each tree.
 mod botany;
+pub mod boulder;
 pub mod catalog;
 mod groves;
 pub mod growth;

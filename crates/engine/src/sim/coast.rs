@@ -51,7 +51,7 @@ pub(super) fn field(tile: usize, sand: &Ground) -> SharedShape {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct Loading {
+pub(super) struct Loading {
     anchor: Vec2,
     bearing: f32,
     angle: Vec2,
@@ -60,7 +60,13 @@ struct Loading {
 }
 
 impl Loading {
-    fn advance(&mut self, p: Vec2, axis: Vec2, impulse: f32, weight: f32) -> Option<f32> {
+    pub(super) fn advance(
+        &mut self,
+        p: Vec2,
+        axis: Vec2,
+        impulse: f32,
+        weight: f32,
+    ) -> Option<f32> {
         let travel = self.anchor.distance_squared(p);
         if self.bearing == 0.
             || self.separation > 4

@@ -144,7 +144,11 @@ impl Plants<'_> {
         let p = b.map_or(o.pos, |f| f.pos);
         let tree = o.kind.tree();
         let size = o.height.max(o.radius);
-        let r = if tree { size * 0.81 } else { size * 1.65 };
+        let r = if tree {
+            size * 0.81
+        } else {
+            size.max(o.width) * 1.74
+        };
         let d = p.distance(self.eye);
         let end = if tree {
             GEOMETRY_END
@@ -163,17 +167,23 @@ impl Plants<'_> {
         let (origin, rot) = b.map_or_else(|| o.rest_pose(self.world), |f| f.pose(self.alpha));
         let near = if tree {
             21.3
+        } else if o.stone_id().is_some() {
+            (size * 13. + 1.3).min(23.)
         } else {
             (size * 6. + 1.4).min(10.)
         };
         let far = if tree {
             51.4
+        } else if o.stone_id().is_some() {
+            (size * 36. + 5.).min(60.)
         } else {
             (size * 19. + 4.).min(32.)
         };
         let lod = usize::from(d > near) + usize::from(d > far);
         let (source, scale) = if let Some(index) = o.architecture() {
             (Shape::Timber(index), Vec3::new(o.width, o.width, o.height))
+        } else if let Some(index) = o.stone_id() {
+            (Shape::Stone(index), o.stone_scale())
         } else if let Some(index) = o.coppice(self.world) {
             let spread = 0.739 + o.random(421) * 0.457;
             (
@@ -181,7 +191,9 @@ impl Plants<'_> {
                 Vec3::new(o.height * spread, o.height * spread, o.height),
             )
         } else {
-            let species = o.model(self.world);
+            let Some(species) = o.scan_model(self.world) else {
+                return;
+            };
             (Shape::Scan(species, o.random(333)), o.model_scale(species))
         };
         let seed = o.random(67);
@@ -190,8 +202,8 @@ impl Plants<'_> {
             Species::Oak => 1.,
             Species::Fir | Species::Pine => 3.,
             Species::Shrub => 4.,
+            Species::Rock | Species::Pebble => 7.,
             Species::Stump | Species::Driftwood => 6.,
-            _ => 0.,
         };
         let flex = if loose {
             0.
@@ -214,7 +226,30 @@ impl Plants<'_> {
         } else {
             0.
         };
-        let state = if tree {
+        let state = if o.stone_id().is_some() {
+            let at = self.world.at(p.truncate());
+            let water = self
+                .state
+                .map_or(at.water, |s| s.surface(p.truncate()).water);
+            let coastal = at.h < 2.8;
+            let surface = if !coastal && at.wet > 0.67 && at.canopy > 0.32 {
+                4.
+            } else if o.random(528) < 0.31 {
+                32.
+            } else if o.random(749) < 0.29 {
+                5.
+            } else if !coastal && o.random(718) < 0.46 {
+                33.
+            } else {
+                17.
+            };
+            [
+                surface,
+                b.map_or(0., |f| f.wet),
+                water,
+                if loose { 1. } else { 0. },
+            ]
+        } else if tree {
             [o.radius, wet, cut, if loose { 1. } else { 0. }]
         } else if o.kind == Species::Shrub {
             let mut bend = self.state.map(|s| s.bend(p.truncate())).unwrap_or_default();

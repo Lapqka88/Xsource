@@ -25,7 +25,15 @@ fn leaf_photo(id:i32)->i32{
     return shoot%12+(shoot/12)*8;
 }
 fn spin_axis(q:vec4f,v:vec3f)->vec3f{return v+2.*cross(q.xyz,cross(q.xyz,v)+v*q.w);}
-fn vegetation_vertex(i:u32,j:u32)->View{
+struct ScanView{
+    @builtin(position) clip:vec4f,
+    @location(0) pos:vec3f,
+    @location(1) n:vec3f,
+    @location(2) uv:vec2f,
+    @location(3) tint:vec4f,
+    @location(4) @interpolate(flat) pose_id:u32,
+}
+fn vegetation_vertex(i:u32,j:u32)->ScanView{
     let t=placement[j];let v=vertices[i];
     let rel=v.point.xyz;
     let kind=t.origin.w;
@@ -58,7 +66,7 @@ fn vegetation_vertex(i:u32,j:u32)->View{
     let pulse=sin(dot(root,vec2f(0.35,0.17))-wave*2.013);
     let wiggle=sin(p.x*3.79+p.y*2.8+wave*4.2+p.z*1.6);
     let air_dir=normalize(breeze+vec2f(0.001));
-    let stiffness=select(t.state.x,0.42*(1.-t.state.w),trunk);
+    let stiffness=select(select(0.,t.state.x,kind==4.||kind==5.),0.42*(1.-t.state.w),trunk);
     let sway=h*h*stiffness;
     if kind==4.||kind==5.{
         let tilt=t.state.zw;
@@ -69,9 +77,9 @@ fn vegetation_vertex(i:u32,j:u32)->View{
     p+=vec3f(offset,-dot(offset,offset)/max(0.015,t.size.z));
     let pos=frame.vp*vec4f(p/metre,1.);
     let n=normalize(spin_axis(t.rotation,unpack4x8snorm(v.normal).xyz/t.size.xyz));
-    return View(pos,p,n,v.uv,vec4f(v.point.w,kind+t.size.w*0.48,h,t.state.y));
+    return ScanView(pos,p,n,v.uv,vec4f(v.point.w,kind+t.size.w*0.48,h,t.state.y),j);
 }
-@vertex fn wild_scan(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->View{
+@vertex fn wild_scan(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->ScanView{
     return vegetation_vertex(i,j);
 }
 fn scan_maps(id:i32,uv:vec2f,dx:vec2f,dy:vec2f)->Surface{
@@ -114,7 +122,8 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
     let m=inverseSqrt(max(1.e-16,max(dot(u,u),dot(v,v))));
     return normalize(n*sqrt(max(0.11,1.-dot(xy,xy)))+(u*xy.x-v*xy.y)*m);
 }
-@fragment fn scan_color(i:View)->Lit{
+@fragment fn scan_color(i:ScanView)->Lit{
+    if i.tint.y>=7.{return boulder(i,placement[i.pose_id]);}
     let p=i.pos;
     let uv=i.uv;
     let material=i32(round(i.tint.x));

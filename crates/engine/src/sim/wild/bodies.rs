@@ -82,9 +82,9 @@ fn shape(o: Object, w: &Landscape, lib: Option<&crate::wild::Collection>) -> Col
     let r = o.radius;
     let h = o.height;
     let scanned = lib
-        .filter(|_| matches!(o.kind, Species::Rock | Species::Pebble | Species::Driftwood))
+        .filter(|_| o.kind == Species::Driftwood)
         .and_then(|lib| {
-            let model = o.model(w);
+            let model = o.scan_model(w)?;
             let mesh = &lib.forms[lib.variant(model, o.random(333))];
             let scale = o.model_scale(model);
             let pts = mesh.support.iter().map(|&v| v * scale).collect::<Vec<_>>();
@@ -98,9 +98,16 @@ fn shape(o: Object, w: &Landscape, lib: Option<&crate::wild::Collection>) -> Col
     } else {
         match o.kind {
             Species::Rock | Species::Pebble => {
-                let z = h * 0.52;
-                let f = r.min(o.width).min(z) * 0.82;
-                ColliderBuilder::round_cuboid(r - f, o.width - f, z - f, f).translation(Vec3::Z * z)
+                let stone = &crate::wild::boulder::stock()[o.stone_id().unwrap()];
+                let scale = o.stone_scale();
+                let pts = stone.support.iter().map(|&v| v * scale).collect::<Vec<_>>();
+                ColliderBuilder::convex_hull(&pts).unwrap_or_else(|| {
+                    // Only degenerate input or a rejected hull uses this fallback.
+                    let z = h * 0.5;
+                    let fillet = r.min(o.width).min(z) * 0.82;
+                    ColliderBuilder::round_cuboid(r - fillet, o.width - fillet, z - fillet, fillet)
+                        .translation(Vec3::Z * z)
+                })
             }
             Species::Driftwood => {
                 ColliderBuilder::capsule_x((0.5 * h - r).max(0.), r).translation(Vec3::Z * r)
@@ -196,7 +203,9 @@ impl Wilderness {
         let w = &self.world;
         let mut wanted: BTreeSet<_> = w.tile_ids(p.truncate(), 24.).collect();
         for f in self.moved.values() {
-            if !f.sleeping {
+            // Loose bed stones stream with their underlying sediment. Their
+            // pose and velocities persist in FieldBody across a teleport.
+            if !f.sleeping && (f.source.stone_id().is_none() || self.held == Some(f.source.id)) {
                 wanted.extend(w.tile_ids(f.pos.truncate(), f.source.height + 3.));
             }
         }
@@ -215,7 +224,7 @@ impl Wilderness {
         for f in self.moved.values_mut() {
             let near = wanted.contains(&w.address(f.pos.truncate()));
             if let Some(h) = f.handle {
-                if f.sleeping && !near {
+                if !near && (f.sleeping || f.source.stone_id().is_some()) {
                     r.world.remove_body(h);
                     f.handle = None;
                 }
@@ -250,6 +259,31 @@ impl Wilderness {
             self.chunks.insert(i, chunk);
         }
     }
+    // The erodible shore must be able to remove the support even from
+    // stones the player has never picked up. Promote bodies once, while
+    // there is enough high resolution terrain under the entire base.
+    pub(super) fn settle_stones(&mut self, r: &mut RigidWorld, feet: Vec3) {
+        let Some(s) = self.shore.as_ref() else { return };
+        let mut newly_loose = Vec::new();
+        for a in self.active.values() {
+            let o = a.object;
+            if o.kind != Species::Rock && !(o.kind == Species::Pebble && o.radius > 0.065) {
+                continue;
+            }
+            let delta = o.pos.truncate() - feet.truncate();
+            let margin = o.radius.max(o.width) + 0.4;
+            if delta.length_squared() > (6.2 + margin).powi(2)
+                || (s.local(o.pos.truncate()).abs() - crate::coast::EXTENT).max_element() > -margin
+            {
+                continue;
+            }
+            newly_loose.push(o);
+        }
+        for o in newly_loose {
+            self.release_object(r, o);
+        }
+    }
+
     pub(super) fn release_object(&mut self, r: &mut RigidWorld, o: Object) {
         if self.moved.contains_key(&o.id) {
             return;
@@ -263,11 +297,11 @@ impl Wilderness {
                 insert_static(r, stump(o), &self.world, self.shapes.as_deref()),
             );
         }
-        let (_, rot) = o.rest_pose(&self.world);
+        let (pos, rot) = o.rest_pose(&self.world);
         let mut f = FieldBody {
             source: o,
-            pos: o.pos,
-            prev_pos: o.pos,
+            pos,
+            prev_pos: pos,
             rotation: rot,
             prev_rot: rot,
             linvel: Vec3::ZERO,
@@ -350,11 +384,27 @@ impl Wilderness {
             let o = f.source;
             let tree = o.kind.tree();
             let log = o.kind == Species::Driftwood;
-            let count = if tree || log { 7 } else { 1 };
+            let stone = o.stone_id().map(|j| &crate::wild::boulder::stock()[j]);
+            let count = stone.map_or(if tree || log { 7 } else { 1 }, |s| s.parcels.len());
+            let volume = o.mass_kg() / o.kind.density();
+            let dims = o.stone_scale();
+            let orientation = *b.rotation();
+            let limits = stone.map(|s| {
+                let uz = orientation.inverse() * Vec3::Z * dims;
+                s.support
+                    .iter()
+                    .map(|q| uz.dot(*q))
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), z| {
+                        (a.min(z), b.max(z))
+                    })
+            });
             let mut submerged = 0.;
             for i in 0..count {
                 let t = (i as f32 + 0.5) / count as f32;
-                let local = if tree {
+                let share = stone.map_or(1. / count as f32, |s| s.parcels[i].1);
+                let local = if let Some(s) = stone {
+                    s.parcels[i].0 * dims
+                } else if tree {
                     Vec3::Z * (0.38 + t * (o.height - 0.38))
                 } else if log {
                     Vec3::new((t - 0.5) * o.height, 0., o.radius)
@@ -379,12 +429,20 @@ impl Wilderness {
                 if a.depth() <= 0. {
                     continue;
                 }
-                let width = if tree || log { 2. * o.radius } else { o.height };
+                let width = if let Some((lo, hi)) = limits {
+                    // Clip each centroid's slab to the posed hull.
+                    let h = p.z - b.translation().z;
+                    (volume * share).cbrt().min(2. * (hi - h).min(h - lo))
+                } else if tree || log {
+                    2. * o.radius
+                } else {
+                    o.height
+                };
                 let fraction = (0.5 + (a.water - p.z) / width.max(0.01)).clamp(0., 1.);
                 if fraction == 0. {
                     continue;
                 }
-                let scale = fraction / count as f32;
+                let scale = fraction * share;
                 submerged += scale;
                 // No slip at the bed. The logarithmic profile is normalized
                 // to one at mid-depth, where the depth-averaged speed is sampled.
@@ -398,6 +456,15 @@ impl Wilderness {
                 let cross = velocity - lengthwise;
                 let area = if tree || log {
                     width * o.height
+                } else if stone.is_some() {
+                    // Project the enclosing ellipsoid perpendicular to flow.
+                    let radii = dims * Vec3::new(1., 1., 0.5);
+                    let dir = orientation.inverse() * velocity.normalize_or_zero();
+                    std::f32::consts::PI
+                        * radii.x
+                        * radii.y
+                        * radii.z
+                        * (dir / radii.max(Vec3::splat(1e-4))).length()
                 } else {
                     o.height * 2. * o.width
                 };
@@ -410,12 +477,20 @@ impl Wilderness {
                     drag(velocity, area * 0.66)
                 };
                 let up = Vec3::Z * (9.81 * 1000. / o.kind.density());
-                if !b.is_sleeping() || o.kind.density() < 1000. {
-                    b.apply_impulse_at_point((up + drag) * scale * mass * dt, p, true);
+                let entrained = stone.is_some() && drag.length() > 0.48 * (9.81 - up.z);
+                if !b.is_sleeping() || o.kind.density() < 1000. || entrained {
+                    b.apply_impulse_at_point(
+                        (up + drag) * scale * mass * dt,
+                        p,
+                        entrained || stone.is_none(),
+                    );
                     if let Some(s) = region {
                         let j = -drag.truncate() * scale * mass * dt;
-                        let entry =
-                            (-b.velocity_at_point(p).z).max(0.) * (1. - fraction) * fraction * 2.7;
+                        let entry = (-b.velocity_at_point(p).z).max(0.)
+                            * (1. - fraction)
+                            * fraction
+                            * 2.7
+                            * if stone.is_some() { share.sqrt() } else { 1. };
                         s.water.disturb(
                             s.local(p.truncate()),
                             (width * 1.35).clamp(0.13, 0.9),
@@ -428,7 +503,7 @@ impl Wilderness {
             f.submerged = submerged;
             f.wet = (f.wet + dt * (submerged * 2.7 + self.air.rain() * 0.15 - 0.013)).clamp(0., 1.);
             if submerged > 0. && !b.is_sleeping() {
-                b.set_angvel(b.angvel() * (1. - 1.8 * dt * submerged), true);
+                b.set_angvel(b.angvel() * (1. - 1.8 * dt * submerged), stone.is_none());
             }
         }
     }

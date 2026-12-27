@@ -86,12 +86,18 @@ impl Imprint {
     }
 
     pub fn level(&self, i: usize) -> f32 {
+        self.bottom_at(i) + self.support
+    }
+
+    /// Absolute, posed underside in the local patch, independent of the
+    /// bearing profile used to measure indentation from the undeformed bed.
+    pub(super) fn bottom_at(&self, i: usize) -> f32 {
         let x = (i % WIDTH).wrapping_sub(self.offset[0]);
         let y = (i / WIDTH).wrapping_sub(self.offset[1]);
         if x >= self.width || y >= self.bottom.len() / self.width {
             return f32::INFINITY;
         }
-        self.bottom[y * self.width + x] + self.support
+        self.bottom[y * self.width + x]
     }
 }
 

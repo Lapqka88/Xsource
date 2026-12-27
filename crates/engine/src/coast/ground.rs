@@ -470,9 +470,20 @@ impl Ground {
         removed * AREA
     }
 
+    pub(crate) fn unstable(&self) -> bool {
+        self.active.iter().any(|&a| a > 0)
+    }
+
     /// Local mass-preserving avalanches. Alternate sweep direction to avoid
     /// a preferred side. Neighbours are activated by material crossing a tile.
     pub fn settle(&mut self) {
+        self.settle_below(&[]);
+    }
+
+    /// Grains can slide down a bank into free space but cannot avalanche
+    /// back through the solid body that made a depression. Clip each
+    /// pair flux to the open vertical space before applying either side.
+    pub(crate) fn settle_below(&mut self, roofs: &[super::Imprint]) {
         let mut changed = false;
         for pass in 0..2 {
             for j in 0..self.active.len() {
@@ -508,7 +519,15 @@ impl Ground {
                         {
                             continue;
                         }
-                        let flow = (diff - diff.signum() * slope) * 0.32;
+                        let mut flow = (diff - diff.signum() * slope) * 0.32;
+                        let down = if flow > 0. { nb } else { i };
+                        for solid in roofs {
+                            let space = (solid.bottom_at(down) - self.z[down]).max(0.);
+                            flow = flow.clamp(-space, space);
+                        }
+                        if flow == 0. {
+                            continue;
+                        }
                         self.z[i] -= flow;
                         self.z[nb] += flow;
                         self.touch(i, flow);

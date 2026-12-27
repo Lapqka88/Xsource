@@ -2,7 +2,7 @@
 //! Only the boundary with Scene and the camera uses Hammer units.
 mod camp;
 pub use camp::camp;
-mod geology;
+pub(crate) mod geology;
 mod ground;
 mod imprint;
 pub(crate) use imprint::Imprint;

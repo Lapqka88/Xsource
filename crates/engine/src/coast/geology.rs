@@ -53,7 +53,7 @@ fn bevel(a: f32, b: f32, r: f32) -> f32 {
     a.min(b) - r * t * t * 0.25
 }
 
-pub(super) fn stone(size: Vec3, seed: u32, steps: usize, material: u32) -> Mesh {
+pub(crate) fn stone(size: Vec3, seed: u32, steps: usize, material: u32) -> Mesh {
     let mut random = Stream(seed);
     let origin = Vec3::new(random.unit(), random.unit(), random.unit()) * 39.;
     let family = Vec3::new(random.range(-0.4, 0.3), random.range(-0.34, 0.53), 1.).normalize();

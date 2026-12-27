@@ -213,7 +213,15 @@ fn fell_at_spawn(c: Config, clear: bool) {
     tick(&mut s, &mut m, PlayerInput { slot: 6, ..input }, 1);
     tick(&mut s, &mut m, PlayerInput { slot: 1, ..input }, 1);
     let w = m.wilderness.as_ref().unwrap();
-    assert_eq!(w.moved.len(), 1);
+    // Visiting a shore also gives the stones a persistent pose.
+    assert_eq!(
+        w.moved
+            .values()
+            .filter(|b| b.source.stone_id().is_none())
+            .count(),
+        1
+    );
+    assert!(w.moved.contains_key(&oak.id));
     assert!(w.has_collider(oak.id) && w.cuts[&oak.id] >= 1.);
 }
 #[test]
@@ -471,4 +479,66 @@ fn rain_from_map_drives_the_current_and_follows_the_runtime_switch() {
         saved.wilderness.as_ref().unwrap().air,
         m.wilderness.as_ref().unwrap().air
     );
+}
+
+#[test]
+fn beach_stones_support_their_weight_and_resume_after_a_teleport() {
+    let (mut scene, mut sim) = start(Landmark::Beach);
+    let initial = to_meters(sim.player_pos);
+    tick(&mut scene, &mut sim, PlayerInput::default(), 36);
+    let w = sim.wilderness.as_ref().unwrap();
+    let (&id, body) = w
+        .moved
+        .iter()
+        .filter(|(_, body)| body.source.stone_id().is_some())
+        .max_by(|a, b| a.1.source.radius.total_cmp(&b.1.source.radius))
+        .expect("generated stones should have a dynamic support");
+    let g = w.shore.as_ref().unwrap();
+    let xy = g.local(body.pos.truncate());
+    let mut compaction = 0_f32;
+    for y in -6..=6 {
+        for x in -6..=6 {
+            let d = Vec2::new(x as f32, y as f32) * body.source.radius * 0.16;
+            compaction = compaction.max(g.ground.compaction(xy + d));
+        }
+    }
+    let p = body.pos;
+    let v = body.linvel;
+    let rot = body.rotation;
+    println!(
+        "rock {id} mass {:.2}kg, peak compaction {compaction:.5} m, velocity {v:?}",
+        body.source.mass_kg()
+    );
+    assert!(compaction > 0.00001);
+    assert!(body.pos.distance(initial) < 10.);
+    assert!(v.length() < 1.25);
+    tick(
+        &mut scene,
+        &mut sim,
+        PlayerInput {
+            slot: 7,
+            ..Default::default()
+        },
+        4,
+    );
+    let w = sim.wilderness.as_ref().unwrap();
+    assert!(!w.has_collider(id));
+    let body = &w.moved[&id];
+    assert_eq!(body.pos, p);
+    assert_eq!(body.linvel, v);
+    assert_eq!(body.rotation, rot);
+    tick(
+        &mut scene,
+        &mut sim,
+        PlayerInput {
+            slot: 4,
+            ..Default::default()
+        },
+        1,
+    );
+    let w = sim.wilderness.as_ref().unwrap();
+    assert!(w.has_collider(id));
+    let body = &w.moved[&id];
+    assert!(body.pos.distance(p) < 0.04);
+    assert!(body.rotation.dot(rot).abs() > 0.97);
 }

@@ -3,7 +3,7 @@
 use super::{Arc, Buffer, Device, Pod, Queue, Usage, Vec3, Zeroable, buffer};
 use glam::{Quat, Vec2};
 use std::ops::Range;
-use xsource::wild::{Collection, LEVELS, Model, growth};
+use xsource::wild::{Collection, LEVELS, Model, boulder, growth};
 const CAPACITY: usize = 165_000;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -28,6 +28,7 @@ impl Vertex {
 #[derive(Clone, Copy)]
 pub(super) enum Shape {
     Timber(usize),
+    Stone(usize),
     Coppice(usize),
     Scan(Model, f32),
 }
@@ -82,6 +83,22 @@ impl Shapes {
                 ranges.push(first..idx.len() as u32);
             }
         }
+        // Closed boulders are always available, including builds without
+        // the scanned vegetation catalog. The last scan ID cannot alias one.
+        for (i, prototype) in boulder::stock().iter().enumerate() {
+            for shell in &prototype.surfaces {
+                let base = v.len() as u32;
+                v.extend(
+                    shell.sites.iter().map(|s| {
+                        Vertex::from_parts(s.p, 384 + i as u32, s.patina, s.n, Vec3::ZERO)
+                    }),
+                );
+                let first = idx.len() as u32;
+                idx.extend(shell.indices.iter().map(|&i| i + base));
+                ranges.push(first..idx.len() as u32);
+            }
+        }
+        let native = ranges.len();
         let start = idx.len();
         let detailed = v.len();
         for form in catalog.iter().flat_map(|lib| &lib.forms) {
@@ -102,7 +119,7 @@ impl Shapes {
             eprintln!("Геометрия превышает размер буфера, остаются деревья");
             v.truncate(detailed);
             idx.truncate(start);
-            ranges.truncate((growth::stock().len() + super::coppice::FORMS) * LEVELS);
+            ranges.truncate(native);
             if (v.len() * size_of::<Vertex>()) as u64 > d.limits().max_storage_buffer_binding_size {
                 return None;
             }
@@ -111,9 +128,10 @@ impl Shapes {
             catalog
         };
         eprintln!(
-            "Геометрия биомов · {} форм деревьев · {} форм кустов · {} моделей · {} треугольников во всех LOD · {} МиБ вершин",
+            "Геометрия биомов · {} форм деревьев · {} форм кустов · {} форм камней · {} моделей · {} треугольников во всех LOD · {} МиБ вершин",
             growth::stock().len(),
             super::coppice::FORMS,
+            boulder::FORMS,
             catalog.as_ref().map_or(0, |c| c.forms.len()),
             idx.len() / 3,
             (v.len() * size_of::<Vertex>()) >> 20
@@ -136,11 +154,15 @@ impl Shapes {
         let index = match model {
             Shape::Timber(i) => i,
             Shape::Coppice(i) => growth::stock().len() + i,
+            Shape::Stone(i) => growth::stock().len() + super::coppice::FORMS + i,
             Shape::Scan(model, random) => {
                 let Some(lib) = self.catalog.as_ref() else {
                     return;
                 };
-                growth::stock().len() + super::coppice::FORMS + lib.variant(model, random)
+                growth::stock().len()
+                    + super::coppice::FORMS
+                    + boulder::FORMS
+                    + lib.variant(model, random)
             }
         };
         self.slots[pass][LEVELS * index + lod].push(pose);

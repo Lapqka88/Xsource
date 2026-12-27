@@ -250,6 +250,7 @@ impl Simulation {
             let start = Instant::now();
             w.couple(&mut self.rigids, dt);
             w.step_shore(
+                &self.rigids,
                 to_meters(self.player_pos),
                 to_meters(self.player_vel),
                 self.noclip,
@@ -283,7 +284,7 @@ impl Simulation {
             self.clock.stats.ccd_ms += c.ccd_time_ms();
             self.collect_contacts();
             if let Some(w) = &mut self.wilderness {
-                w.press_shore(&self.rigids, dt / rigid::SUBSTEPS as f32);
+                w.collect_shore(&self.rigids);
             }
         }
         for p in &self.props {
@@ -301,6 +302,7 @@ impl Simulation {
             e.angles = Vec3::new(pitch.to_degrees(), yaw.to_degrees(), roll.to_degrees());
         }
         if let Some(w) = &mut self.wilderness {
+            w.press_shore(&mut self.rigids, dt);
             w.sync(&mut self.rigids);
         }
         self.clock.stats.bodies_ms += start.elapsed().as_secs_f64() * 1000.;

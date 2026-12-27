@@ -95,14 +95,16 @@ impl Collection {
     }
 }
 impl Object {
-    pub fn model(self, world: &Landscape) -> Model {
+    /// Cliff and ground captures are open surfaces. Neither may stand in
+    /// for a free rigid stone, regardless of shoreline or biome.
+    pub fn scan_model(self, world: &Landscape) -> Option<Model> {
         use Model::*;
         let s = world.at(self.pos.truncate());
         let r = self.random(350);
         let pick = |list: &[Model]| list[((list.len() as f32 * r) as usize).min(list.len() - 1)];
         let coast = s.h < 2.7;
         let arid = s.h < 6.2 && s.wet < 0.44;
-        match self.kind {
+        Some(match self.kind {
             Species::Birch => TreeSmall02,
             Species::Oak if s.h < 5.7 => pick(&[IslandTree01, IslandTree02, IslandTree03]),
             Species::Oak if self.height > 13. && r > 0.34 => JacarandaTree,
@@ -113,45 +115,7 @@ impl Object {
             Species::Fir => FirSaplingMedium,
             Species::Pine if self.height > 15.5 => FirSaplingMedium,
             Species::Pine => PineSaplingSmall,
-            Species::Rock if coast && self.radius > 0.88 => pick(&[
-                CoastalCliff01,
-                CoastalCliff02,
-                CoastalCliff04,
-                CoastLandRocks02,
-                CoastLandRocks03,
-                CoastLandRocks04,
-            ]),
-            Species::Rock if coast => pick(&[
-                CoastRocks01,
-                CoastRocks02,
-                CoastRocks03,
-                CoastRocks05,
-                SandRocksSmall01,
-            ]),
-            Species::Rock if s.rock > 0.55 && self.radius > 1.3 => pick(&[
-                NamaqualandCliff01,
-                NamaqualandCliff02,
-                RockFace01,
-                RockFace02,
-            ]),
-            Species::Rock if s.snow > 0.31 || s.rock > 0.39 || arid => pick(&[
-                NamaqualandBoulder02,
-                NamaqualandBoulder03,
-                NamaqualandBoulder04,
-                NamaqualandBoulder05,
-                NamaqualandBoulder06,
-                NamaqualandBoulders01,
-                NamaqualandRocks01,
-            ]),
-            Species::Rock => pick(&[
-                RockMossSet01,
-                RockMossSet02,
-                Boulder01,
-                RockMossSet02,
-                RockMossSet01,
-            ]),
-            Species::Pebble if coast && self.random(76) < 0.081 => LambisShell,
-            Species::Pebble => pick(&[Stone01, Rock07, Rock09, NamaqualandStones01]),
+            Species::Rock | Species::Pebble => return None,
             Species::Stump => pick(&[TreeStump01, TreeStump02]),
             Species::Driftwood if self.radius < 0.046 => pick(&[
                 DryBranchesMedium01,
@@ -198,7 +162,7 @@ impl Object {
                 Fern02,
                 NettlePlant,
             ]),
-        }
+        })
     }
     pub fn rest_pose(self, world: &Landscape) -> (Vec3, Quat) {
         let dir = Quat::from_rotation_z(self.yaw);
@@ -209,7 +173,7 @@ impl Object {
             Quat::from_rotation_arc(Vec3::Z, n)
         };
         let sink = match self.kind {
-            Species::Rock if self.radius > 0.32 => self.height * 0.16,
+            Species::Rock | Species::Pebble => (self.height * 0.018).min(0.004),
             Species::Stump => 0.041,
             Species::Shrub => 0.015,
             _ => 0.,
