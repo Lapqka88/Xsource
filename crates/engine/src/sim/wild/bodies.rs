@@ -508,19 +508,24 @@ mod tests {
         let w = m.wilderness.as_ref().unwrap();
         let log = &w.moved[&0xffe00000];
         let rock = &w.moved[&0xffe00001];
-        let a = w.world.at(log.pos.truncate());
-        let b = w.world.at(rock.pos.truncate());
+        // The origin sits below the cylinder axis and rolls with the log.
+        // Query the live reach at its centre, not the pre-simulation river.
+        let center = log.pos + log.rotation * Vec3::Z * log.source.radius;
+        let a = w.surface(center.truncate());
+        let b = w.surface(rock.pos.truncate());
         println!(
-            "log x={:.3}m wet={:.3} submerged={:.3} stone x={:.3}m underwater={:.3}m ground_offset={:.3}",
+            "log x={:.3}m wet={:.3} submerged={:.3} axis above surface={:.3}m stone x={:.3}m underwater={:.3}m ground_offset={:.3}",
             log.pos.x,
             log.wet,
             log.submerged,
+            center.z - a.water,
             rock.pos.x,
             b.water - rock.pos.z,
             rock.pos.z - b.h
         );
         assert!(log.pos.x < p.x - 0.65 && log.pos.x < rock.pos.x - 0.35);
-        assert!((log.pos.z - a.water + 0.045).abs() < 0.085 && log.wet > 0.85);
+        assert!((center.z - a.water).abs() < log.source.radius + 0.01 && log.wet > 0.85);
+        assert!(a.depth() > 0.15 && log.submerged > 0. && log.submerged < 1.);
         assert!(rock.pos.z + 0.15 < b.water && (rock.pos.z - b.h).abs() < 0.05);
     }
 }
