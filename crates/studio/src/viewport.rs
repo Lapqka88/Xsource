@@ -69,7 +69,7 @@ impl Default for ViewportOverlays {
             show_io_links: true,
             show_bounds: false,
             hide_helpers: false,
-            show_stats: true,
+            show_stats: false,
         }
     }
 }
@@ -974,7 +974,7 @@ fn draw_telemetry(app: &StudioApp, painter: &Painter, rect: Rect) {
     };
     let text = format!(
         "{rtx_tag}{}  •  {:.0} FPS ({:.1} ms)  •  {sel_tag}Объекты {}/{}  •  Треуг. {}  •  Вызовы {}  •  {}",
-        app.options.upscale.short_label(),
+        app.renderer.active_upscale().short_label(),
         app.fps,
         app.frame_ms,
         app.stats.visible,

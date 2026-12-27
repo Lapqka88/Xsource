@@ -1,28 +1,27 @@
-//! Shared, resolution-independent Liquid Glass treatment for Studio and Player.
-//! One low-poly highlight per panel, all drawn in the existing egui pass.
+//! Shared graphite, sea glass and warm neutral palette.
 use eframe::egui::{
     self, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, Visuals, vec2,
 };
 
-pub const INK: Color32 = Color32::from_rgb(8, 18, 32);
-pub const TEXT: Color32 = Color32::from_rgb(244, 249, 255);
-pub const MUTED: Color32 = Color32::from_rgb(185, 202, 221);
-pub const ACCENT: Color32 = Color32::from_rgb(128, 228, 255);
-pub const BORDER: Color32 = Color32::from_rgba_unmultiplied_const(198, 228, 255, 61);
-pub const ROW: Color32 = Color32::from_rgba_unmultiplied_const(150, 191, 230, 24);
-pub const HOVER: Color32 = Color32::from_rgba_unmultiplied_const(109, 207, 255, 53);
+pub const INK: Color32 = Color32::from_rgb(26, 29, 33);
+pub const TEXT: Color32 = Color32::from_rgb(230, 233, 239);
+pub const MUTED: Color32 = Color32::from_rgb(159, 170, 182);
+pub const ACCENT: Color32 = Color32::from_rgb(91, 222, 193);
+pub const BORDER: Color32 = Color32::from_rgba_unmultiplied_const(181, 202, 220, 37);
+pub const ROW: Color32 = Color32::from_rgba_unmultiplied_const(191, 209, 224, 18);
+pub const HOVER: Color32 = Color32::from_rgba_unmultiplied_const(116, 199, 186, 36);
 
 pub fn visuals() -> Visuals {
     let mut v = Visuals::dark();
     v.panel_fill = INK;
-    v.window_fill = Color32::from_rgba_unmultiplied(16, 30, 48, 237);
-    v.extreme_bg_color = Color32::from_rgba_unmultiplied(4, 14, 28, 146);
+    v.window_fill = Color32::from_rgba_unmultiplied(32, 36, 40, 253);
+    v.extreme_bg_color = Color32::from_rgba_unmultiplied(15, 17, 20, 214);
     v.faint_bg_color = Color32::from_white_alpha(10);
     v.override_text_color = Some(TEXT);
     v.window_stroke = Stroke::new(1., BORDER);
-    v.window_corner_radius = CornerRadius::same(16);
-    v.menu_corner_radius = CornerRadius::same(12);
-    v.selection.bg_fill = Color32::from_rgba_unmultiplied(38, 153, 211, 110);
+    v.window_corner_radius = CornerRadius::same(8);
+    v.menu_corner_radius = CornerRadius::same(6);
+    v.selection.bg_fill = Color32::from_rgba_unmultiplied(41, 138, 118, 112);
     v.selection.stroke = Stroke::new(1., ACCENT);
     v.hyperlink_color = ACCENT;
     let w = &mut v.widgets;
@@ -30,10 +29,10 @@ pub fn visuals() -> Visuals {
         (&mut w.noninteractive, Color32::TRANSPARENT, BORDER),
         (&mut w.inactive, ROW, BORDER),
         (&mut w.hovered, HOVER, ACCENT.gamma_multiply(0.65)),
-        (&mut w.active, Color32::from_rgb(24, 102, 145), ACCENT),
+        (&mut w.active, Color32::from_rgb(31, 95, 83), ACCENT),
         (&mut w.open, HOVER, ACCENT.gamma_multiply(0.5)),
     ] {
-        widget.corner_radius = CornerRadius::same(10);
+        widget.corner_radius = CornerRadius::same(4);
         widget.weak_bg_fill = fill;
         widget.bg_fill = fill;
         widget.bg_stroke = Stroke::new(1., edge);
@@ -55,11 +54,11 @@ pub fn surface(p: &Painter, rect: Rect, radius: f32, tint: Color32, edge: Color3
         (inset.left_top(), Color32::from_white_alpha(35)),
         (
             inset.right_top(),
-            Color32::from_rgba_unmultiplied(188, 229, 255, 11),
+            Color32::from_rgba_unmultiplied(217, 240, 233, 8),
         ),
         (
             inset.right_bottom(),
-            Color32::from_rgba_unmultiplied(99, 195, 255, 23),
+            Color32::from_rgba_unmultiplied(95, 190, 166, 14),
         ),
         (inset.left_bottom(), Color32::from_white_alpha(3)),
     ];
@@ -89,7 +88,7 @@ pub fn badge(p: &Painter, rect: Rect, edge: Color32) {
         p,
         rect,
         14.,
-        Color32::from_rgba_unmultiplied(5, 15, 28, 203),
+        Color32::from_rgba_unmultiplied(12, 16, 17, 214),
         edge,
     );
 }

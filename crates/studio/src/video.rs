@@ -1,4 +1,6 @@
 //! Camera controls shared by Studio and Player.
+#[path = "video_profile.rs"]
+pub(crate) mod profile;
 use crate::glass::{ACCENT, MUTED, TEXT};
 use anyhow::{Context, Result, bail};
 use eframe::egui::{self, RichText, Ui};
@@ -41,12 +43,14 @@ fn slider(ui: &mut Ui, o: &mut Options, id: Dial) {
             }
             ui.horizontal(|ui| {
                 if !compact {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(110., 21.),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.label(label);
-                        },
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::vec2(109., 21.), egui::Sense::hover());
+                    ui.painter().text(
+                        r.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        c.label,
+                        egui::FontId::proportional(13.),
+                        TEXT,
                     );
                 }
                 ui.spacing_mut().slider_width = (ui.available_width() - 61.).clamp(54., 510.);
@@ -144,4 +148,150 @@ pub(crate) fn color_controls(ui: &mut Ui, o: &mut Options) {
                 .color(MUTED),
         );
     });
+}
+
+/// Applied mode is reported from the completed pass. The requested mode may be
+/// unavailable or still warming up after a resize.
+pub(crate) fn graphics(ui: &mut Ui, renderer: &xsource_renderer::Renderer, o: &mut Options) {
+    use xsource_renderer::{Reconstructor, UpscaleMode};
+    let caps = renderer.capabilities();
+    let [x, y] = renderer.output_size();
+    let [ix, iy] = renderer.internal_size();
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("Изображение");
+        ui.label(RichText::new(&caps.backend).small().color(ACCENT));
+    });
+    ui.small(&caps.gpu_name);
+    ui.add_space(4.);
+    let active = renderer.active_upscale();
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(ACCENT, active.short_label());
+        ui.label(RichText::new(format!("{ix} × {iy}   /   {x} × {y}")).color(MUTED));
+    });
+    if let Some(reason) = renderer.upscale_problem() {
+        ui.label(
+            RichText::new(reason)
+                .color(egui::Color32::from_rgb(241, 183, 106))
+                .small(),
+        );
+    }
+    heading(ui, "СГЛАЖИВАНИЕ И МАСШТАБ");
+    let requested = o.upscale.backend();
+    ui.horizontal_wrapped(|ui| {
+        for (mode, caption) in [
+            (UpscaleMode::Off, "1:1"),
+            (UpscaleMode::TaauQuality, "TAAU"),
+            (UpscaleMode::FsrQuality, "FSR 3.1"),
+            (UpscaleMode::DlssQuality, "DLSS"),
+        ] {
+            let available = renderer.supports_upscale(mode);
+            let reason = if mode.backend() == Reconstructor::Ngx {
+                caps.dlss.summary.as_str()
+            } else {
+                "Недоступно на этом устройстве"
+            };
+            let response = ui
+                .add_enabled(
+                    available,
+                    egui::Button::selectable(requested == mode.backend(), caption),
+                )
+                .on_disabled_hover_text(reason);
+            if response.clicked() && requested != mode.backend() {
+                o.upscale = UpscaleMode::ALL
+                    .into_iter()
+                    .find(|m| {
+                        m.backend() == mode.backend()
+                            && o.upscale != UpscaleMode::Off
+                            && m.scale() == o.upscale.scale()
+                    })
+                    .unwrap_or(mode);
+            }
+        }
+    });
+    if o.upscale.is_temporal() {
+        egui::ComboBox::from_id_salt("video_quality")
+            .selected_text(o.upscale.title())
+            .width(ui.available_width() - 2.)
+            .show_ui(ui, |ui| {
+                let method = o.upscale.backend();
+                for m in UpscaleMode::ALL
+                    .into_iter()
+                    .filter(|m| m.backend() == method)
+                {
+                    ui.add_enabled_ui(renderer.supports_upscale(m), |ui| {
+                        ui.selectable_value(&mut o.upscale, m, m.title());
+                    });
+                }
+            });
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut o.shadows, "Тени");
+        ui.checkbox(&mut o.ao, "SSAO");
+        ui.checkbox(&mut o.normal_maps, "Нормали");
+        ui.add_enabled(
+            !o.upscale.is_temporal(),
+            egui::Checkbox::new(&mut o.aa, "FXAA"),
+        )
+        .on_disabled_hover_text("FXAA применяется в режиме 1:1");
+    });
+    ui.separator();
+    egui::CollapsingHeader::new(RichText::new("Трассировка лучей").strong())
+        .id_salt("video_rt")
+        .default_open(caps.ray_tracing)
+        .show_unindented(ui, |ui| {
+            if !caps.ray_tracing {
+                ui.small("Этот адаптер не поддерживает аппаратный Ray Query.");
+                return;
+            }
+            let mut on = o.rtx_enabled();
+            if ui.checkbox(&mut on, "Аппаратная трассировка").changed() {
+                o.rtx_shadows = on;
+                o.rtx_gi = on;
+                o.rtx_reflections = on;
+                o.rtx_relight = false;
+                if on {
+                    o.shadows = true;
+                    if !o.upscale.is_temporal() {
+                        o.upscale = UpscaleMode::TaauNative;
+                    }
+                }
+            }
+            if on {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.checkbox(&mut o.rtx_shadows, "Тени RT").changed() && o.rtx_shadows {
+                        o.shadows = true;
+                    }
+                    ui.checkbox(&mut o.rtx_reflections, "Отражения");
+                    ui.checkbox(&mut o.rtx_gi, "Непрямой свет");
+                });
+                ui.checkbox(&mut o.rtx_relight, "Заменить запечённый свет");
+            }
+        });
+    ui.separator();
+    color_controls(ui, o);
+    ui.separator();
+    heading(ui, "ПРОФИЛЬ STUDIO И PLAYER");
+    let id = ui.make_persistent_id("video_file");
+    ui.horizontal_wrapped(|ui| {
+        for (caption, save) in [("Сохранить настройки", true), ("Загрузить", false)]
+        {
+            if ui.button(caption).clicked() {
+                let result = if save {
+                    profile::save(o)
+                } else {
+                    profile::load(o)
+                };
+                let status = match result {
+                    Ok(()) if save => "Профиль сохранён для следующих запусков".to_owned(),
+                    Ok(()) => "Профиль применён".to_owned(),
+                    Err(e) => format!("Ошибка профиля. {e}"),
+                };
+                ui.data_mut(|d| d.insert_temp(id, status));
+            }
+        }
+    });
+    if let Some(status) = ui.data(|d| d.get_temp::<String>(id)) {
+        ui.small(status);
+    }
+    ui.small("xsource-video.ini рядом с программой. Снимки и замеры используют параметры команды.");
 }

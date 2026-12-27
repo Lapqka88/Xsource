@@ -1,5 +1,5 @@
 //! Standalone pause screen. Keep it independent of the editor dock layout.
-use super::{PlayerApp, UpscaleMode};
+use super::PlayerApp;
 use eframe::egui::{
     self, Align2, Color32, FontId, Rect, RichText, Stroke, Ui, ViewportCommand, pos2, vec2,
 };
@@ -391,7 +391,7 @@ impl PlayerApp {
         let aa = if !self.options.upscale.is_temporal() && !self.options.aa {
             "без сглаживания"
         } else {
-            self.options.upscale.short_label()
+            self.renderer.active_upscale().short_label()
         };
         hint(ui, format!("{w} × {h}    ·    {rt}    ·    {aa}"));
         action
@@ -458,78 +458,12 @@ impl PlayerApp {
     }
 
     fn graphics_page(&mut self, ui: &mut Ui) {
-        let available = self.renderer.capabilities().ray_tracing;
-        let [iw, ih] = self.renderer.internal_size();
-        let [w, h] = self.renderer.output_size();
-        hint(ui, format!("{}   ·   {} × {}", self.gpu_name, w, h));
-        egui::ComboBox::from_id_salt("upscale")
-            .selected_text(self.options.upscale.title())
-            .width(ui.available_width())
-            .show_ui(ui, |ui| {
-                for mode in UpscaleMode::ALL {
-                    ui.selectable_value(&mut self.options.upscale, mode, mode.title());
-                }
-            });
-        hint(ui, format!("Внутреннее разрешение {iw} × {ih}"));
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.options.shadows, "Тени");
-            ui.checkbox(&mut self.options.ao, "SSAO");
-            ui.checkbox(&mut self.options.normal_maps, "Карты нормалей");
-            ui.add_enabled(
-                !self.options.upscale.is_temporal(),
-                egui::Checkbox::new(&mut self.options.aa, "FXAA"),
-            );
-        });
         ui.add(
             egui::Slider::new(&mut self.settings.fov, 40.0..=115.0)
                 .text("Поле зрения")
                 .suffix("°"),
         );
-        let mut all = available && self.options.rtx_enabled();
-        if ui
-            .add_enabled(
-                available,
-                egui::Checkbox::new(
-                    &mut all,
-                    RichText::new("Аппаратная трассировка лучей")
-                        .strong()
-                        .color(ACCENT),
-                ),
-            )
-            .changed()
-        {
-            self.options.rtx_shadows = all;
-            self.options.rtx_reflections = all;
-            self.options.rtx_gi = all;
-            self.options.rtx_relight = false;
-            if all {
-                self.options.shadows = true;
-                if !self.options.upscale.is_temporal() {
-                    self.options.upscale = UpscaleMode::TaauNative;
-                }
-            }
-        }
-        if !available {
-            hint(ui, "На этом адаптере недоступен Ray Query.");
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .checkbox(&mut self.options.rtx_shadows, "Тени RT")
-                    .changed()
-                    && self.options.rtx_shadows
-                {
-                    self.options.shadows = true;
-                }
-                ui.checkbox(&mut self.options.rtx_reflections, "Отражения");
-                ui.checkbox(&mut self.options.rtx_gi, "Непрямой свет");
-            });
-            ui.checkbox(
-                &mut self.options.rtx_relight,
-                "Пересчитать свет на запечённых поверхностях",
-            );
-        }
-        ui.separator();
-        crate::video::color_controls(ui, &mut self.options);
+        crate::video::graphics(ui, &self.renderer, &mut self.options);
         ui.separator();
         ui.checkbox(&mut self.telemetry, "Статистика рендера   F1");
         let mut full = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));

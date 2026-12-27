@@ -36,6 +36,7 @@ use xsource_renderer::{Options, Renderer, Stats, UpscaleMode};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LeftTab {
+    Map,
     Hierarchy,
     Palette,
 }
@@ -46,6 +47,7 @@ pub enum RightTab {
     Io,
     Materials,
     Scene,
+    Graphics,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,6 +135,8 @@ pub struct StudioApp {
     edit_backup: Option<(Scene, Option<usize>, Vec<usize>)>,
     play_level_changed: bool,
     cursor_locked: bool,
+    editor_grid: bool,
+    pub play_tools: bool,
 
     pub project: Option<(Project, PathBuf)>,
     pub active_level: Option<usize>,
@@ -151,6 +155,7 @@ pub struct StudioApp {
     pub show_right: bool,
     pub show_bottom: bool,
     pub left_tab: LeftTab,
+    pub navigator: crate::terrain_panel::Navigator,
     pub right_tab: RightTab,
     pub bottom_tab: BottomTab,
     pub show_tech_window: bool,
@@ -221,6 +226,7 @@ impl StudioApp {
         }
         let content_items = content.list();
         let uploaded_counts = (scene.meshes.len(), scene.materials.len());
+        let has_world = xsource::wild::Config::from_scene(&scene).is_some();
         let mut app = Self {
             render_state,
             renderer,
@@ -251,6 +257,8 @@ impl StudioApp {
             edit_backup: None,
             play_level_changed: false,
             cursor_locked: false,
+            editor_grid: false,
+            play_tools: false,
             project: None,
             active_level: None,
             project_ui: ProjectUiState::default(),
@@ -263,9 +271,18 @@ impl StudioApp {
             content_search: String::new(),
             show_left: true,
             show_right: true,
-            show_bottom: true,
-            left_tab: LeftTab::Hierarchy,
-            right_tab: RightTab::Object,
+            show_bottom: false,
+            navigator: Default::default(),
+            left_tab: if has_world {
+                LeftTab::Map
+            } else {
+                LeftTab::Hierarchy
+            },
+            right_tab: if has_world {
+                RightTab::Scene
+            } else {
+                RightTab::Object
+            },
             bottom_tab: BottomTab::Console,
             show_tech_window: false,
             palette: PaletteState::default(),
@@ -331,13 +348,21 @@ impl StudioApp {
 
     fn apply_tab_spec(&mut self, spec: &str) {
         for part in spec.split(',') {
+            if matches!(
+                part.trim().to_ascii_lowercase().as_str(),
+                "project" | "console" | "profiler" | "content"
+            ) {
+                self.show_bottom = true;
+            }
             match part.trim().to_ascii_lowercase().as_str() {
+                "map" => self.left_tab = LeftTab::Map,
                 "hierarchy" => self.left_tab = LeftTab::Hierarchy,
                 "palette" => self.left_tab = LeftTab::Palette,
                 "object" => self.right_tab = RightTab::Object,
                 "io" => self.right_tab = RightTab::Io,
                 "materials" => self.right_tab = RightTab::Materials,
                 "scene" => self.right_tab = RightTab::Scene,
+                "graphics" => self.right_tab = RightTab::Graphics,
                 "project" => self.bottom_tab = BottomTab::Project,
                 "content" => self.bottom_tab = BottomTab::Content,
                 "profiler" => self.bottom_tab = BottomTab::Profiler,
@@ -784,6 +809,14 @@ impl StudioApp {
         }
         self.scene = scene;
         self.scene_path = path;
+        self.navigator = Default::default();
+        if xsource::wild::Config::from_scene(&self.scene).is_some() {
+            self.left_tab = LeftTab::Map;
+            self.right_tab = RightTab::Scene;
+        } else {
+            self.left_tab = LeftTab::Hierarchy;
+            self.right_tab = RightTab::Object;
+        }
         self.selected = None;
         self.selection.clear();
         self.options.selected = None;
@@ -1222,6 +1255,7 @@ impl StudioApp {
     }
 
     fn start_play(&mut self, ctx: &egui::Context, from_camera: Option<Camera>) {
+        self.history.commit_drag(false);
         self.anim_preview.playing = false;
         self.edit_backup = Some((self.scene.clone(), self.selected, self.selection.clone()));
         self.play_level_changed = false;
@@ -1237,6 +1271,11 @@ impl StudioApp {
             sim.yaw = cam.yaw;
             sim.pitch = cam.pitch.clamp(-89.0, 89.0);
             sim.player_vel = Vec3::ZERO;
+            if let Some(w) = &sim.wilderness {
+                let p = xsource::sim::units::to_meters(sim.player_pos);
+                let land = w.world.at(p.truncate());
+                sim.noclip = p.z > land.h.max(land.water) + 1.;
+            }
             sim.grounded = false;
         }
         self.profiler.sync_from_sim(&sim);
@@ -1246,7 +1285,9 @@ impl StudioApp {
         }
         self.playing = true;
         self.options.selected = None;
+        self.editor_grid = self.options.grid;
         self.options.grid = false;
+        self.play_tools = false;
         if self.ui_capture.is_none() {
             ctx.send_viewport_cmd(ViewportCommand::CursorGrab(egui::CursorGrab::Locked));
             ctx.send_viewport_cmd(ViewportCommand::CursorVisible(false));
@@ -1266,6 +1307,8 @@ impl StudioApp {
         self.playing = false;
         self.sim = None;
         self.audio_out = None;
+        self.options.grid = self.editor_grid;
+        self.play_tools = false;
         if let Some((backup, sel, selection)) = self.edit_backup.take() {
             self.scene = backup;
             self.selected = sel;
@@ -1296,10 +1339,26 @@ impl StudioApp {
         let Some(sim) = self.sim.as_mut() else {
             return;
         };
+        if self.ui_capture.is_none()
+            && ctx.input(|i| i.key_pressed(Key::Tab))
+            && !ctx.text_edit_focused()
+        {
+            self.play_tools = !self.play_tools;
+            self.cursor_locked = !self.play_tools;
+            ctx.send_viewport_cmd(ViewportCommand::CursorGrab(if self.cursor_locked {
+                egui::CursorGrab::Locked
+            } else {
+                egui::CursorGrab::None
+            }));
+            ctx.send_viewport_cmd(ViewportCommand::CursorVisible(!self.cursor_locked));
+        }
         let mut yaw = sim.yaw;
         let mut pitch = sim.pitch;
         let mut input = PlayerInput::default();
         ctx.input(|i| {
+            if self.play_tools {
+                return;
+            }
             let delta = i.pointer.motion().unwrap_or(i.pointer.delta());
             if delta.length_sq() > 0.0 && self.ui_capture.is_none() {
                 yaw -= delta.x * 0.16;
@@ -1619,11 +1678,14 @@ impl eframe::App for StudioApp {
             .frame(theme::dock_frame(ui.style()))
             .show(ui, |ui| panels::top_bar(self, ui));
 
+        egui::Panel::bottom("workspace_status")
+            .frame(theme::dock_frame(ui.style()).inner_margin(egui::Margin::symmetric(10, 3)))
+            .show(ui, |ui| crate::workspace::status(self, ui));
         let mut show_bottom = self.show_bottom;
         egui::Panel::bottom("bottom_panel")
             .frame(theme::dock_frame(ui.style()))
             .resizable(true)
-            .default_size(195.0)
+            .default_size(152.0)
             .min_size(120.0)
             .show_collapsible(ui, &mut show_bottom, |ui| panels::bottom_panel(self, ui));
         self.show_bottom = show_bottom;
@@ -1632,7 +1694,7 @@ impl eframe::App for StudioApp {
         egui::Panel::left("hierarchy")
             .frame(theme::dock_frame(ui.style()))
             .resizable(true)
-            .default_size(270.0)
+            .default_size(247.0)
             .min_size(190.0)
             .show_collapsible(ui, &mut show_left, |ui| panels::left_panel(self, ui));
         self.show_left = show_left;
@@ -1641,7 +1703,7 @@ impl eframe::App for StudioApp {
         egui::Panel::right("inspector")
             .frame(theme::dock_frame(ui.style()))
             .resizable(true)
-            .default_size(335.0)
+            .default_size(330.0)
             .min_size(240.0)
             .show_collapsible(ui, &mut show_right, |ui| panels::inspector_panel(self, ui));
         self.show_right = show_right;
@@ -1795,3 +1857,6 @@ mod tests {
         assert!(opts.rtx_enabled());
     }
 }
+
+#[cfg(test)]
+mod session_tests;

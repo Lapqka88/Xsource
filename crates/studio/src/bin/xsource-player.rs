@@ -47,6 +47,7 @@ struct Args {
     size: [u32; 2],
     rtx: bool,
     start_paused: bool,
+    defaults: bool,
     telemetry: bool,
     rtx_relight: bool,
     upscale: Option<UpscaleMode>,
@@ -74,6 +75,7 @@ impl Default for Args {
             size: [1440, 900],
             rtx: false,
             start_paused: false,
+            defaults: false,
             telemetry: false,
             rtx_relight: false,
             upscale: None,
@@ -119,6 +121,7 @@ fn parse_args() -> Result<Args> {
             "--mount" => a.mounts.push(value()?.into()),
             "--level" => a.level = Some(value()?),
             "--paused" => a.start_paused = true,
+            "--defaults" => a.defaults = true,
             "--stats" => a.telemetry = true,
             "--rtx" => a.rtx = true,
             "--rtx-relight" => {
@@ -128,7 +131,7 @@ fn parse_args() -> Result<Args> {
             "--upscale" => {
                 let mode = value()?;
                 a.upscale = Some(UpscaleMode::from_cli(&mode).context(
-                    "Используйте --upscale off|native|quality|balanced|performance|ultra",
+                    "Используйте --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra",
                 )?);
             }
             "--ui-capture" => a.ui_capture = Some(value()?.into()),
@@ -156,7 +159,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -445,6 +448,19 @@ impl PlayerApp {
             upscale,
             ..Default::default()
         };
+        if args.ui_capture.is_none() && !args.defaults {
+            video::profile::apply_local(&mut options);
+            if let Some(mode) = args.upscale {
+                options.upscale = mode;
+            }
+            options.normal_maps &= args.normal_maps;
+            if args.rtx {
+                options.rtx_shadows = rtx_on;
+                options.rtx_gi = rtx_on;
+                options.rtx_reflections = rtx_on;
+                options.rtx_relight = rtx_on && args.rtx_relight;
+            }
+        }
         for &(id, value) in &args.controls {
             options.adjust(id, value);
         }

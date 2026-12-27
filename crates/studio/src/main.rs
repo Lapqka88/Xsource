@@ -1,19 +1,23 @@
 mod audio_out;
 mod builder_tools;
 mod capture;
+mod cartography;
 mod commands;
 mod editor;
 mod glass;
 mod graphics_device;
+mod icons;
 mod io_inspector;
 mod palette;
 mod panels;
 mod play_hud;
 mod profiler;
 mod project_ui;
+mod terrain_panel;
 mod theme;
 mod video;
 mod viewport;
+mod workspace;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::{path::PathBuf, time::Instant};
@@ -57,6 +61,14 @@ fn main() -> Result<()> {
         size: [1440, 900],
         ..Default::default()
     };
+    if !std::env::args().skip(1).any(|s| {
+        matches!(
+            s.as_str(),
+            "--render" | "--record" | "--ui-capture" | "--bench" | "--live-bench" | "--defaults"
+        )
+    }) {
+        video::profile::apply_local(&mut a.options);
+    }
     let mut args = std::env::args().skip(1);
     while let Some(s) = args.next() {
         let mut value = || args.next().with_context(|| format!("{s} требует значение"));
@@ -70,6 +82,7 @@ fn main() -> Result<()> {
         match s.as_str() {
             "--mount" => a.mounts.push(value()?.into()),
             "--play" => a.play = true,
+            "--defaults" => {}
             "--coast" => a.coast = true,
             "--camp" => {
                 a.coast = true;
@@ -113,7 +126,7 @@ fn main() -> Result<()> {
             "--upscale" => {
                 let mode = value()?;
                 a.options.upscale = xsource_renderer::UpscaleMode::from_cli(&mode).context(
-                    "Используйте --upscale off|native|quality|balanced|performance|ultra",
+                    "Используйте --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra",
                 )?;
             }
             "--camera" => {
@@ -140,7 +153,7 @@ fn main() -> Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --record КЛИП.mp4 [--duration СЕКУНДЫ]  --live-bench КАДРЫ\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --sharpness ЧИСЛО  --contrast ЧИСЛО  --saturation ЧИСЛО\n  --temperature ЧИСЛО  --tint ЧИСЛО  --gamma ЧИСЛО  --lift ЧИСЛО  --highlights ЧИСЛО\n  --grain ЧИСЛО  --vignette ЧИСЛО  --occlusion ЧИСЛО  --bloom-threshold ЧИСЛО\n  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs hierarchy,object,profiler\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
+                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --record КЛИП.mp4 [--duration СЕКУНДЫ]  --live-bench КАДРЫ\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --sharpness ЧИСЛО  --contrast ЧИСЛО  --saturation ЧИСЛО\n  --temperature ЧИСЛО  --tint ЧИСЛО  --gamma ЧИСЛО  --lift ЧИСЛО  --highlights ЧИСЛО\n  --grain ЧИСЛО  --vignette ЧИСЛО  --occlusion ЧИСЛО  --bloom-threshold ЧИСЛО\n  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs map|hierarchy|palette,object|io|materials|scene|graphics,project|content|profiler|console  --defaults\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());

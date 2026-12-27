@@ -7,6 +7,8 @@ const DEFAULT_LIMIT: usize = 100;
 pub struct SceneSnapshot {
     pub entities: Vec<Entity>,
     pub materials: Vec<Material>,
+    pub name: String,
+    pub fov: f32,
     pub sun: Vec3,
     pub sunlight: f32,
     pub haze: f32,
@@ -31,6 +33,8 @@ impl SceneSnapshot {
         Self {
             entities: scene.entities.clone(),
             materials: scene.materials.clone(),
+            name: scene.name.clone(),
+            fov: scene.camera.fov,
             sun: scene.sun,
             sunlight: scene.sunlight,
             haze: scene.haze,
@@ -47,6 +51,8 @@ impl SceneSnapshot {
     ) {
         scene.entities = self.entities;
         scene.materials = self.materials;
+        scene.name = self.name;
+        scene.camera.fov = self.fov;
         scene.sun = self.sun;
         scene.sunlight = self.sunlight;
         scene.haze = self.haze;
@@ -74,7 +80,7 @@ impl SceneSnapshot {
 pub struct History {
     undo: Vec<(String, SceneSnapshot)>,
     redo: Vec<(String, SceneSnapshot)>,
-    pending_drag: Option<(String, SceneSnapshot)>,
+    pending_drag: Option<(String, SceneSnapshot, bool)>,
     saved_depth: Option<usize>,
     limit: usize,
 }
@@ -97,7 +103,7 @@ impl History {
     }
 
     pub fn push(&mut self, label: impl Into<String>, before: SceneSnapshot) {
-        self.pending_drag = None;
+        self.commit_drag(false);
         // Editing after undo discards the future, including a saved revision
         // in that branch. A matching stack length would otherwise look clean.
         if self
@@ -112,15 +118,41 @@ impl History {
 
     pub fn begin_drag(&mut self, label: impl Into<String>, before: SceneSnapshot) {
         if self.pending_drag.is_none() {
-            self.pending_drag = Some((label.into(), before));
+            self.pending_drag = Some((label.into(), before, false));
         }
     }
 
     pub fn commit_drag(&mut self, changed: bool) {
-        if let Some((label, before)) = self.pending_drag.take()
-            && changed
+        if let Some((label, before, modified)) = self.pending_drag.take()
+            && (changed || modified)
         {
             self.push(label, before);
+        }
+    }
+
+    // Sliders may report a changed value on every frame of a single drag.
+    // Text fields can lose focus without ever modifying the scene.
+    pub fn widget(
+        &mut self,
+        label: &str,
+        before: &SceneSnapshot,
+        start: bool,
+        changed: bool,
+        end: bool,
+    ) {
+        if start {
+            self.commit_drag(false);
+            self.begin_drag(label, before.clone());
+        }
+        if let Some((owner, _, modified)) = &mut self.pending_drag
+            && owner == label
+        {
+            *modified |= changed;
+            if end {
+                self.commit_drag(false);
+            }
+        } else if changed {
+            self.push(label, before.clone());
         }
     }
 
@@ -130,7 +162,7 @@ impl History {
         selected: &mut Option<usize>,
         selection: &mut Vec<usize>,
     ) -> Option<String> {
-        self.pending_drag = None;
+        self.commit_drag(false);
         let (label, prev) = self.undo.pop()?;
         let current = SceneSnapshot::capture(scene, *selected, selection);
         self.redo.push((label.clone(), current));
@@ -144,7 +176,7 @@ impl History {
         selected: &mut Option<usize>,
         selection: &mut Vec<usize>,
     ) -> Option<String> {
-        self.pending_drag = None;
+        self.commit_drag(false);
         let (label, next) = self.redo.pop()?;
         let current = SceneSnapshot::capture(scene, *selected, selection);
         self.push_undo(label.clone(), current);
@@ -160,15 +192,16 @@ impl History {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.saved_depth != Some(self.undo.len())
+        self.pending_drag.as_ref().is_some_and(|p| p.2) || self.saved_depth != Some(self.undo.len())
     }
 
     pub fn mark_saved(&mut self) {
+        self.commit_drag(false);
         self.saved_depth = Some(self.undo.len());
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.pending_drag.as_ref().is_some_and(|p| p.2) || !self.undo.is_empty()
     }
 
     pub fn can_redo(&self) -> bool {
@@ -284,6 +317,35 @@ mod tests {
         );
         assert_eq!(scene.entities[0].pos.x, 0.0);
         assert!(!history.can_undo());
+    }
+
+    #[test]
+    fn editing_many_frames_restores_pose_and_lens_and_ignores_empty_focus() {
+        let mut scene = Scene::empty_level();
+        let initial = SceneSnapshot::capture(&scene, Some(0), &[0]);
+        let mut h = History::default();
+        for i in 0..5 {
+            let before = SceneSnapshot::capture(&scene, Some(0), &[0]);
+            scene.camera.fov += 1.;
+            scene.entities[0].pos.x += 13.;
+            scene.name = "New".to_owned();
+            h.widget("Drag", &before, i == 0, true, i == 4);
+        }
+        let mut selected = None;
+        let mut selection = Vec::new();
+        assert_eq!(
+            h.undo(&mut scene, &mut selected, &mut selection).as_deref(),
+            Some("Drag")
+        );
+        assert_eq!(scene.name, initial.name);
+        assert_eq!(scene.entities[0].pos, initial.entities[0].pos);
+        assert_eq!(scene.camera.fov, initial.fov);
+        h.widget("Name", &initial, true, false, false);
+        h.widget("Name", &initial, false, false, true);
+        assert!(!h.can_undo() && !h.is_dirty() && h.can_redo());
+        h.redo(&mut scene, &mut selected, &mut selection);
+        assert_eq!(scene.camera.fov, initial.fov + 5.);
+        assert_eq!(scene.entities[0].pos.x, initial.entities[0].pos.x + 65.);
     }
 
     #[test]

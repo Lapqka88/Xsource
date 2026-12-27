@@ -3,12 +3,11 @@
 use crate::{
     builder_tools::CameraPreset,
     editor::{AtmospherePreset, BottomTab, ContentFilter, LeftTab, RightTab, StudioApp},
+    icons::{self, Mark, tab},
     io_inspector, palette, profiler, project_ui, theme,
-    viewport::{GizmoSpace, Tool},
 };
 use eframe::egui::{self, Color32, RichText, ScrollArea, Stroke, Ui};
 use xsource::Kind;
-use xsource_renderer::View;
 
 const ALL_KINDS: [Kind; 8] = [
     Kind::World,
@@ -39,6 +38,7 @@ pub fn top_bar(app: &mut StudioApp, ui: &mut Ui) {
     theme::dock(ui);
     let ctx = ui.ctx().clone();
     egui::MenuBar::new().ui(ui, |ui| {
+        crate::workspace::menu_start(ui);
         egui::containers::menu::MenuButton::new("Файл").ui(ui, |ui| {
             if ui.button("Новый уровень").clicked() {
                 app.set_scene(xsource::Scene::empty_level(), None);
@@ -250,196 +250,41 @@ pub fn top_bar(app: &mut StudioApp, ui: &mut Ui) {
             }
         });
 
-        egui::containers::menu::MenuButton::new("Технологии").ui(ui, |ui| {
-            ui.label(RichText::new("Активные подсистемы Xsource:").strong());
-            ui.label("• wgpu PBR + HDR lightmaps + SSAO + FXAA");
-            ui.label("• RTX Ray Query (BLAS/TLAS) + TAAU апскейлинг");
-            ui.label("• Entity I/O VM, скелетная анимация MDL, .vcd, 3D-аудио");
-            ui.label("• Проекты xproject.json, импорт Source 1 (VPK/GMA), xsource-player");
-            ui.separator();
-            if ui.button("Подробнее…").clicked() {
+        egui::containers::menu::MenuButton::new("Справка").ui(ui, |ui| {
+            if ui.button("Движок и оборудование…").clicked() {
                 app.show_tech_window = true;
                 ui.close();
             }
-        });
-    });
-
-    ui.separator();
-    ui.horizontal_wrapped(|ui| {
-        for (tool, label) in [
-            (Tool::Select, "Выбор (Q)"),
-            (Tool::Move, "Перем. (W)"),
-            (Tool::Rotate, "Вращ. (E)"),
-            (Tool::Scale, "Масшт. (R)"),
-        ] {
-            let active = app.gizmo.tool == tool;
-            let btn = egui::Button::new(RichText::new(label).color(if active {
-                Color32::WHITE
-            } else {
-                theme::TEXT_PRIMARY
-            }))
-            .fill(if active {
-                theme::SELECTED
-            } else {
-                theme::BG_ELEVATED
-            });
-            if ui.add_enabled(!app.playing, btn).clicked() {
-                app.gizmo.tool = tool;
-            }
-        }
-
-        let space_label = format!("Оси: {} (L)", app.gizmo.space.short_label());
-        if ui
-            .add_enabled(!app.playing, egui::Button::new(space_label))
-            .on_hover_text("Переключить систему координат гизмо: Мир / Локальная (L)")
-            .clicked()
-        {
-            app.gizmo.space = match app.gizmo.space {
-                GizmoSpace::World => GizmoSpace::Local,
-                GizmoSpace::Local => GizmoSpace::World,
-            };
-        }
-
-        ui.separator();
-        ui.checkbox(&mut app.options.grid, "Сетка");
-        let snap_label = match app.snap_step {
-            Some(v) => format!("Шаг: {v:.0}"),
-            None => "Шаг: Нет".into(),
-        };
-        egui::ComboBox::from_id_salt("snap_combo")
-            .selected_text(snap_label)
-            .width(78.0)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut app.snap_step, None, "Нет");
-                for step in [1.0, 4.0, 8.0, 16.0, 32.0, 64.0] {
-                    ui.selectable_value(&mut app.snap_step, Some(step), format!("{step:.0}"));
-                }
-            });
-
-        let has_sel = !app.selection.is_empty() && !app.playing;
-        if ui
-            .add_enabled(has_sel, egui::Button::new("К полу"))
-            .on_hover_text("Прижать выбранные объекты к полу (End)")
-            .clicked()
-        {
-            app.drop_selected_to_floor();
-        }
-        if ui
-            .add_enabled(has_sel, egui::Button::new("К сетке"))
-            .on_hover_text("Выровнять выбранные объекты по сетке (Ctrl+Shift+G)")
-            .clicked()
-        {
-            app.align_selected_to_grid();
-        }
-
-        ui.separator();
-        let play_btn = if app.playing {
-            egui::Button::new(RichText::new("Стоп (Esc)").strong().color(Color32::WHITE))
-                .fill(theme::STOP_RED)
-        } else {
-            egui::Button::new(RichText::new("Играть (F5)").strong().color(Color32::WHITE))
-                .fill(theme::PLAY_GREEN)
-        };
-        if ui.add(play_btn).clicked() {
-            app.toggle_play(&ctx);
-        }
-        if !app.playing
-            && ui
-                .button(RichText::new("Отсюда").color(Color32::WHITE))
-                .on_hover_text("Запустить игру из текущей позиции камеры редактора (Shift+F5)")
-                .clicked()
-        {
-            app.start_play_from_camera(&ctx);
-        }
-
-        ui.separator();
-        egui::containers::menu::MenuButton::new("Камера").ui(ui, |ui| {
-            ui.label(RichText::new("Вид вьюпорта").strong());
-            for (preset, title) in CameraPreset::ALL {
-                if ui.button(title).clicked() {
-                    app.apply_camera_preset(preset);
-                    ui.close();
-                }
-            }
-            ui.separator();
-            ui.label(
-                RichText::new("Скорость полёта (ПКМ + WASD)")
-                    .small()
-                    .color(theme::TEXT_MUTED),
-            );
-            ui.add(egui::Slider::new(&mut app.fly_speed, 40.0..=3000.0).text("ед/с"));
-        });
-
-        egui::containers::menu::MenuButton::new("Отладка").ui(ui, |ui| {
-            ui.checkbox(&mut app.overlays.show_io_links, "Связи I/O в 3D");
-            ui.checkbox(&mut app.overlays.show_bounds, "Границы (AABB)");
-            ui.checkbox(&mut app.overlays.hide_helpers, "Скрыть триггеры / маркеры");
-            ui.checkbox(&mut app.overlays.show_stats, "Статистика во вьюпорте");
-            ui.separator();
             if ui.button("Открыть профайлер").clicked() {
                 app.show_bottom = true;
                 app.bottom_tab = BottomTab::Profiler;
                 ui.close();
             }
         });
-
-        ui.separator();
-        let view_label = match app.options.view {
-            View::Lit => "Освещение",
-            View::Albedo => "Альбедо",
-            View::Normal => "Нормали",
-            View::Lighting => "Свет",
-        };
-        egui::ComboBox::from_id_salt("view_mode")
-            .selected_text(view_label)
-            .width(96.0)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut app.options.view, View::Lit, "Освещение");
-                ui.selectable_value(&mut app.options.view, View::Albedo, "Альбедо");
-                ui.selectable_value(&mut app.options.view, View::Normal, "Нормали");
-                ui.selectable_value(&mut app.options.view, View::Lighting, "Свет");
-            });
-        ui.toggle_value(&mut app.options.shadows, "Тени");
-        ui.toggle_value(&mut app.options.ao, "AO");
-        ui.toggle_value(&mut app.options.aa, "AA");
-        let rt_avail = app.renderer.capabilities().ray_tracing;
-        let mut rtx_on = app.options.rtx_enabled() && rt_avail;
-        let rtx_btn = ui
-            .add_enabled(
-                rt_avail,
-                egui::Button::new(RichText::new("RTX").strong().color(if rtx_on {
-                    Color32::WHITE
-                } else {
-                    theme::TEXT_PRIMARY
-                }))
-                .fill(if rtx_on {
-                    theme::SELECTED
-                } else {
-                    theme::BG_ELEVATED
-                }),
-            )
-            .on_disabled_hover_text("Адаптер не поддерживает wgpu Ray Query");
-        if rtx_btn.clicked() {
-            rtx_on = !rtx_on;
-            app.options.rtx_shadows = rtx_on;
-            app.options.rtx_reflections = rtx_on;
-            app.options.rtx_gi = rtx_on;
-            if rtx_on && app.options.upscale == xsource_renderer::UpscaleMode::Off {
-                app.options.upscale = xsource_renderer::UpscaleMode::TaauNative;
-            }
-        }
+        crate::workspace::menu_end(app, ui);
     });
+    ui.separator();
+    crate::workspace::tools(app, ui);
 }
 
 pub fn left_panel(app: &mut StudioApp, ui: &mut Ui) {
     theme::dock(ui);
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut app.left_tab, LeftTab::Hierarchy, "Иерархия");
-        ui.selectable_value(&mut app.left_tab, LeftTab::Palette, "Палитра");
+    let config = xsource::wild::Config::from_scene(&app.scene);
+    if config.is_none() && app.left_tab == LeftTab::Map {
+        app.left_tab = LeftTab::Hierarchy;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.;
+        ui.spacing_mut().button_padding.x = 5.;
+        if config.is_some() {
+            tab(ui, &mut app.left_tab, LeftTab::Map, "Карта");
+        }
+        tab(ui, &mut app.left_tab, LeftTab::Hierarchy, "Иерархия");
+        tab(ui, &mut app.left_tab, LeftTab::Palette, "Палитра");
         if app.left_tab == LeftTab::Hierarchy {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_enabled_ui(!app.playing, |ui| {
-                    egui::containers::menu::MenuButton::new("+ Создать").ui(ui, |ui| {
+                    egui::containers::menu::MenuButton::new("+").ui(ui, |ui| {
                         palette::create_menu_items(app, ui);
                     });
                 });
@@ -449,17 +294,26 @@ pub fn left_panel(app: &mut StudioApp, ui: &mut Ui) {
     ui.separator();
 
     match app.left_tab {
+        LeftTab::Map => {
+            if let Some(c) = config {
+                crate::terrain_panel::show(app, ui, c);
+            }
+        }
         LeftTab::Hierarchy => hierarchy_tab(app, ui),
         LeftTab::Palette => palette::palette_panel(app, ui),
     }
 }
 
 fn hierarchy_tab(app: &mut StudioApp, ui: &mut Ui) {
-    ui.add(
-        egui::TextEdit::singleline(&mut app.hierarchy_search)
-            .hint_text("Поиск объекта…")
-            .desired_width(f32::INFINITY),
-    );
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(20., 24.), egui::Sense::hover());
+        icons::paint(ui.painter(), r.center(), Mark::Search, theme::TEXT_MUTED);
+        ui.add(
+            egui::TextEdit::singleline(&mut app.hierarchy_search)
+                .hint_text("Найти объект")
+                .desired_width(f32::INFINITY),
+        );
+    });
     let filter_label = app.hierarchy_filter.map_or("Все типы", Kind::title);
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt("hierarchy_filter")
@@ -480,7 +334,7 @@ fn hierarchy_tab(app: &mut StudioApp, ui: &mut Ui) {
     });
     ui.separator();
 
-    let query = app.hierarchy_search.to_ascii_lowercase();
+    let query = app.hierarchy_search.trim().to_lowercase();
     let filter = app.hierarchy_filter;
     let visible_order: Vec<usize> = app
         .scene
@@ -494,13 +348,13 @@ fn hierarchy_tab(app: &mut StudioApp, ui: &mut Ui) {
                 return false;
             }
             if !query.is_empty()
-                && !e.name.to_ascii_lowercase().contains(&query)
+                && !e.name.to_lowercase().contains(&query)
                 && !e
                     .property("classname")
-                    .is_some_and(|c| c.to_ascii_lowercase().contains(&query))
+                    .is_some_and(|c| c.to_lowercase().contains(&query))
                 && !e
                     .property("targetname")
-                    .is_some_and(|t| t.to_ascii_lowercase().contains(&query))
+                    .is_some_and(|t| t.to_lowercase().contains(&query))
             {
                 return false;
             }
@@ -514,49 +368,121 @@ fn hierarchy_tab(app: &mut StudioApp, ui: &mut Ui) {
     let mut double_focus = None;
     let mut toggle_vis = None;
 
+    if visible_order.is_empty() {
+        ui.add_space(12.);
+        ui.label(RichText::new("Объектов не найдено").color(theme::TEXT_MUTED));
+        if ui.button("Сбросить фильтры").clicked() {
+            app.hierarchy_search.clear();
+            app.hierarchy_filter = None;
+        }
+        return;
+    }
+    ui.spacing_mut().item_spacing.y = 1.;
     ScrollArea::vertical()
         .id_salt("hierarchy_scroll")
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for &idx in &visible_order {
+        .show_rows(ui, 27., visible_order.len(), |ui, range| {
+            for &idx in &visible_order[range] {
                 let e = &app.scene.entities[idx];
                 let selected = app.is_selected(idx);
-                ui.horizontal(|ui| {
-                    let (dot_rect, dot_resp) =
-                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
-                    let dot_center = dot_rect.center();
-                    if e.hidden {
-                        ui.painter().circle_stroke(
-                            dot_center,
-                            3.5,
-                            egui::Stroke::new(1.2, theme::TEXT_MUTED),
-                        );
-                    } else {
-                        ui.painter()
-                            .circle_filled(dot_center, 3.8, theme::TEXT_PRIMARY);
-                    }
-                    if dot_resp
-                        .on_hover_text(if e.hidden {
-                            "Показать"
-                        } else {
-                            "Скрыть"
-                        })
-                        .clicked()
-                    {
-                        toggle_vis = Some(idx);
-                    }
-                    ui.colored_label(
-                        theme::kind_color(e.kind),
-                        RichText::new(format!("[{}]", theme::kind_tag(e.kind))).monospace(),
-                    );
-                    let resp = ui.selectable_label(selected, &e.name);
-                    if resp.clicked() {
-                        click_select = Some((idx, mods.command, mods.shift));
-                    }
-                    if resp.double_clicked() {
-                        double_focus = Some(idx);
-                    }
+                let (r, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width() - 5., 27.),
+                    egui::Sense::hover(),
+                );
+                let mut name_rect = r;
+                name_rect.max.x -= 27.;
+                let mut vis_rect = r;
+                vis_rect.min.x = name_rect.max.x;
+                let name = ui.interact(
+                    name_rect,
+                    ui.make_persistent_id(("object", idx)),
+                    egui::Sense::click(),
+                );
+                name.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, true, selected, &e.name)
                 });
+                let vis = ui.interact(
+                    vis_rect,
+                    ui.make_persistent_id(("visible", idx)),
+                    egui::Sense::click(),
+                );
+                let p = ui.painter();
+                if selected || name.hovered() || vis.hovered() {
+                    p.rect_filled(
+                        r,
+                        4.,
+                        if selected {
+                            theme::SELECTED
+                        } else {
+                            theme::BG_ELEVATED
+                        },
+                    );
+                }
+                if selected {
+                    p.vline(
+                        r.left() + 1.,
+                        r.top() + 4. ..=r.bottom() - 4.,
+                        Stroke::new(2., theme::ACCENT),
+                    );
+                }
+                let muted = theme::TEXT_MUTED;
+                icons::paint(
+                    p,
+                    r.left_center() + egui::vec2(16., 0.),
+                    icons::object(e.kind),
+                    if e.hidden {
+                        muted
+                    } else {
+                        theme::kind_color(e.kind)
+                    },
+                );
+                let text = p.with_clip_rect(p.clip_rect().intersect(name_rect));
+                text.text(
+                    r.left_center() + egui::vec2(33., 0.),
+                    egui::Align2::LEFT_CENTER,
+                    &e.name,
+                    egui::FontId::proportional(13.5),
+                    if e.hidden {
+                        muted
+                    } else if selected {
+                        theme::ACCENT
+                    } else {
+                        theme::TEXT_PRIMARY
+                    },
+                );
+                icons::paint(
+                    p,
+                    vis_rect.center(),
+                    if e.hidden { Mark::Hidden } else { Mark::Eye },
+                    if vis.hovered() {
+                        theme::ACCENT
+                    } else if selected || e.hidden {
+                        muted
+                    } else {
+                        muted.gamma_multiply(0.52)
+                    },
+                );
+                if vis
+                    .on_hover_text(if e.hidden {
+                        "Показать"
+                    } else {
+                        "Скрыть"
+                    })
+                    .clicked()
+                {
+                    toggle_vis = Some(idx);
+                }
+                if name.clicked() {
+                    click_select = Some((idx, mods.command, mods.shift));
+                }
+                if name.double_clicked() {
+                    double_focus = Some(idx);
+                }
+                name.on_hover_text(format!(
+                    "{}  ·  {}\nДвойной щелчок — фокус",
+                    e.kind.title(),
+                    e.name
+                ));
             }
         });
 
@@ -587,21 +513,34 @@ fn hierarchy_tab(app: &mut StudioApp, ui: &mut Ui) {
 pub fn inspector_panel(app: &mut StudioApp, ui: &mut Ui) {
     theme::dock(ui);
     ui.horizontal_wrapped(|ui| {
-        ui.selectable_value(&mut app.right_tab, RightTab::Object, "Объект");
-        ui.selectable_value(&mut app.right_tab, RightTab::Io, "Связи I/O");
-        ui.selectable_value(&mut app.right_tab, RightTab::Materials, "Материалы");
-        ui.selectable_value(&mut app.right_tab, RightTab::Scene, "Сцена");
+        ui.spacing_mut().button_padding.x = 5.;
+        ui.spacing_mut().item_spacing.x = 3.;
+        tab(ui, &mut app.right_tab, RightTab::Object, "Объект");
+        tab(ui, &mut app.right_tab, RightTab::Io, "Связи");
+        tab(ui, &mut app.right_tab, RightTab::Materials, "Материалы");
+        tab(ui, &mut app.right_tab, RightTab::Scene, "Сцена");
+        if icons::action(
+            ui,
+            Mark::Settings,
+            "",
+            app.right_tab == RightTab::Graphics,
+            "Графика",
+        )
+        .clicked()
+        {
+            app.right_tab = RightTab::Graphics;
+        }
     });
     ui.separator();
-
     ScrollArea::vertical()
-        .id_salt("inspector_scroll")
+        .id_salt(("inspector_scroll", app.right_tab as u8))
         .auto_shrink([false, false])
         .show(ui, |ui| match app.right_tab {
             RightTab::Object => inspector_object(app, ui),
             RightTab::Io => io_inspector::io_inspector_ui(app, ui),
             RightTab::Materials => inspector_materials(app, ui),
             RightTab::Scene => inspector_scene(app, ui),
+            RightTab::Graphics => crate::video::graphics(ui, &app.renderer, &mut app.options),
         });
 }
 
@@ -677,14 +616,29 @@ fn inspector_object(app: &mut StudioApp, ui: &mut Ui) {
     let mesh_id_opt = app.scene.entities[idx].mesh;
     let e = &mut app.scene.entities[idx];
 
-    ui.label(RichText::new("Имя").small().color(theme::TEXT_MUTED));
-    let name_resp = ui.text_edit_singleline(&mut e.name);
-    if name_resp.gained_focus() {
-        app.history.begin_drag("Переименование", snap.clone());
-    }
-    if name_resp.lost_focus() {
-        app.history.commit_drag(true);
-    }
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(20., 24.), egui::Sense::hover());
+        icons::paint(
+            ui.painter(),
+            r.center(),
+            icons::object(e.kind),
+            theme::kind_color(e.kind),
+        );
+        ui.strong(e.kind.title());
+        ui.small(format!("  #{idx}"));
+    });
+    let name_resp = ui.add(
+        egui::TextEdit::singleline(&mut e.name)
+            .desired_width(f32::INFINITY)
+            .hint_text("Имя объекта"),
+    );
+    app.history.widget(
+        "Переименование",
+        &snap,
+        name_resp.gained_focus(),
+        name_resp.changed(),
+        name_resp.lost_focus(),
+    );
 
     ui.horizontal(|ui| {
         ui.label("Тип:");
@@ -709,7 +663,7 @@ fn inspector_object(app: &mut StudioApp, ui: &mut Ui) {
     });
 
     ui.separator();
-    ui.strong("Трансформ (Hammer)");
+    ui.strong("Трансформация");
     let (s, st, c) = vec3_editor(ui, "Позиция", &mut e.pos, 1.0, None);
     drag_started |= s;
     drag_stopped |= st;
@@ -814,14 +768,13 @@ fn inspector_object(app: &mut StudioApp, ui: &mut Ui) {
         _ => {}
     }
 
-    if drag_started {
-        app.history.begin_drag("Изменение объекта", snap.clone());
-    }
-    if drag_stopped {
-        app.history.commit_drag(true);
-    } else if discrete_change || (drag_changed && !drag_started) {
-        app.history.push("Изменение объекта", snap.clone());
-    }
+    app.history.widget(
+        "Изменение объекта",
+        &snap,
+        drag_started,
+        drag_changed || discrete_change,
+        drag_stopped,
+    );
 
     if action_drop {
         app.drop_selected_to_floor();
@@ -1084,6 +1037,7 @@ fn vec3_editor(
     let mut stopped = false;
     let mut changed = false;
     ui.horizontal(|ui| {
+        let column = ((ui.available_width() - ui.spacing().item_spacing.x * 2.) / 3.).floor();
         for (axis, prefix, color) in [
             (0, "X ", Color32::from_rgb(0xe0, 0x6c, 0x6c)),
             (1, "Y ", Color32::from_rgb(0x6c, 0xc8, 0x82)),
@@ -1095,8 +1049,12 @@ fn vec3_editor(
             if let Some(m) = min {
                 dv = dv.range(m..=100_000.0);
             }
-            ui.colored_label(color, "");
-            let r = ui.add(dv);
+            let r = ui.add_sized([column, 25.], dv);
+            ui.painter().vline(
+                r.rect.left() + 1.,
+                r.rect.top() + 4. ..=r.rect.bottom() - 4.,
+                Stroke::new(2., color),
+            );
             started |= r.drag_started();
             stopped |= r.drag_stopped();
             changed |= r.changed();
@@ -1128,13 +1086,13 @@ fn inspector_materials(app: &mut StudioApp, ui: &mut Ui) {
     });
     ui.separator();
 
-    let query = app.material_search.to_ascii_lowercase();
+    let query = app.material_search.to_lowercase();
     ScrollArea::vertical()
         .id_salt("materials_list")
         .max_height(180.0)
         .show(ui, |ui| {
             for (i, m) in app.scene.materials.iter().enumerate() {
-                if !query.is_empty() && !m.name.to_ascii_lowercase().contains(&query) {
+                if !query.is_empty() && !m.name.to_lowercase().contains(&query) {
                     continue;
                 }
                 if ui
@@ -1157,6 +1115,7 @@ fn inspector_materials(app: &mut StudioApp, ui: &mut Ui) {
     ui.add_enabled_ui(!app.playing, |ui| {
         ui.label(RichText::new("Название").small().color(theme::TEXT_MUTED));
         let nr = ui.text_edit_singleline(&mut m.name);
+        discrete |= nr.changed();
         if nr.gained_focus() {
             drag_started = true;
         }
@@ -1178,6 +1137,7 @@ fn inspector_materials(app: &mut StudioApp, ui: &mut Ui) {
         ] {
             drag_started |= r.drag_started();
             drag_stopped |= r.drag_stopped();
+            discrete |= r.changed();
         }
         let style_name = MATERIAL_STYLES
             .iter()
@@ -1212,23 +1172,34 @@ fn inspector_materials(app: &mut StudioApp, ui: &mut Ui) {
             );
         }
     });
-    if drag_started {
-        app.history.begin_drag("Правка материала", snap.clone());
-    }
-    if drag_stopped {
-        app.history.commit_drag(true);
-    } else if discrete {
-        app.history.push("Правка материала", snap);
-    }
+    app.history.widget(
+        "Правка материала",
+        &snap,
+        drag_started,
+        discrete,
+        drag_stopped,
+    );
 }
 
 fn inspector_scene(app: &mut StudioApp, ui: &mut Ui) {
+    crate::workspace::terrain(app, ui);
     ui.label(
         RichText::new("Название уровня")
             .small()
             .color(theme::TEXT_MUTED),
     );
-    ui.text_edit_singleline(&mut app.scene.name);
+    let snap = app.capture_snapshot();
+    let name = ui.add_enabled(
+        !app.playing,
+        egui::TextEdit::singleline(&mut app.scene.name).desired_width(f32::INFINITY),
+    );
+    app.history.widget(
+        "Название уровня",
+        &snap,
+        name.gained_focus(),
+        name.changed(),
+        name.lost_focus(),
+    );
     ui.separator();
 
     ui.strong("Пресеты атмосферы");
@@ -1249,7 +1220,6 @@ fn inspector_scene(app: &mut StudioApp, ui: &mut Ui) {
 
     ui.separator();
     ui.strong("Солнце и атмосфера");
-    let snap = app.capture_snapshot();
     let dir = app.scene.sun.try_normalize().unwrap_or(xsource::Vec3::Z);
     let mut elev = dir.z.asin().to_degrees();
     let mut azim = dir.y.atan2(dir.x).to_degrees();
@@ -1267,76 +1237,48 @@ fn inspector_scene(app: &mut StudioApp, ui: &mut Ui) {
     }
     let r3 = ui.add(egui::Slider::new(&mut app.scene.sunlight, 0.0..=6.0).text("Сила солнца"));
     let r4 = ui.add(egui::Slider::new(&mut app.scene.haze, 0.0..=0.001).text("Дымка"));
-    if r1.drag_started() || r2.drag_started() || r3.drag_started() || r4.drag_started() {
-        app.history.begin_drag("Настройка атмосферы", snap);
-    }
-    if r1.drag_stopped() || r2.drag_stopped() || r3.drag_stopped() || r4.drag_stopped() {
-        app.history.commit_drag(true);
+    if !app.playing {
+        let controls = [r1, r2, r3, r4];
+        app.history.widget(
+            "Настройка атмосферы",
+            &snap,
+            controls.iter().any(|r| r.drag_started()),
+            controls.iter().any(|r| r.changed()),
+            controls.iter().any(|r| r.drag_stopped()),
+        );
     }
 
     ui.separator();
-    ui.strong("Камера и рендер");
-    ui.add(egui::Slider::new(&mut app.scene.camera.fov, 30.0..=120.0).text("FOV °"));
+    ui.strong("Камера");
+    let r = ui.add(
+        egui::Slider::new(&mut app.scene.camera.fov, 30.0..=120.0)
+            .text("Поле зрения")
+            .suffix("°"),
+    );
+    if !app.playing {
+        app.history.widget(
+            "Поле зрения",
+            &snap,
+            r.drag_started(),
+            r.changed(),
+            r.drag_stopped(),
+        );
+    }
     ui.add(egui::Slider::new(&mut app.fly_speed, 40.0..=3000.0).text("Скорость полёта"));
     ui.checkbox(&mut app.options.flashlight, "Фонарь камеры");
-    ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut app.options.shadows, "Тени");
-        ui.checkbox(&mut app.options.ao, "SSAO");
-        ui.checkbox(&mut app.options.normal_maps, "Карты нормалей");
-        ui.checkbox(&mut app.options.aa, "FXAA");
-        ui.checkbox(&mut app.options.grid, "Сетка");
-    });
-
-    ui.separator();
-    ui.strong("RTX Ray Tracing (wgpu Ray Query)");
-    let rt_avail = app.renderer.capabilities().ray_tracing;
-    if !rt_avail {
-        ui.label(
-            RichText::new("Недоступно на текущем адаптере — используется растеризация.")
-                .small()
-                .color(theme::TEXT_MUTED),
-        );
+    if icons::action(
+        ui,
+        Mark::Lens,
+        "Графика и цвет",
+        false,
+        "Открыть настройки изображения",
+    )
+    .clicked()
+    {
+        app.right_tab = RightTab::Graphics;
     }
-    ui.add_enabled_ui(rt_avail, |ui| {
-        ui.checkbox(
-            &mut app.options.rtx_shadows,
-            "RTX Тени (мягкое солнце + лампы)",
-        );
-        ui.checkbox(&mut app.options.rtx_reflections, "RTX Отражения");
-        ui.checkbox(&mut app.options.rtx_gi, "RTX GI (непрямой свет / RTAO)");
-        ui.checkbox(&mut app.options.rtx_relight, "RTX Релайт (замена lightmap)");
-    });
-
     ui.separator();
-    ui.strong("Апскейлинг и DLSS");
-    egui::ComboBox::from_id_salt("upscale_mode_combo")
-        .selected_text(app.options.upscale.title())
-        .width(ui.available_width())
-        .show_ui(ui, |ui| {
-            for mode in xsource_renderer::UpscaleMode::ALL {
-                ui.selectable_value(&mut app.options.upscale, mode, mode.title());
-            }
-        });
-    let in_sz = app.renderer.internal_size();
-    let out_sz = app.renderer.output_size();
-    ui.label(
-        RichText::new(format!(
-            "Разрешение: {}x{} -> {}x{}",
-            in_sz[0], in_sz[1], out_sz[0], out_sz[1]
-        ))
-        .small()
-        .color(theme::TEXT_MUTED),
-    );
-    ui.label(
-        RichText::new(&app.renderer.capabilities().dlss.summary)
-            .small()
-            .color(theme::TEXT_MUTED),
-    );
-
-    ui.separator();
-    crate::video::color_controls(ui, &mut app.options);
-    ui.separator();
-    ui.strong("Оборудование и сводка");
+    ui.strong("Сводка сцены");
     let info = app.render_state.adapter.get_info();
     ui.label(format!("GPU: {}", info.name));
     ui.label(format!("Бэкенд: {:?}", info.backend));
@@ -1355,18 +1297,6 @@ fn inspector_scene(app: &mut StudioApp, ui: &mut Ui) {
 
 pub fn bottom_panel(app: &mut StudioApp, ui: &mut Ui) {
     theme::dock(ui);
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut app.bottom_tab, BottomTab::Project, "Проект");
-        ui.selectable_value(
-            &mut app.bottom_tab,
-            BottomTab::Content,
-            "Контент Source / VPK",
-        );
-        ui.selectable_value(&mut app.bottom_tab, BottomTab::Profiler, "Профайлер");
-        ui.selectable_value(&mut app.bottom_tab, BottomTab::Console, "Консоль");
-    });
-    ui.separator();
-
     match app.bottom_tab {
         BottomTab::Project => project_ui::project_tab(app, ui),
         BottomTab::Content => content_tab(app, ui),
@@ -1463,7 +1393,7 @@ fn content_tab(app: &mut StudioApp, ui: &mut Ui) {
                 if !matches_filter {
                     continue;
                 }
-                if !query.is_empty() && !item.to_ascii_lowercase().contains(&query) {
+                if !query.is_empty() && !item.to_lowercase().contains(&query) {
                     continue;
                 }
                 shown += 1;
@@ -1568,7 +1498,7 @@ pub fn tech_window(app: &mut StudioApp, ctx: &egui::Context) {
             ));
             ui.label(format!(
                 "• Апскейлер: {} | {}",
-                app.options.upscale.title(),
+                app.renderer.active_upscale().title(),
                 app.renderer.capabilities().dlss.summary
             ));
             ui.label("• Source 1 Entity I/O VM, скелетная анимация MDL, .vcd, 3D-аудио");
