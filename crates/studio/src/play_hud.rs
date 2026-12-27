@@ -198,6 +198,101 @@ fn draw_materials(p: &Painter, view: Rect, scene: &Scene, camp: &xsource::lab::C
 }
 
 /// Renders the full in-game HUD overlay (fade, crosshair, HEV health bar, captions, prompts, controls).
+fn wild_hud(p: &Painter, view: Rect, sim: &Simulation, w: &xsource::sim::Wilderness) {
+    use xsource::{sim::units::to_meters, wild::Species};
+    let c = view.center();
+    let feet = to_meters(sim.player_pos);
+    let sample = w.world.at(feet.truncate());
+    let icon = if w.focus.is_some() {
+        VITAL
+    } else {
+        Color32::from_white_alpha(187)
+    };
+    p.circle_filled(c, 2.1, Color32::from_black_alpha(88));
+    p.circle_stroke(c, 2.1, Stroke::new(0.95, icon));
+    if w.swing > 0. {
+        let d = egui::vec2(4., 4.) * (1. + w.swing);
+        p.line_segment([c - d, c + d], Stroke::new(w.swing * 1.6, icon));
+    }
+    let position = Pos2::new(c.x, view.bottom() - 47.);
+    if w.help {
+        let state = if sim.noclip {
+            "Полёт"
+        } else if w.swimming {
+            "В воде"
+        } else {
+            "Пешком"
+        };
+        let title = format!(
+            "{}    •    {}    •    {}    •    {:.1} м/с",
+            sample.biome(),
+            state,
+            w.weather.label(),
+            w.wind.length()
+        );
+        let info = format!(
+            "№ {}    Высота {:.1} м    Тел рядом {}    Перемещено {}",
+            w.world.config.seed,
+            feet.z,
+            w.resident_objects(),
+            w.moved.len()
+        );
+        let lines = format!(
+            "{title}\n{info}\n1 Роща     2 Ручей     3 Поляна     4 Пляж     5 Перевал     6 Снег     7 Панорама\nV Полёт     Shift Быстрее     Пробел Вверх     Ctrl Вниз\nПКМ Рубить     Е Взять     Q Бросить     СКМ Толкнуть     G Сила\nT Погода     J Порывы ветра     L Солнце     H Скрыть"
+        );
+        draw_badge_centered(p, position - egui::vec2(0., 51.), &lines, BORDER_HUD);
+        return;
+    }
+    if w.message_time > 0. {
+        draw_badge_centered(p, position, &w.message, BORDER_HUD);
+    } else if let Some(o) = w.held.and_then(|id| w.moved.get(&id)) {
+        draw_badge_centered(
+            p,
+            position,
+            &format!(
+                "{}   {:.1} кг     Е   Отпустить      Q   Бросить",
+                o.source.kind.name(),
+                o.source.mass_kg()
+            ),
+            BORDER_HUD,
+        );
+    } else if let Some(o) = w.focus
+        && w.distance < 3.8
+    {
+        let prompt = if o.kind.tree() && !w.moved.contains_key(&o.id) {
+            let done = w.cuts.get(&o.id).copied().unwrap_or_default();
+            if w.distance > 2.75 {
+                format!("{:.1} м", o.height)
+            } else if done > 0. {
+                format!("ПКМ   Рубить    {:.0}%", done * 100.)
+            } else {
+                "ПКМ   Рубить".into()
+            }
+        } else if matches!(o.kind, Species::Shrub | Species::Stump) {
+            "".to_owned()
+        } else if o.mass_kg() <= 36. || w.strong {
+            "Е   Взять".to_owned()
+        } else {
+            "G   Усилить захват".to_owned()
+        };
+        if !prompt.is_empty() {
+            draw_badge_centered(
+                p,
+                position,
+                &format!("{}   {:.1} кг     {prompt}", o.kind.name(), o.mass_kg()),
+                BORDER_HUD,
+            );
+        }
+    } else if sim.time < 6. {
+        draw_badge_centered(
+            p,
+            position,
+            "1–7   Места      V   Полёт      H   Управление",
+            BORDER_HUD,
+        );
+    }
+}
+
 pub fn draw_play_hud(
     painter: &Painter,
     rect: Rect,
@@ -208,6 +303,15 @@ pub fn draw_play_hud(
     show_subtitles: bool,
 ) {
     let c = rect.center();
+    if let Some(s) = sim
+        && let Some(w) = &s.wilderness
+        && s.health > 0.
+    {
+        if !paused {
+            wild_hud(painter, rect, s, w);
+        }
+        return;
+    }
     if let Some(coast) = sim.and_then(|s| s.coast.as_ref()) {
         let hand = &coast.hand;
         if !paused {

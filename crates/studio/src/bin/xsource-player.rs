@@ -26,8 +26,11 @@ use xsource::{
 };
 use xsource_renderer::{Options, Renderer, Stats, UpscaleMode};
 
+#[path = "../terrain_args.rs"]
+mod terrain_args;
 #[derive(Clone)]
 struct Args {
+    terrain: terrain_args::TerrainArgs,
     coast: bool,
     camp: bool,
     game: Option<xsource::sim::BeachGame>,
@@ -53,6 +56,7 @@ struct Args {
 impl Default for Args {
     fn default() -> Self {
         Self {
+            terrain: Default::default(),
             coast: false,
             camp: false,
             game: None,
@@ -85,6 +89,9 @@ fn parse_args() -> Result<Args> {
             iter.next()
                 .with_context(|| format!("{arg} требует значение"))
         };
+        if a.terrain.parse(&arg, &mut value)? {
+            continue;
+        }
         match arg.as_str() {
             "--coast" => a.coast = true,
             "--camp" => {
@@ -139,7 +146,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista] [--sun 34]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -201,6 +208,15 @@ type LoadedProject = (Project, PathBuf);
 
 fn discover_initial(args: &Args) -> Result<(Option<LoadedProject>, Scene, usize, Vec<String>)> {
     let mut mounted_maps = Vec::new();
+    if args.terrain.enabled {
+        return Ok((
+            None,
+            args.terrain
+                .generate(args.coast || args.target.is_some() || args.level.is_some())?,
+            0,
+            mounted_maps,
+        ));
+    }
     if args.coast {
         ensure!(
             args.target.is_none() && args.level.is_none(),
@@ -382,7 +398,8 @@ impl PlayerApp {
             .as_ref()
             .map(|(p, _)| p.settings)
             .unwrap_or_default();
-        let beach = xsource::coast::is_beach(&scene);
+        let beach =
+            xsource::coast::is_beach(&scene) || xsource::wild::Config::from_scene(&scene).is_some();
         if project.is_none() && beach {
             settings.fov = scene.camera.fov;
         }
@@ -787,7 +804,8 @@ impl eframe::App for PlayerApp {
                 &self.scene,
                 &cam,
                 self.options,
-                (!self.fixed_capture || self.sim.coast.is_some()).then_some(&self.sim),
+                (!self.fixed_capture || self.sim.coast.is_some() || self.sim.wilderness.is_some())
+                    .then_some(&self.sim),
             );
 
             let painter = ui.painter_at(rect);
@@ -898,8 +916,11 @@ fn main() -> Result<()> {
     }
     ensure!(
         (!args.surge && args.sun.is_none() && args.game.is_none())
-            || xsource::coast::is_beach(&scene),
-        "Для --game, --sun и --surge нужна сцена берега"
+            || xsource::coast::is_beach(&scene)
+            || !args.surge
+                && args.game.is_none()
+                && xsource::wild::Config::from_scene(&scene).is_some(),
+        "Для --game и --surge нужна сцена берега, --sun работает и в долине"
     );
     if let Some(angle) = args.sun {
         xsource::coast::daylight(&mut scene, angle);

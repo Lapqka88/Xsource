@@ -2,7 +2,7 @@
 //! intact while sampling their refraction and reflection on a displaced grid.
 mod lab;
 mod particles;
-mod scans;
+pub(crate) mod scans;
 use super::{
     Buffer, Camera, DEPTH, Device, Format, HDR, MOTION, Mat4, Options, Queue, RenderPipeline,
     RenderScene, Res, Stats, Targets, TextureView, Vec3, color_clear, depth, geometry, pipeline,

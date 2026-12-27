@@ -23,7 +23,42 @@ fn pack_path() -> Option<PathBuf> {
         })
 }
 
-fn textures(device: &Device, side: u32, layers: u32) -> [Texture; 3] {
+pub(crate) fn upload_plane(
+    queue: &Queue,
+    texture: &Texture,
+    layer: u32,
+    mip: u32,
+    side: u32,
+    data: &[u8],
+) {
+    let row = side.div_ceil(4) * 16;
+    // A 1×1 or 2×2 BC mip occupies one full physical block.
+    let width = side.max(4);
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: mip,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: layer,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(row),
+            rows_per_image: None,
+        },
+        wgpu::Extent3d {
+            width,
+            height: width,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+pub(crate) fn textures(device: &Device, side: u32, layers: u32) -> [Texture; 3] {
     std::array::from_fn(|map| {
         let format = match (side, map) {
             (1, _) => TextureFormat::Rgba8Unorm,
@@ -33,9 +68,9 @@ fn textures(device: &Device, side: u32, layers: u32) -> [Texture; 3] {
         device.create_texture(&wgpu::TextureDescriptor {
             label: Some(
                 [
-                    "Beach colour + height",
-                    "Beach normal XY",
-                    "Beach AO + roughness",
+                    "PBR colour and height or alpha",
+                    "PBR normal XY",
+                    "PBR AO and roughness",
                 ][map],
             ),
             size: wgpu::Extent3d {
@@ -92,32 +127,7 @@ fn load(
     let mut pending = 0;
     pack::stream(&mut file, limit, |id, map, mip, side, data| {
         let texture = if id == 0 { &sand[map] } else { &objects[map] };
-        let row = side.div_ceil(4) * 16;
-        // A 1×1 or 2×2 BC mip occupies one full physical block.
-        let width = side.max(4);
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: mip,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: 0,
-                    z: id.saturating_sub(1) as u32,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(row),
-                rows_per_image: None,
-            },
-            wgpu::Extent3d {
-                width,
-                height: width,
-                depth_or_array_layers: 1,
-            },
-        );
+        upload_plane(queue, texture, id.saturating_sub(1) as u32, mip, side, data);
         total += data.len();
         pending += data.len();
         if pending >= 32 * 1024 * 1024 {

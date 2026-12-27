@@ -5,6 +5,7 @@ mod coast;
 mod dlss;
 mod geometry;
 mod probes;
+mod wild;
 pub use dlss::{DlssStatus, UpscaleMode, halton_jitter};
 pub use geometry::Stats;
 
@@ -204,6 +205,7 @@ struct Composite {
 struct World {
     geometry: geometry::Geometry,
     coast: Option<coast::Shore>,
+    valley: Option<wild::Valley>,
     group: BindGroup,
     shadow_group: BindGroup,
     blend_group: BindGroup,
@@ -405,7 +407,9 @@ fn pipeline(
     use_depth: bool,
 ) -> RenderPipeline {
     let is_blend = matches!(fs, Some("fs_blend" | "plume_fragment"));
-    let bias = if matches!(vs, "vs_shadow" | "grain_shadow" | "fabric_shadow") {
+    let bias = if vs.starts_with("wild_shadow")
+        || matches!(vs, "vs_shadow" | "grain_shadow" | "fabric_shadow")
+    {
         wgpu::DepthBiasState {
             constant: 2,
             slope_scale: 2.,
@@ -437,6 +441,7 @@ fn pipeline(
             entry_point: Some(vs),
             compilation_options: Default::default(),
             buffers: if use_depth
+                && !vs.starts_with("wild_")
                 && !matches!(
                     vs,
                     "wave_vertex"
@@ -625,8 +630,22 @@ impl Renderer {
                 self.scene.as_ref().and_then(|scene| scene.coast.as_ref()),
             )
         });
-        let geometry =
-            geometry::Geometry::new(d, q, s, self.capabilities.ray_tracing && coast.is_none())?;
+        let valley = if let Some(c) = xsource::wild::Config::from_scene(s) {
+            Some(wild::Valley::new(
+                d,
+                q,
+                c,
+                self.scene.as_ref().and_then(|s| s.valley.as_ref()),
+            )?)
+        } else {
+            None
+        };
+        let geometry = geometry::Geometry::new(
+            d,
+            q,
+            s,
+            self.capabilities.ray_tracing && coast.is_none() && valley.is_none(),
+        )?;
         let (atlas, normals, records) = atlas::pack(d, q, &s.materials)?;
         let ambient_cubes = probes::storage(d, s);
         let materials = geometry::buffer(
@@ -701,6 +720,7 @@ impl Renderer {
         self.scene = Some(World {
             geometry,
             coast,
+            valley,
             group,
             shadow_group,
             blend_group,
@@ -813,7 +833,16 @@ impl Renderer {
         };
         let [out_w, out_h] = self.targets.output_size.map(|i| i as f32);
         let [in_w, in_h] = self.targets.internal_size.map(|i| i as f32);
-        let vp_unjittered = camera.matrix(out_w / out_h);
+        let vp_unjittered = if world.valley.is_some() {
+            glam::camera::rh::proj::directx::perspective(
+                camera.fov.to_radians(),
+                out_w / out_h,
+                3.,
+                188000.,
+            ) * glam::camera::rh::view::look_to_mat4(camera.pos, camera.forward(), Vec3::Z)
+        } else {
+            camera.matrix(out_w / out_h)
+        };
         let use_temporal = !backdrop && o.upscale.is_temporal();
         let (vp, jitter) = if use_temporal {
             let j = halton_jitter(self.frame_index);
@@ -952,7 +981,25 @@ impl Renderer {
         } else {
             world.geometry.sync_meshes(q, None, s);
         }
-        if let Some(shore) = &mut world.coast {
+        if let Some(valley) = &mut world.valley {
+            valley.draw(
+                camera,
+                coast::Frame {
+                    d,
+                    q,
+                    encoder: &mut encoder,
+                    geometry: &world.geometry,
+                    uniform: &self.uniform,
+                    shadow: &self.shadow_depth,
+                    compare: &self.compare,
+                    linear: &self.linear,
+                    targets: &self.targets,
+                    frame,
+                    o,
+                    stats: &mut stats,
+                },
+            );
+        } else if let Some(shore) = &mut world.coast {
             shore.draw(coast::Frame {
                 d,
                 q,

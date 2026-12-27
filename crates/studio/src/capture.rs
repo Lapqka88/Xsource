@@ -6,30 +6,33 @@ use xsource::Scene;
 use xsource_renderer::Renderer;
 
 pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
-    let simulation = if xsource::coast::is_beach(scene) {
-        use xsource::sim::{FIXED_STEP, PlayerInput, Simulation};
-        let mut sim = Simulation::start(scene);
-        sim.coast.as_mut().unwrap().take = args.take;
-        let mut input = PlayerInput {
-            yaw: sim.yaw,
-            pitch: sim.pitch,
-            ..Default::default()
+    let simulation =
+        if xsource::coast::is_beach(scene) || xsource::wild::Config::from_scene(scene).is_some() {
+            use xsource::sim::{FIXED_STEP, PlayerInput, Simulation};
+            let mut sim = Simulation::start(scene);
+            if let Some(c) = sim.coast.as_mut() {
+                c.take = args.take;
+            }
+            let mut input = PlayerInput {
+                yaw: sim.yaw,
+                pitch: sim.pitch,
+                ..Default::default()
+            };
+            if args.surge {
+                sim.coast.as_mut().unwrap().water.trigger_surge();
+            }
+            for _ in 0..(args.at / FIXED_STEP).round() as u32 {
+                sim.step(scene, input, FIXED_STEP);
+                input.yaw = sim.yaw;
+                input.pitch = sim.pitch;
+            }
+            if args.take.is_some() && args.camera.is_none() {
+                scene.camera = sim.camera(scene.camera.fov);
+            }
+            Some(sim)
+        } else {
+            None
         };
-        if args.surge {
-            sim.coast.as_mut().unwrap().water.trigger_surge();
-        }
-        for _ in 0..(args.at / FIXED_STEP).round() as u32 {
-            sim.step(scene, input, FIXED_STEP);
-            input.yaw = sim.yaw;
-            input.pitch = sim.pitch;
-        }
-        if args.take.is_some() && args.camera.is_none() {
-            scene.camera = sim.camera(scene.camera.fov);
-        }
-        Some(sim)
-    } else {
-        None
-    };
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -65,7 +68,7 @@ pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
         return sequence::run(
             args,
             scene,
-            simulation.expect("validated coastal scene"),
+            simulation.expect("validated outdoor scene"),
             renderer,
             &d,
             &q,

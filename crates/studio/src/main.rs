@@ -18,8 +18,10 @@ use std::{path::PathBuf, time::Instant};
 use xsource::import;
 use xsource_renderer::Options;
 
+mod terrain_args;
 #[derive(Clone, Default)]
 pub(crate) struct Args {
+    pub terrain: terrain_args::TerrainArgs,
     pub file: Option<PathBuf>,
     pub mounts: Vec<PathBuf>,
     pub render: Option<PathBuf>,
@@ -56,6 +58,9 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     while let Some(s) = args.next() {
         let mut value = || args.next().with_context(|| format!("{s} требует значение"));
+        if a.terrain.parse(&s, &mut value)? {
+            continue;
+        }
         match s.as_str() {
             "--mount" => a.mounts.push(value()?.into()),
             "--play" => a.play = true,
@@ -131,7 +136,7 @@ fn main() -> Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --coast | --camp  [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --record КЛИП.mp4 [--duration СЕКУНДЫ]  --live-bench КАДРЫ\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs hierarchy,object,profiler\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
+                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista] [--sun 34]\n  --coast | --camp  [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --record КЛИП.mp4 [--duration СЕКУНДЫ]  --live-bench КАДРЫ\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs hierarchy,object,profiler\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
@@ -146,7 +151,9 @@ fn main() -> Result<()> {
         a.mounts.insert(0, root);
     }
     let t = Instant::now();
-    let mut scene = if a.coast {
+    let mut scene = if a.terrain.enabled {
+        a.terrain.generate(a.coast || a.file.is_some())?
+    } else if a.coast {
         ensure!(a.file.is_none(), "Укажите либо --coast, либо файл сцены");
         if a.camp {
             xsource::coast::camp()
@@ -180,12 +187,13 @@ fn main() -> Result<()> {
     } else {
         xsource::demo()
     };
+    let valley = xsource::wild::Config::from_scene(&scene).is_some();
     let animation = a.record.is_some() || a.live_frames > 0;
     let offscreen = animation || a.render.is_some() || a.frames > 0;
     if animation {
         ensure!(
-            xsource::coast::is_beach(&scene),
-            "Для --record или --live-bench нужна сцена берега"
+            xsource::coast::is_beach(&scene) || valley,
+            "Для --record или --live-bench нужна сцена берега или долины"
         );
         ensure!(
             a.frames == 0
@@ -209,8 +217,8 @@ fn main() -> Result<()> {
     }
     if a.at > 0. || a.surge || a.sun.is_some() {
         ensure!(
-            xsource::coast::is_beach(&scene),
-            "Для --sun, --surge и --at нужна сцена берега"
+            xsource::coast::is_beach(&scene) || valley && !a.surge,
+            "Для --sun и --at нужна сцена берега или долины, --surge доступен на берегу"
         );
     }
     ensure!(
