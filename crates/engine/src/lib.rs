@@ -8,6 +8,7 @@ mod demo;
 pub use demo::demo;
 pub mod import;
 pub mod io;
+pub mod lab;
 pub mod npc;
 pub mod project;
 mod scene;
