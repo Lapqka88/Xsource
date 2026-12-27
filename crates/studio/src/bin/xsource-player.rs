@@ -7,6 +7,8 @@ mod glass;
 mod pause;
 #[path = "../play_hud.rs"]
 mod play_hud;
+#[path = "../video.rs"]
+mod video;
 
 use anyhow::{Context, Result, bail, ensure};
 use eframe::egui::{self, Color32, Key, Pos2, Rect, ViewportCommand};
@@ -46,6 +48,7 @@ struct Args {
     telemetry: bool,
     rtx_relight: bool,
     upscale: Option<UpscaleMode>,
+    controls: Vec<(xsource_renderer::Dial, f32)>,
     ui_capture: Option<PathBuf>,
     capture_time: Option<f32>,
     skip_intro: bool,
@@ -72,6 +75,7 @@ impl Default for Args {
             telemetry: false,
             rtx_relight: false,
             upscale: None,
+            controls: vec![],
             ui_capture: None,
             capture_time: None,
             skip_intro: false,
@@ -90,6 +94,10 @@ fn parse_args() -> Result<Args> {
                 .with_context(|| format!("{arg} требует значение"))
         };
         if a.terrain.parse(&arg, &mut value)? {
+            continue;
+        }
+        if let Some(setting) = video::parse(&arg, &mut value)? {
+            a.controls.push(setting);
             continue;
         }
         match arg.as_str() {
@@ -411,7 +419,7 @@ impl PlayerApp {
         } else {
             UpscaleMode::Off
         });
-        let options = Options {
+        let mut options = Options {
             normal_maps: args.normal_maps,
             view: if args.show_normals {
                 xsource_renderer::View::Normal
@@ -429,6 +437,9 @@ impl PlayerApp {
             upscale,
             ..Default::default()
         };
+        for &(id, value) in &args.controls {
+            options.adjust(id, value);
+        }
 
         let original = scene.clone();
         let mut sim = prepare(&mut scene, &settings, None);

@@ -480,8 +480,6 @@ impl PlayerApp {
                 egui::Checkbox::new(&mut self.options.aa, "FXAA"),
             );
         });
-        ui.add(egui::Slider::new(&mut self.options.exposure, 0.2..=3.).text("Экспозиция"));
-        ui.add(egui::Slider::new(&mut self.options.bloom, 0.0..=0.5).text("Свечение"));
         ui.add(
             egui::Slider::new(&mut self.settings.fov, 40.0..=115.0)
                 .text("Поле зрения")
@@ -530,6 +528,9 @@ impl PlayerApp {
                 "Пересчитать свет на запечённых поверхностях",
             );
         }
+        ui.separator();
+        crate::video::color_controls(ui, &mut self.options);
+        ui.separator();
         ui.checkbox(&mut self.telemetry, "Статистика рендера   F1");
         let mut full = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
         if ui.checkbox(&mut full, "Полный экран   F11").changed() {

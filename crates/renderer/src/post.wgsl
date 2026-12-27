@@ -10,13 +10,9 @@ fn fetch(p:vec2i)->vec4f{
     return textureLoad(hdr,clamp(p,vec2i(0),vec2i(frame.screen.xy)-1),0);
 }
 fn luminance(c:vec3f)->f32{return dot(c,vec3f(0.299,0.587,0.114));}
-fn tone(c:vec3f)->vec3f{
-    let x=max(c*frame.screen.w*0.81,vec3f(0.));
-    return clamp(x*(2.51*x+0.03)/(x*(2.43*x+0.59)+0.14),vec3f(0.),vec3f(1.));
-}
 @fragment fn resolve(@builtin(position) position:vec4f)->@location(0) vec4f{
-    let p=vec2i(position.xy);
-    let uv=position.xy/frame.screen.xy;
+    let uv=position.xy/frame.output_jitter.xy;
+    let p=vec2i(uv*frame.screen.xy);
     let raw=fetch(p);
     let n=fetch(p+vec2i(0,-1));let s=fetch(p+vec2i(0,1));
     let e=fetch(p+vec2i(1,0));let w=fetch(p+vec2i(-1,0));
@@ -37,15 +33,12 @@ fn tone(c:vec3f)->vec3f{
                 c=mix(c,filtered,0.57);
             }
         }
+        c=acutance(c,0.25*(n.rgb+s.rgb+e.rgb+w.rgb));
         if frame.flags.z!=0u&&frame.flags.x==0u{c*=contact_occlusion(depth,p,vec2i(frame.screen.xy)-1);}
         if sel {c=mix(c,vec3f(1.,0.47,0.12),0.08);}
     }
     if frame.flags.x==0u||frame.flags.x==3u{
         c+=bloom_halo(hdr,lin,uv);
-        let vignette=1.-0.19*dot(uv-0.5,uv-0.5);
-        c=tone(c*vignette);
     }
-    c=pow(max(c,vec3f(0.)),vec3f(1./2.2));
-    if edge{c=vec3f(1.,0.64,0.17);}
-    return vec4f(c+(hash(position.xy)-0.5)/255.,1.);
+    return display_rgb(c,uv,edge,position.xy);
 }

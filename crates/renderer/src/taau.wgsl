@@ -28,10 +28,6 @@ fn ycocg_to_rgb(c: vec3f) -> vec3f {
 fn fetch_hdr(p: vec2i, max_p: vec2i) -> vec4f {
     return textureLoad(hdr, clamp(p, vec2i(0), max_p), 0);
 }
-fn tone(c: vec3f) -> vec3f {
-    let x = max(c * frame.screen.w * 0.81, vec3f(0.));
-    return clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.), vec3f(1.));
-}
 
 @fragment fn resolve(@builtin(position) position: vec4f) -> TaauOut {
     let out_size = frame.output_jitter.xy;
@@ -53,13 +49,7 @@ fn tone(c: vec3f) -> vec3f {
         let ray = frame.inv_vp * vec4f(uv * vec2f(2., -2.) + vec2f(-1., 1.), 0.95, 1.);
         var sc = raw.rgb + sky(normalize(ray.xyz / ray.w - frame.eye.xyz), sky_tex, lin) * (1.-raw.a);
         let hist = vec4f(sc, 0.);
-        if frame.flags.x == 0u || frame.flags.x == 3u {
-            let vignette = 1. - 0.19 * dot(uv - 0.5, uv - 0.5);
-            sc = tone(sc * vignette);
-        }
-        sc = pow(max(sc, vec3f(0.)), vec3f(1. / 2.2));
-        if edge { sc = vec3f(1., 0.64, 0.17); }
-        return TaauOut(hist, vec4f(sc + (hash(position.xy) - 0.5) / 255., 1.));
+        return TaauOut(hist,display_rgb(sc,uv,edge,position.xy));
     }
 
     // Closest-depth dilation for motion vector in 3x3 neighborhood.
@@ -111,21 +101,15 @@ fn tone(c: vec3f) -> vec3f {
         accum = mix(clamped, curr_rgb, select(alpha, 1., disoccluded));
     }
 
-    // Gentle RCAS-like local sharpening when upscaling or temporal AA is active.
     let cross_avg = 0.25 * (n.rgb + s.rgb + e.rgb + w.rgb);
-    let sharp_strength = select(0.12, 0.24, out_size.x > in_size.x + 1.);
-    var c = max(accum + (accum - cross_avg) * sharp_strength, vec3f(0.));
-
+    var c = acutance(accum,cross_avg);
     let hist_out = vec4f(accum, best_z);
     if frame.flags.z != 0u && frame.flags.x == 0u {
         c *= contact_occlusion(depth,p_in,max_in);
     }
     if sel { c = mix(c, vec3f(1., 0.47, 0.12), 0.08); }
     if frame.flags.x == 0u || frame.flags.x == 3u {
-        let vignette = 1. - 0.19 * dot(uv - 0.5, uv - 0.5);
-        c = tone((c + bloom_halo(hdr,lin,uv)) * vignette);
+        c+=bloom_halo(hdr,lin,uv);
     }
-    c = pow(max(c, vec3f(0.)), vec3f(1. / 2.2));
-    if edge { c = vec3f(1., 0.64, 0.17); }
-    return TaauOut(hist_out, vec4f(c + (hash(position.xy) - 0.5) / 255., 1.));
+    return TaauOut(hist_out,display_rgb(c,uv,edge,position.xy));
 }

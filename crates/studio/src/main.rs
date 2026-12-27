@@ -11,6 +11,7 @@ mod play_hud;
 mod profiler;
 mod project_ui;
 mod theme;
+mod video;
 mod viewport;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -61,6 +62,10 @@ fn main() -> Result<()> {
         if a.terrain.parse(&s, &mut value)? {
             continue;
         }
+        if let Some((id, v)) = video::parse(&s, &mut value)? {
+            a.options.adjust(id, v);
+            continue;
+        }
         match s.as_str() {
             "--mount" => a.mounts.push(value()?.into()),
             "--play" => a.play = true,
@@ -87,7 +92,6 @@ fn main() -> Result<()> {
             "--show-normals" => a.options.view = xsource_renderer::View::Normal,
             "--no-aa" => a.options.aa = false,
             "--flashlight" => a.options.flashlight = true,
-            "--bloom" => a.options.bloom = finite_value(&value()?)?.clamp(0., 0.5),
             "--rtx" => {
                 a.options.rtx_shadows = true;
                 a.options.rtx_reflections = true;
@@ -111,7 +115,6 @@ fn main() -> Result<()> {
                     "Используйте --upscale off|native|quality|balanced|performance|ultra",
                 )?;
             }
-            "--exposure" => a.options.exposure = finite_value(&value()?)?.clamp(0.05, 10.),
             "--camera" => {
                 let mut v = [0.; 5];
                 for x in &mut v {
@@ -136,7 +139,7 @@ fn main() -> Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --record КЛИП.mp4 [--duration СЕКУНДЫ]  --live-bench КАДРЫ\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs hierarchy,object,profiler\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
+                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --record КЛИП.mp4 [--duration СЕКУНДЫ]  --live-bench КАДРЫ\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --sharpness ЧИСЛО  --contrast ЧИСЛО  --saturation ЧИСЛО\n  --temperature ЧИСЛО  --tint ЧИСЛО  --gamma ЧИСЛО  --lift ЧИСЛО  --highlights ЧИСЛО\n  --grain ЧИСЛО  --vignette ЧИСЛО  --occlusion ЧИСЛО  --bloom-threshold ЧИСЛО\n  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs hierarchy,object,profiler\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());

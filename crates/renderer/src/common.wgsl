@@ -18,6 +18,7 @@ struct Uniform {
     lamp: vec4f,
     shading: vec4u,
     lights: array<Light, 16>,
+    grade: array<vec4f,3>,
 }
 @group(0) @binding(0) var<uniform> frame: Uniform;
 
@@ -47,7 +48,7 @@ fn contact_occlusion(depth: texture_depth_2d, p: vec2i, max_p: vec2i) -> f32 {
         let pair = select(0.12, 1., diff + reverse > bias && min(diff, reverse) > -8.);
         sum += pair * (v / (v + 1.) * (1. - smoothstep(4., 42., v)) + r / (r + 1.) * (1. - smoothstep(4., 42., r)));
     }
-    return 1. - visibility * min(0.55, sum / 19.);
+    return 1. - visibility * min(0.88,frame.grade[1].w*min(0.55, sum / 19.));
 }
 
 fn hash(p: vec2f) -> f32 {
@@ -110,10 +111,44 @@ fn bloom_halo(tex: texture_2d<f32>, filter_s: sampler, uv: vec2f) -> vec3f {
         let tap = uv + vec2f(cos(angle),sin(angle)) * radius * (0.18 + 0.18 * f32(j));
         let rgb = textureSampleLevel(tex, filter_s, tap, 0.).rgb;
         let value = dot(rgb, vec3f(0.2126, 0.7152, 0.0722));
-        scatter += min(rgb, vec3f(6.)) * smoothstep(0.55, 1.6, value) * (1. - f32(j)*0.075);
+        scatter += min(rgb, vec3f(6.)) * smoothstep(frame.grade[2].w, frame.grade[2].w+1.05, value) * (1. - f32(j)*0.075);
     }
     return scatter * (frame.fog_range.w / 6.);
 }
+// Keep sharpening, grade and film grain out of histories and motion fields.
+// A luminance-limited high pass attenuates ringing across dark silhouettes.
+fn acutance(c:vec3f, average:vec3f)->vec3f{
+    if frame.flags.x!=0u && frame.flags.x!=3u {return c;}
+    let y=dot(c,vec3f(0.2126,0.7152,0.0722));
+    let delta=c-average;
+    let limit=vec3f(0.017)+0.23*c;
+    let adapt=0.16+0.84*smoothstep(0.001,0.07,y);
+    return max(vec3f(0.),c+clamp(delta,-limit,limit)*frame.grade[0].x*adapt);
+}
+fn display_rgb(linear:vec3f,uv:vec2f,edge:bool,px:vec2f)->vec4f{
+    if edge{return vec4f(1.,0.64,0.17,1.);}
+    let lit=frame.flags.x==0u || frame.flags.x==3u;
+    var c=max(linear,vec3f(0.));
+    var gamma=2.2;
+    var grain=0.;
+    if lit{
+        let a=frame.grade[0];let b=frame.grade[1];let d=frame.grade[2];
+        let white=exp2(vec3f(0.378*a.w+0.152*d.z,-0.23*d.z,-0.47*a.w+0.195*d.z));
+        let vig=1.-b.y*dot(uv-0.5,uv-0.5);
+        let x=c*white*frame.screen.w*(0.81*vig);
+        c=clamp(x*(2.51*x+0.03)/(x*(2.43*x+0.59)+0.14),vec3f(0.),vec3f(1.));
+        let luma=dot(c,vec3f(0.2126,0.7152,0.0722));
+        let stops=d.x*(1.-smoothstep(0.04,0.52,luma))+d.y*smoothstep(0.26,0.93,luma);
+        c*=exp2(stops*0.75);
+        c=0.2*pow(max(c*5.,vec3f(0.)),vec3f(a.y));
+        c=mix(vec3f(dot(c,vec3f(0.2126,0.7152,0.0722))),c,vec3f(a.z));
+        gamma*=b.x;
+        grain=(hash(px+13.19*frame.misc.z)-0.5)*b.z*0.098*(0.31+2.76*luma*(1.-luma));
+    }
+    c=pow(clamp(c,vec3f(0.),vec3f(1.)),vec3f(1./gamma));
+    return vec4f(c+grain+(hash(px)-0.5)/255.,1.);
+}
+
 fn ign(p: vec2f) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
 }

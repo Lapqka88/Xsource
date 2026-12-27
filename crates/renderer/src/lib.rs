@@ -4,6 +4,8 @@ pub mod beach_materials;
 mod coast;
 mod dlss;
 mod geometry;
+pub mod grade;
+pub use grade::{ColorGrade, Dial};
 mod probes;
 mod wild;
 pub use dlss::{DlssStatus, UpscaleMode, halton_jitter};
@@ -55,6 +57,7 @@ pub enum View {
 pub struct Options {
     pub view: View,
     pub exposure: f32,
+    pub grade: ColorGrade,
     pub shadows: bool,
     pub ao: bool,
     pub aa: bool,
@@ -78,6 +81,7 @@ impl Default for Options {
         Self {
             view: View::Lit,
             exposure: 1.,
+            grade: ColorGrade::default(),
             shadows: true,
             ao: true,
             aa: true,
@@ -171,8 +175,9 @@ struct Uniform {
     lamp: [f32; 4],
     shading: [u32; 4],
     lights: [[[f32; 4]; 2]; LIGHTS],
+    grade: [[f32; 4]; 3],
 }
-const _: () = assert!(size_of::<Uniform>() == 1104);
+const _: () = assert!(size_of::<Uniform>() == 1152);
 const _: () = assert!(size_of::<atlas::Surface>() == 96);
 
 #[cfg(test)]
@@ -888,7 +893,7 @@ impl Renderer {
                 )
                 .to_array(),
             sun: sun.extend(s.sunlight).to_array(),
-            screen: [in_w, in_h, s.haze, o.exposure],
+            screen: [in_w, in_h, s.haze, o.dial(Dial::Exposure)],
             output_jitter: [out_w, out_h, jitter[0], jitter[1]],
             misc: [
                 if s.lightmap.is_some() { 1. } else { 0. },
@@ -924,13 +929,14 @@ impl Renderer {
             fog_range: s
                 .environment
                 .fog
-                .map(|f| [f.start, f.end, 1., o.bloom])
-                .unwrap_or([0., 0., 0., o.bloom]),
+                .map(|f| [f.start, f.end, 1., o.dial(Dial::Bloom)])
+                .unwrap_or([0., 0., 0., o.dial(Dial::Bloom)]),
             lamp: camera
                 .forward()
                 .extend(if o.flashlight { 1. } else { 0. })
                 .to_array(),
             lights: [[[0.; 4]; 2]; LIGHTS],
+            grade: o.grading(),
         };
         for (dst, (_, light)) in u.lights.iter_mut().zip(&lights) {
             *dst = [
