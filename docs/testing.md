@@ -122,10 +122,10 @@ cargo build --release --locked -p xsource-studio
 
 ```sh
 cargo build --release --locked -p xsource-studio --bins
-cargo test --release --locked -p xsource --test wild --test wild_play
+cargo test --release --locked -p xsource --test wild --test wild_play --test wild_legacy
 cargo test --release --locked -p xsource --test wild -- --ignored --nocapture
 cargo run --release --locked --bin xsource-world -- --map valley.png
 cargo run --release --locked --bin xsource -- --forest --start river --sun 34 --size 1280x720 --render river.png
 ```
 
-Большая проверка проходит 200 миров со стороной 1024 м. Отдельно запустите Player, проверьте взятие предмета и падение дерева, затем перейдите к прибою по **8**. [Условия проверки](devlog/09-valley.md) · [Комплект для проверки с моделями](world-materials.md).
+Большая проверка проходит 200 миров со стороной 1024 м. В каждом проверяются русло и десять точек старта. Для проверки рельефа и границ леса повторите [кадры перевала и верховьев](devlog/11-highlands.md) в сборке выпуска. Отдельно запустите Player, проверьте взятие предмета и падение дерева, затем перейдите к прибою по **8**. [Условия проверки](devlog/09-valley.md) · [Комплект для проверки с моделями](world-materials.md).
