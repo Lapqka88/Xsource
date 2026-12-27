@@ -426,8 +426,7 @@ impl Wilderness {
                 }
             }
             f.submerged = submerged;
-            f.wet =
-                (f.wet + dt * (submerged * 2.7 + self.weather.rain() * 0.15 - 0.013)).clamp(0., 1.);
+            f.wet = (f.wet + dt * (submerged * 2.7 + self.air.rain() * 0.15 - 0.013)).clamp(0., 1.);
             if submerged > 0. && !b.is_sleeping() {
                 b.set_angvel(b.angvel() * (1. - 1.8 * dt * submerged), true);
             }

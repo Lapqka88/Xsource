@@ -8,6 +8,7 @@ use xsource::{
 pub(crate) struct TerrainArgs {
     pub enabled: bool,
     params: Config,
+    weather: xsource::sim::Weather,
     start: Landmark,
     point: Option<xsource::Vec2>,
 }
@@ -22,6 +23,7 @@ impl TerrainArgs {
             "--point" => {
                 self.point = Some(xsource::Vec2::new(value()?.parse()?, value()?.parse()?))
             }
+            "--weather" => self.weather = value()?.parse().map_err(anyhow::Error::msg)?,
             "--start" => self.start = value()?.parse().map_err(anyhow::Error::msg)?,
             _ => return Ok(false),
         }
@@ -33,10 +35,12 @@ impl TerrainArgs {
             !incompatible,
             "Параметры генератора --forest несовместимы с --camp, --coast и файлом уровня"
         );
-        match self.point {
+        let mut scene = match self.point {
             Some(p) => self.params.survey(p),
             None => self.params.scene(self.start),
         }
-        .map_err(anyhow::Error::msg)
+        .map_err(anyhow::Error::msg)?;
+        self.weather.apply(&mut scene);
+        Ok(scene)
     }
 }

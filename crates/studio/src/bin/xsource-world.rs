@@ -4,6 +4,7 @@ use eframe::egui::{self, Color32 as C, RichText, Vec2 as V, pos2, vec2};
 use std::{sync::Arc, time::Instant};
 use xsource::{
     Vec2, Vec3,
+    sim::Weather,
     wild::{Config, Landmark, Landscape, VISITS},
 };
 
@@ -120,6 +121,7 @@ struct Map {
     zoom: f32,
     point: Vec2,
     mark: Landmark,
+    weather: Weather,
     custom: bool,
     message: String,
     time: f32,
@@ -141,6 +143,7 @@ impl Map {
             zoom: 1.,
             point: pins[0],
             mark: Landmark::Forest,
+            weather: Weather::Clear,
             custom: false,
             message: String::new(),
             time: now.elapsed().as_secs_f32(),
@@ -197,6 +200,8 @@ impl Map {
                 "--sun",
                 "43",
             ])
+            .arg("--weather")
+            .arg(self.weather.key())
             .arg("--seed")
             .arg(c.seed.to_string())
             .arg("--span")
@@ -236,10 +241,10 @@ impl Map {
         } else {
             c.scene(self.mark)
         };
-        self.message = match scene
-            .map_err(anyhow::Error::msg)
-            .and_then(|s| s.save(&path))
-        {
+        self.message = match scene.map_err(anyhow::Error::msg).and_then(|mut s| {
+            self.weather.apply(&mut s);
+            s.save(&path)
+        }) {
             Ok(()) => "Карта сохранена".into(),
             Err(e) => format!("Ошибка записи • {e}"),
         };
@@ -295,7 +300,9 @@ impl Map {
             .clicked()
             || build
         {
+            let weather = self.weather;
             *self = Self::new(&ctx, self.params);
+            self.weather = weather;
         }
         let prev = self.layer;
         ui.separator();
@@ -321,6 +328,12 @@ impl Map {
                 {
                     self.focus(m)
                 }
+            }
+        });
+        ui.label(RichText::new("ПОГОДА НА СТАРТЕ").size(12.).color(PALE));
+        ui.horizontal_wrapped(|ui| {
+            for mode in Weather::ALL {
+                ui.selectable_value(&mut self.weather, mode, mode.label());
             }
         });
         let changed = self.params != self.world.config;
@@ -440,7 +453,7 @@ impl eframe::App for Map {
             );
             let mut labels: Vec<egui::Rect> = Vec::new();
             for index in std::iter::once(self.mark as usize)
-                .chain((0..7).filter(|i| *i != self.mark as usize))
+                .chain((0..VISITS.len()).filter(|i| *i != self.mark as usize))
             {
                 let pos = rect.min + self.uv(self.pins[index]) * rect.width();
                 if !r.contains(pos) {

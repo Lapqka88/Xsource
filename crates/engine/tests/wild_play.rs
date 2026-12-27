@@ -438,3 +438,37 @@ fn surge_on_the_generated_coast_crosses_the_swash_line_and_soaks_the_beach() {
     assert!(wet > soil + 0.02);
     assert!(balance.abs() < 0.00045);
 }
+
+#[test]
+fn rain_from_map_drives_the_current_and_follows_the_runtime_switch() {
+    use xsource::sim::Weather;
+    let (mut scene, _) = start(Landmark::River);
+    for mode in Weather::ALL {
+        mode.apply(&mut scene);
+        assert_eq!(mode.key().parse::<Weather>(), Ok(mode));
+        assert_eq!(Weather::from_scene(&scene), mode);
+    }
+    assert!("rainy".parse::<Weather>().is_err());
+    let mut m = Simulation::start(&scene);
+    let initial = m.wilderness.as_ref().unwrap().wet;
+    tick(&mut scene, &mut m, PlayerInput::default(), 22);
+    let w = m.wilderness.as_ref().unwrap();
+    assert_eq!(w.air.rainfall_m_per_s(), 0.000024);
+    assert!(w.wet > initial);
+    let water = &w.shore.as_ref().unwrap().water;
+    assert!(water.mass_error_m3().abs() < 0.0002);
+    let before = w.air.clone();
+    let mut input = PlayerInput::default();
+    input.coast.surge = true;
+    tick(&mut scene, &mut m, input, 1);
+    let w = m.wilderness.as_ref().unwrap();
+    assert_eq!(w.weather, Weather::Clear);
+    assert!(w.air.rain() > 0.99 && w.air.rain() < before.rain());
+    assert!(w.air.drift().distance(before.drift()) < 0.24);
+    let saved = m.clone();
+    tick(&mut scene, &mut m, PlayerInput::default(), 22);
+    assert_ne!(
+        saved.wilderness.as_ref().unwrap().air,
+        m.wilderness.as_ref().unwrap().air
+    );
+}

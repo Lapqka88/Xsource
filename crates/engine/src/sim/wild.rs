@@ -22,48 +22,9 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Weather {
-    #[default]
-    Clear,
-    Mist,
-    Rain,
-    Thunder,
-}
-impl Weather {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Clear => "Ясно",
-            Self::Mist => "Туман",
-            Self::Rain => "Дождь",
-            Self::Thunder => "Гроза",
-        }
-    }
-    pub fn next(self) -> Self {
-        match self {
-            Self::Clear => Self::Mist,
-            Self::Mist => Self::Rain,
-            Self::Rain => Self::Thunder,
-            Self::Thunder => Self::Clear,
-        }
-    }
-    pub fn rain(self) -> f32 {
-        match self {
-            Self::Rain => 0.62,
-            Self::Thunder => 1.,
-            _ => 0.,
-        }
-    }
-    pub fn wind(self) -> Vec2 {
-        Vec2::new(0.86, 0.51)
-            * match self {
-                Self::Clear => 2.1,
-                Self::Mist => 0.73,
-                Self::Rain => 4.8,
-                Self::Thunder => 10.5,
-            }
-    }
-}
+mod weather;
+pub use weather::{Atmosphere, Lightning, Weather};
+
 #[derive(Clone, Debug)]
 pub struct FieldBody {
     pub source: Object,
@@ -105,6 +66,7 @@ pub struct Wilderness {
     pub focus: Option<Object>,
     pub distance: f32,
     pub weather: Weather,
+    pub air: Atmosphere,
     pub wet: f32,
     pub wind: Vec2,
     pub gusts: bool,
@@ -122,7 +84,12 @@ pub struct Wilderness {
     time: f32,
 }
 impl Wilderness {
-    pub(super) fn new(config: Config, feet: Vec3, r: &mut RigidWorld) -> Option<Self> {
+    pub(super) fn new(
+        config: Config,
+        weather: Weather,
+        feet: Vec3,
+        r: &mut RigidWorld,
+    ) -> Option<Self> {
         let mut result = Self {
             world: Landscape::shared(config).ok()?,
             shore: None,
@@ -140,9 +107,10 @@ impl Wilderness {
             held: None,
             focus: None,
             distance: 0.,
-            weather: Weather::Clear,
-            wet: 0.,
-            wind: Weather::Clear.wind(),
+            weather,
+            air: Atmosphere::new(weather, config.seed),
+            wet: weather.rain() * 0.62,
+            wind: weather.wind(),
             gusts: false,
             strong: false,
             help: false,
@@ -179,7 +147,7 @@ impl Wilderness {
         self.message = text.to_owned();
         self.message_time = 2.
     }
-    fn update_air(&mut self, k: super::CoastInput) {
+    fn update_air(&mut self, k: super::CoastInput, feet: Vec3) {
         self.time += FIXED_STEP;
         self.cooldown = (self.cooldown - FIXED_STEP).max(0.);
         self.swing = (self.swing - FIXED_STEP * 3.1).max(0.);
@@ -210,12 +178,15 @@ impl Wilderness {
             self.gusts = !self.gusts;
         }
         let gust = 1. + 0.19 * (self.time * 1.72).sin() + 0.12 * (self.time * 3.35).cos();
-        self.wind = self.wind.lerp(
-            self.weather.wind() * gust * if self.gusts { 2.8 } else { 1. },
-            0.03,
+        self.air.step(
+            self.weather,
+            &mut self.wind,
+            gust * if self.gusts { 2.8 } else { 1. },
+            &self.world,
+            feet,
         );
         self.wet = (self.wet
-            + FIXED_STEP * (self.weather.rain() * (1. - self.wet) * 0.18 - 0.007 * self.wet))
+            + FIXED_STEP * (self.air.rain() * (1. - self.wet) * 0.18 - 0.007 * self.wet))
             .clamp(0., 1.);
     }
     fn action(
@@ -344,7 +315,7 @@ impl Simulation {
         let feet = to_meters(self.player_pos);
         w.stream(&mut self.rigids, feet);
         w.shift_shore(feet);
-        w.update_air(input.coast);
+        w.update_air(input.coast, feet);
         w.push_brush(feet, to_meters(self.player_vel), self.noclip, FIXED_STEP);
         let eye = feet + Vec3::Z * to_meters(self.eye_height);
         let dir = rotation(Vec3::new(self.pitch, self.yaw, 0.)) * Vec3::X;

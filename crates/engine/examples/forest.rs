@@ -10,6 +10,7 @@ fn main() -> Result<()> {
     let mut config = Config::default();
     let mut save = None;
     let mut start = Landmark::Forest;
+    let mut weather = xsource::sim::Weather::default();
     while let Some(k) = args.next() {
         let value = args
             .next()
@@ -20,6 +21,7 @@ fn main() -> Result<()> {
             "--density" => config.density = value.parse()?,
             "--relief" => config.relief = value.parse()?,
             "--save" => save = Some(value),
+            "--weather" => weather = value.parse().map_err(anyhow::Error::msg)?,
             "--start" => start = value.parse().map_err(anyhow::Error::msg)?,
             _ => anyhow::bail!("Неизвестный параметр {k}"),
         }
@@ -76,7 +78,8 @@ fn main() -> Result<()> {
     println!("dry_samples={dry}/1025");
     if let Some(path) = save {
         ensure!(!std::path::Path::new(&path).exists(), "Файл уже существует");
-        let s = config.scene(start).map_err(anyhow::Error::msg)?;
+        let mut s = config.scene(start).map_err(anyhow::Error::msg)?;
+        weather.apply(&mut s);
         s.save(std::path::Path::new(&path))?;
     }
     Ok(())

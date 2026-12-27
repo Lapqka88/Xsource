@@ -10,7 +10,7 @@ pub use coast::{
     BeachGame, BeachTrials, Coast, CoastInput, Coating, Grains, Hand, Immersion, MAX_WET_SAMPLES,
     Packet, Touch, WetMap,
 };
-pub use wild::{FieldBody, Shore, Weather, Wilderness};
+pub use wild::{Atmosphere, FieldBody, Lightning, Shore, Weather, Wilderness};
 mod colliders;
 pub use colliders::ColliderKind;
 pub(crate) use colliders::weathered_hull;
@@ -738,8 +738,10 @@ impl Simulation {
             gravity,
         );
         let coast = beach.map(|id| Box::new(Coast::new(id, scene, &mut rigids)));
-        let wilderness = valley
-            .and_then(|config| Wilderness::new(config, player_pos, &mut rigids).map(Box::new));
+        let wilderness = valley.and_then(|config| {
+            Wilderness::new(config, Weather::from_scene(scene), player_pos, &mut rigids)
+                .map(Box::new)
+        });
         let in_flight = wilderness.is_some()
             && scene
                 .entities

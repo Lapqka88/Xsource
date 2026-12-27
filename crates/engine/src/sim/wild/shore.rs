@@ -369,9 +369,9 @@ impl Wilderness {
         }
         s.ground.settle();
         s.water.set_wind(self.wind);
-        s.water.rain(self.weather.rain() * dt * 0.000024);
+        s.water.rain(self.air.rainfall_m_per_s() * dt);
         if s.water.peak_depth() > 0.00001
-            || self.weather.rain() > 0.
+            || self.air.rain() > 0.
             || s.water.surge_time().is_some()
             || self.world.at(s.origin.truncate()).h < 0.48
         {

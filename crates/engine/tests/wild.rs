@@ -11,7 +11,11 @@ fn config_and_terrain_survive_scene_roundtrip() {
         seed: 66,
         ..Default::default()
     };
-    let scene = config.scene(Landmark::River).unwrap();
+    let mut scene = config.scene(Landmark::River).unwrap();
+    use xsource::sim::Weather;
+    assert_eq!(Weather::from_scene(&scene), Weather::Clear);
+    Weather::Rain.apply(&mut scene);
+    Weather::Mist.apply(&mut scene);
     let path =
         std::env::temp_dir().join(format!("xsource-forest-test-{}.xscene", std::process::id()));
     scene.save(&path).unwrap();
@@ -19,6 +23,9 @@ fn config_and_terrain_survive_scene_roundtrip() {
     std::fs::remove_file(path).unwrap();
     assert_eq!(Config::from_scene(&copy), Some(config));
     assert_eq!(copy.camera.pos, scene.camera.pos);
+    assert_eq!(Weather::from_scene(&copy), Weather::Mist);
+    Weather::Clear.apply(&mut copy);
+    assert_eq!(Weather::from_scene(&copy), Weather::Clear);
     copy.entities[0]
         .properties
         .iter_mut()

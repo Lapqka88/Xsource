@@ -228,7 +228,15 @@ fn wild_hud(p: &Painter, view: Rect, sim: &Simulation, w: &xsource::sim::Wildern
             "{}    •    {}    •    {}    •    {:.1} м/с",
             sample.biome(),
             state,
-            w.weather.label(),
+            if w.air.progress() < 1. {
+                format!(
+                    "{} · {:.0} %",
+                    w.weather.label(),
+                    (w.air.progress() * 100.).floor()
+                )
+            } else {
+                w.weather.label().to_owned()
+            },
             w.wind.length()
         );
         let info = format!(
