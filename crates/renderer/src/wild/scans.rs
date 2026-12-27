@@ -9,12 +9,13 @@ use std::{
     path::{Path, PathBuf},
 };
 use wgpu::{Device, Queue, TextureView};
+use xsource::wild::catalog::{LARGE_SCANS, SCANS};
 
 #[derive(Clone)]
 pub(super) struct Materials {
     pub views: [TextureView; 3],
     pub sampler: wgpu::Sampler,
-    pub plants: Option<PathBuf>,
+    pub habitats: [[TextureView; 3]; 2],
 }
 
 fn pack_path() -> Option<PathBuf> {
@@ -66,6 +67,48 @@ fn load(d: &Device, q: &Queue, path: &Path, side: u32) -> Result<[TextureView; 3
     Ok(maps.map(|t| t.create_view(&Default::default())))
 }
 
+fn habitats(d: &Device, q: &Queue, path: &Path, side: u32) -> Result<[[TextureView; 3]; 2]> {
+    ensure!(
+        d.features()
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+            && d.limits().max_texture_dimension_2d >= side,
+        "Нет поддержки сжатых карт"
+    );
+    let mut f = File::open(path)?;
+    ensure!(
+        f.metadata()?.len() == pack::catalog_len(&SCANS),
+        "Неверный размер библиотеки"
+    );
+    let arrays = [
+        textures(d, side, LARGE_SCANS as u32),
+        textures(d, side.min(2048), (SCANS.len() - LARGE_SCANS) as u32),
+    ];
+    let mut queued = 0;
+    let mut n = 0;
+    pack::stream_habitats(&mut f, side, |id, map, lod, width, data| {
+        let bank = usize::from(id >= LARGE_SCANS);
+        let layer = id - bank * LARGE_SCANS;
+        upload_plane(q, &arrays[bank][map], layer as u32, lod, width, data);
+        n += data.len();
+        queued += data.len();
+        if queued >= 48 * 1024 * 1024 {
+            q.submit([]);
+            queued = 0;
+        }
+    })?;
+    if queued > 0 {
+        q.submit([]);
+    }
+    eprintln!(
+        "Биомы · Poly Haven CC0 · {} × {side} + {} × {} · {:.1} МиБ",
+        LARGE_SCANS,
+        SCANS.len() - LARGE_SCANS,
+        side.min(2048),
+        n as f64 / 1048576.
+    );
+    Ok(arrays.map(|maps| maps.map(|t| t.create_view(&Default::default()))))
+}
+
 impl Materials {
     pub fn new(d: &Device, q: &Queue) -> Self {
         let size = match env::var("XSOURCE_WORLD_TEXTURES")
@@ -89,6 +132,27 @@ impl Materials {
                         None
                     }
                 });
+        let extra = path
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|_| data.is_some())
+            .and_then(|dir| {
+                let p = dir.join("habitats.xmat");
+                if !p.is_file() {
+                    return None;
+                }
+                match habitats(d, q, &p, size) {
+                    Ok(result) => Some(result),
+                    Err(e) => {
+                        eprintln!("Встроенные цвета окружения. {e:#}");
+                        None
+                    }
+                }
+            });
+
+        let habitats = extra.unwrap_or_else(|| {
+            std::array::from_fn(|_| textures(d, 1, 2).map(|t| t.create_view(&Default::default())))
+        });
         let views = data.unwrap_or_else(|| {
             textures(d, 1, pack::WORLD.len() as u32).map(|t| t.create_view(&Default::default()))
         });
@@ -105,7 +169,7 @@ impl Materials {
         Self {
             views,
             sampler,
-            plants: path.and_then(|p| p.parent().map(|dir| dir.join("plants"))),
+            habitats,
         }
     }
 }

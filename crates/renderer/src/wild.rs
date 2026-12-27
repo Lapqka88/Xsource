@@ -1,6 +1,8 @@
 //! Dedicated outdoor forward renderer. Scene entities and the ground texture
 //! share the same world coordinates in the simulation. Only the VP is in HU.
 mod canopy;
+mod mesh;
+mod plants;
 mod scans;
 use super::{
     Format, HDR, MOTION, Res, Stats, coast::Frame, color_clear, depth, geometry::buffer, pipeline,
@@ -15,7 +17,13 @@ use xsource::{
     sim::units::to_meters,
     wild::{Config, Landscape, TILE},
 };
-const SHADER: &str = concat!(include_str!("common.wgsl"), "\n", include_str!("wild.wgsl"));
+const SHADER: &str = concat!(
+    include_str!("common.wgsl"),
+    "\n",
+    include_str!("wild.wgsl"),
+    "\n",
+    include_str!("leaves.wgsl")
+);
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -115,6 +123,9 @@ pub(super) struct Valley {
     sky: RenderPipeline,
     trees: RenderPipeline,
     water: RenderPipeline,
+    solid: RenderPipeline,
+    shapes: Option<mesh::Shapes>,
+    herbs: plants::GroundCover,
 }
 
 fn mesh(d: &Device) -> (Buffer, Vec<std::ops::Range<u32>>) {
@@ -141,9 +152,9 @@ impl Valley {
         let maps = old
             .map(|v| v.maps.clone())
             .unwrap_or_else(|| scans::Materials::new(d, q));
-        if maps.plants.as_ref().is_some_and(|p| p.is_dir()) {
-            eprintln!("Долина · доступна библиотека подлеска");
-        }
+        let shapes = old
+            .and_then(|v| v.shapes.clone())
+            .or_else(|| mesh::Shapes::new(d));
         let fields = field(d, q, &world);
         let crowns = old
             .map(|v| v.crowns.clone())
@@ -186,6 +197,9 @@ impl Valley {
             trees: make("wild_crown", "crown_color"),
             sky: make("wild_sky", "atmosphere"),
             water: make("wild_water", "river_color"),
+            solid: make("wild_scan", "scan_color"),
+            shapes,
+            herbs: plants::GroundCover::default(),
         })
     }
     pub fn draw(&mut self, camera: &Camera, f: Frame<'_>) {
@@ -216,11 +230,31 @@ impl Valley {
                 && rel.dot(up).abs() < ty * z + r * (1. + ty * ty).sqrt()
         };
         let time = frame.simulation.map_or(f.o.time, |s| s.time);
+        let sim = frame.simulation;
+        let forest = sim.and_then(|s| s.wilderness.as_deref());
+        let weather = forest.map_or([2., 0.8, 0., 0.], |s| {
+            [s.wind.x, s.wind.y, s.wet, s.weather as u8 as f32]
+        });
+        let batches = if let Some(shapes) = &mut self.shapes {
+            let mut list = plants::Plants {
+                shapes,
+                world: w,
+                state: forest,
+                eye,
+                inside: &inside,
+                alpha: sim.map_or(1., |s| s.interpolation_alpha()),
+            };
+            list.nearby();
+            self.herbs.gather(&mut list);
+            shapes.upload(q)
+        } else {
+            Vec::new()
+        };
         let meta = Meta {
             size: [w.extent(), w.step, w.side as f32, time],
             right: right.extend(tx).to_array(),
             forward: forward.extend(ty).to_array(),
-            weather: [0., 0., 0., 0.],
+            weather,
         };
         q.write_buffer(&self.config, 0, bytemuck::bytes_of(&meta));
         let mut ground: [Vec<Item>; 7] = Default::default();
@@ -251,6 +285,12 @@ impl Valley {
                 liquid[lod].push(record);
             }
             for tree in w.trees_in(i) {
+                if self.shapes.is_some()
+                    && (tree.pos.distance_squared(eye) <= plants::GEOMETRY_END.powi(2)
+                        || forest.is_some_and(|s| s.moved.contains_key(&tree.id)))
+                {
+                    continue;
+                }
                 if !inside(
                     tree.pos + Vec3::Z * (tree.height * 0.5) - eye,
                     tree.height * 0.73,
@@ -282,7 +322,7 @@ impl Valley {
         let base = data.len() as u32;
         data.extend(stands);
         q.write_buffer(&self.items, 0, bytemuck::cast_slice(&data));
-        let resources = [
+        let mut resources = vec![
             uniform.as_entire_binding(),
             self.config.as_entire_binding(),
             self.items.as_entire_binding(),
@@ -296,6 +336,15 @@ impl Valley {
             Res::Sampler(linear),
             Res::TextureView(&self.crowns),
         ];
+        if let Some(shapes) = &self.shapes {
+            resources.push(shapes.vertices.as_entire_binding());
+            resources.push(shapes.instances.as_entire_binding());
+            for bank in &self.maps.habitats {
+                for view in bank {
+                    resources.push(Res::TextureView(view));
+                }
+            }
+        }
         let group = |pipe: &RenderPipeline, bindings: &[u32]| {
             let entries = bindings
                 .iter()
@@ -340,12 +389,31 @@ impl Valley {
         p.set_pipeline(&self.trees);
         p.set_bind_group(0, &group(&self.trees, &[0, 1, 2, 10, 11]), &[]);
         p.draw(0..6, base..data.len() as u32);
+        let mut count = 0;
+        if let Some(shapes) = &self.shapes {
+            p.set_index_buffer(shapes.indices.slice(..), wgpu::IndexFormat::Uint32);
+            p.set_pipeline(&self.solid);
+            p.set_bind_group(
+                0,
+                &group(
+                    &self.solid,
+                    &[0, 1, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19],
+                ),
+                &[],
+            );
+            for b in &batches {
+                draws += 1;
+                triangles += b.indices.len() / 3 * b.instances.len();
+                count += b.instances.len();
+                p.draw_indexed(b.indices.clone(), 0, b.instances.clone());
+            }
+        }
         p.set_pipeline(&self.sky);
         p.set_bind_group(0, &group(&self.sky, &[0, 1]), &[]);
         p.draw(0..3, 0..1);
         *stats = Stats {
-            visible: data.len(),
-            total: w.trees.len() + w.tiles.len() * 2,
+            visible: data.len() + count,
+            total: w.trees.len() + w.tiles.len() * 2 + count,
             triangles,
             draws,
         };

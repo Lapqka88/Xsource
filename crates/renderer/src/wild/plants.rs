@@ -1,0 +1,215 @@
+use super::{
+    Landscape, Vec3,
+    mesh::{Pose, Shapes},
+};
+use glam::Quat;
+use xsource::{
+    sim::Wilderness,
+    wild::{Herb, Model, Object, Species},
+};
+
+pub(super) const GEOMETRY_END: f32 = 158.;
+#[derive(Default, Clone)]
+pub(super) struct GroundCover {
+    patches: std::collections::BTreeMap<(i32, i32), Vec<Herb>>,
+}
+impl GroundCover {
+    pub fn gather(&mut self, visible: &mut Plants<'_>) {
+        let eye = visible.eye;
+        let w = visible.world;
+        let center = (eye.truncate() / 8.).floor().as_ivec2();
+        self.patches
+            .retain(|&(x, y), _| (x - center.x).abs() <= 6 && (y - center.y).abs() <= 6);
+        for y in center.y - 5..=center.y + 5 {
+            for x in center.x - 5..=center.x + 5 {
+                let p = glam::Vec2::new(x as f32 + 0.5, y as f32 + 0.5) * 8.;
+                let z = w.at(p).h;
+                let v = p.extend(z) - eye;
+                if v.length_squared() > 40. * 40. || !(visible.inside)(v, 8.5) {
+                    continue;
+                }
+                let patch = self.patches.entry((x, y)).or_insert_with(|| {
+                    let mut out = Vec::new();
+                    w.herbs(x, y, |a| out.push(a));
+                    out
+                });
+                for &h in patch.iter() {
+                    let v = h.pos - eye;
+                    let d = v.length();
+                    if d > 26. + h.height * 18. || !(visible.inside)(v, 1.3 * h.height) {
+                        continue;
+                    }
+                    let mut height = h.height;
+                    let near = matches!(
+                        h.model,
+                        Model::GrassMedium01 | Model::GrassMedium02 | Model::GrassBermuda01
+                    );
+                    let lod = if d < if near { 4.6 } else { 5.7 } {
+                        0
+                    } else if d < 14. {
+                        1
+                    } else {
+                        2
+                    };
+                    if d > 19. {
+                        height *= ((27. + height * 16. - d) * 0.13).clamp(0.01, 1.);
+                    }
+                    let q = Quat::from_rotation_z(std::f32::consts::TAU * h.random(4));
+                    let pose = Pose::new(
+                        h.pos,
+                        q,
+                        Vec3::splat(height),
+                        if near { 5. } else { 4. },
+                        h.random(3),
+                        [1. - h.stiffness, 0., 0., 0.],
+                    );
+                    visible.shapes.add(h.model, h.random(16), lod, pose);
+                }
+            }
+        }
+    }
+}
+
+pub(super) struct Plants<'a> {
+    pub shapes: &'a mut Shapes,
+    pub world: &'a Landscape,
+    pub state: Option<&'a Wilderness>,
+    pub eye: Vec3,
+    pub inside: &'a dyn Fn(Vec3, f32) -> bool,
+    pub alpha: f32,
+}
+impl Plants<'_> {
+    pub fn nearby(&mut self) {
+        let w = self.world;
+        let eye = self.eye;
+        for i in w.tile_ids(eye.truncate(), GEOMETRY_END + 5.) {
+            let t = &w.tiles[i];
+            let c = t.center.extend((t.min_h + t.max_h) * 0.5 + 7.);
+            if !(self.inside)(c - eye, 32. + (t.max_h - t.min_h) * 0.5) {
+                continue;
+            }
+            for &o in w.trees_in(i) {
+                if self.state.is_some_and(|s| s.moved.contains_key(&o.id)) {
+                    self.insert(
+                        Object {
+                            kind: Species::Stump,
+                            height: 0.37,
+                            width: o.radius * 1.52,
+                            ..o
+                        },
+                        false,
+                    )
+                } else {
+                    self.insert(o, false);
+                }
+            }
+            if t.center.distance_squared(eye.truncate()) < 110. * 110. {
+                w.scatter(i, |o| {
+                    if self.state.is_none_or(|s| !s.moved.contains_key(&o.id)) {
+                        self.insert(o, false);
+                    }
+                });
+            }
+        }
+        if let Some(s) = self.state {
+            for f in s.moved.values() {
+                self.insert(f.source, true);
+            }
+        }
+    }
+    fn insert(&mut self, o: Object, loose: bool) {
+        let b = loose
+            .then(|| self.state.unwrap().moved.get(&o.id))
+            .flatten();
+        let p = b.map_or(o.pos, |f| f.pos);
+        let tree = o.kind.tree();
+        let size = o.height.max(o.radius);
+        let r = if tree { size * 0.81 } else { size * 1.65 };
+        let d = p.distance(self.eye);
+        let end = if tree {
+            GEOMETRY_END
+        } else {
+            (size * 53. + 15.).min(87.)
+        };
+        if d > end
+            || !(self.inside)(
+                p - self.eye + Vec3::Z * (size * 0.44),
+                if loose { size * 1.52 } else { r },
+            )
+        {
+            return;
+        }
+        let (origin, rot) = b.map_or_else(|| o.rest_pose(self.world), |f| f.pose(self.alpha));
+        let near = if tree {
+            17.2
+        } else {
+            (size * 6. + 1.4).min(10.)
+        };
+        let far = if tree {
+            48.5
+        } else {
+            (size * 19. + 4.).min(32.)
+        };
+        let lod = usize::from(d > near) + usize::from(d > far);
+        let species = o.model(self.world);
+        let scale = o.model_scale(species);
+        let seed = o.random(67);
+        let kind = match o.kind {
+            Species::Birch => 2.,
+            Species::Oak => 1.,
+            Species::Fir | Species::Pine => 3.,
+            Species::Shrub => 4.,
+            Species::Stump | Species::Driftwood => 6.,
+            _ => 0.,
+        };
+        let flex = if loose {
+            0.
+        } else if tree {
+            0.42
+        } else if o.kind == Species::Shrub {
+            0.71
+        } else {
+            0.
+        };
+        let wet = b.map_or_else(
+            || ((self.world.at(p.truncate()).water - p.z + 0.055) / 0.12).clamp(0., 1.),
+            |f| f.wet,
+        );
+        let cut = if tree {
+            self.state
+                .and_then(|s| s.cuts.get(&o.id))
+                .copied()
+                .unwrap_or_default()
+        } else {
+            0.
+        };
+        let state = [flex, wet, cut, if loose { 1. } else { 0. }];
+        let pose = Pose::new(origin, rot, scale, kind, seed, state);
+        self.shapes.add(species, o.random(333), lod, pose);
+        if tree && d < 25. && !loose {
+            let radius = o.radius;
+            let q = Quat::from_rotation_arc(Vec3::Z, self.world.normal(p.truncate())) * rot;
+            let pos = p - Vec3::Z * 0.041;
+            let s = Vec3::new(radius * 3.94, radius * 3.86, radius * 0.8);
+            let root = if seed < 0.44 {
+                Model::PineRoots
+            } else if seed < 0.63 {
+                Model::RootCluster01
+            } else {
+                Model::RootCluster02
+            };
+            self.shapes.add(
+                root,
+                seed,
+                if d < 4.2 {
+                    0
+                } else if d < 14. {
+                    1
+                } else {
+                    2
+                },
+                Pose::new(pos, q, s, 6., seed, [0.; 4]),
+            );
+        }
+    }
+}

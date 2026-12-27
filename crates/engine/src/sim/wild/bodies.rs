@@ -34,26 +34,42 @@ fn ground(w: &Landscape, i: usize) -> ColliderBuilder {
         ))
         .friction(0.76)
 }
-fn shape(o: Object) -> ColliderBuilder {
+fn shape(o: Object, w: &Landscape, lib: Option<&crate::wild::Collection>) -> ColliderBuilder {
     let r = o.radius;
     let h = o.height;
-    let builder = match o.kind {
-        Species::Rock | Species::Pebble => {
-            let z = h * 0.52;
-            let f = r.min(o.width).min(z) * 0.82;
-            ColliderBuilder::round_cuboid(r - f, o.width - f, z - f, f).translation(Vec3::Z * z)
+    let scanned = lib
+        .filter(|_| matches!(o.kind, Species::Rock | Species::Pebble | Species::Driftwood))
+        .and_then(|lib| {
+            let model = o.model(w);
+            let mesh = &lib.forms[lib.variant(model, o.random(333))];
+            let scale = o.model_scale(model);
+            let pts = mesh.support.iter().map(|&v| v * scale).collect::<Vec<_>>();
+            if pts.len() < 4 {
+                return None;
+            }
+            ColliderBuilder::convex_hull(&pts)
+        });
+    let builder = if let Some(col) = scanned {
+        col
+    } else {
+        match o.kind {
+            Species::Rock | Species::Pebble => {
+                let z = h * 0.52;
+                let f = r.min(o.width).min(z) * 0.82;
+                ColliderBuilder::round_cuboid(r - f, o.width - f, z - f, f).translation(Vec3::Z * z)
+            }
+            Species::Driftwood => {
+                ColliderBuilder::capsule_x((0.5 * h - r).max(0.), r).translation(Vec3::Z * r)
+            }
+            Species::Shrub => ColliderBuilder::capsule_z(h * 0.28, r * 0.85)
+                .translation(Vec3::Z * h * 0.38)
+                .sensor(true),
+            Species::Stump => ColliderBuilder::cylinder(h * 0.5, r).position(Pose::from_parts(
+                Vec3::Z * h * 0.5,
+                Quat::from_rotation_x(FRAC_PI_2),
+            )),
+            _ => ColliderBuilder::capsule_from_endpoints(Vec3::Z * r, Vec3::Z * (h * 0.84), r),
         }
-        Species::Driftwood => {
-            ColliderBuilder::capsule_x((0.5 * h - r).max(0.), r).translation(Vec3::Z * r)
-        }
-        Species::Shrub => ColliderBuilder::capsule_z(h * 0.28, r * 0.85)
-            .translation(Vec3::Z * h * 0.38)
-            .sensor(true),
-        Species::Stump => ColliderBuilder::cylinder(h * 0.5, r).position(Pose::from_parts(
-            Vec3::Z * h * 0.5,
-            Quat::from_rotation_x(FRAC_PI_2),
-        )),
-        _ => ColliderBuilder::capsule_from_endpoints(Vec3::Z * r, Vec3::Z * (h * 0.84), r),
     };
     builder
         .mass(o.mass_kg())
@@ -64,16 +80,27 @@ fn shape(o: Object) -> ColliderBuilder {
         })
         .restitution(0.043)
 }
-fn insert_static(r: &mut RigidWorld, o: Object) -> Active {
-    let mut col = shape(o).build();
-    let base = Pose::from_parts(o.pos, Quat::from_rotation_z(o.yaw));
+fn insert_static(
+    r: &mut RigidWorld,
+    o: Object,
+    w: &Landscape,
+    lib: Option<&crate::wild::Collection>,
+) -> Active {
+    let mut col = shape(o, w, lib).build();
+    let (p, rot) = o.rest_pose(w);
+    let base = Pose::from_parts(p, rot);
     col.set_position(base * *col.position());
     Active {
         object: o,
         handle: r.world.insert_collider(col, None),
     }
 }
-fn insert_loose(r: &mut RigidWorld, f: &FieldBody) -> RigidBodyHandle {
+fn insert_loose(
+    r: &mut RigidWorld,
+    f: &FieldBody,
+    w: &Landscape,
+    lib: Option<&crate::wild::Collection>,
+) -> RigidBodyHandle {
     let o = f.source;
     let mut builder = RigidBodyBuilder::dynamic()
         .pose(Pose::from_parts(f.pos, f.rotation))
@@ -114,7 +141,7 @@ fn insert_loose(r: &mut RigidWorld, f: &FieldBody) -> RigidBodyHandle {
             );
         }
     } else {
-        r.world.insert_collider(shape(o), Some(h));
+        r.world.insert_collider(shape(o, w, lib), Some(h));
     }
     h
 }
@@ -155,7 +182,7 @@ impl Wilderness {
                     f.handle = None;
                 }
             } else if near {
-                f.handle = Some(insert_loose(r, f));
+                f.handle = Some(insert_loose(r, f, w, self.shapes.as_deref()));
             }
         }
         for i in wanted {
@@ -175,7 +202,8 @@ impl Wilderness {
                     local = stump(o);
                 }
                 chunk.objects.push(o.id);
-                self.active.insert(o.id, insert_static(r, local));
+                self.active
+                    .insert(o.id, insert_static(r, local, w, self.shapes.as_deref()));
             };
             for &o in w.trees_in(i) {
                 add(o)
@@ -192,9 +220,12 @@ impl Wilderness {
             r.world.remove_collider(a.handle);
         }
         if o.kind.tree() {
-            self.active.insert(o.id, insert_static(r, stump(o)));
+            self.active.insert(
+                o.id,
+                insert_static(r, stump(o), &self.world, self.shapes.as_deref()),
+            );
         }
-        let rot = Quat::from_rotation_z(o.yaw);
+        let (_, rot) = o.rest_pose(&self.world);
         let mut f = FieldBody {
             source: o,
             pos: o.pos,
@@ -208,7 +239,7 @@ impl Wilderness {
             wet: self.wet,
             handle: None,
         };
-        f.handle = Some(insert_loose(r, &f));
+        f.handle = Some(insert_loose(r, &f, &self.world, self.shapes.as_deref()));
         self.moved.insert(o.id, f);
     }
     pub(super) fn trace(&self, r: &RigidWorld, eye: Vec3, dir: Vec3) -> Option<(Object, f32)> {

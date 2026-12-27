@@ -85,6 +85,7 @@ impl FieldBody {
 #[derive(Clone, Debug)]
 pub struct Wilderness {
     pub world: Arc<Landscape>,
+    pub shapes: Option<Arc<crate::wild::Collection>>,
     chunks: BTreeMap<usize, Chunk>,
     active: BTreeMap<u32, Active>,
     pub moved: BTreeMap<u32, FieldBody>,
@@ -113,6 +114,7 @@ impl Wilderness {
     pub(super) fn new(config: Config, feet: Vec3, r: &mut RigidWorld) -> Option<Self> {
         let mut result = Self {
             world: Landscape::shared(config).ok()?,
+            shapes: crate::wild::Collection::local(),
             chunks: BTreeMap::new(),
             active: BTreeMap::new(),
             moved: BTreeMap::new(),
