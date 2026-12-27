@@ -20,6 +20,36 @@ struct Source {
     views: Vec<View>,
     accessors: Vec<Accessor>,
     meshes: Vec<Model>,
+    #[serde(default)]
+    materials: Vec<Material>,
+    #[serde(default)]
+    textures: Vec<Texture>,
+    #[serde(default)]
+    images: Vec<Image>,
+}
+#[derive(Deserialize)]
+struct Material {
+    #[serde(rename = "pbrMetallicRoughness")]
+    pbr: Pbr,
+    #[serde(rename = "alphaMode")]
+    mode: Option<String>,
+}
+#[derive(Deserialize)]
+struct Pbr {
+    #[serde(rename = "baseColorTexture")]
+    color: Map,
+}
+#[derive(Deserialize)]
+struct Map {
+    index: usize,
+}
+#[derive(Deserialize)]
+struct Texture {
+    source: usize,
+}
+#[derive(Deserialize)]
+struct Image {
+    uri: String,
 }
 #[derive(Deserialize)]
 struct Model {
@@ -30,6 +60,8 @@ struct Part {
     attributes: Attributes,
     indices: usize,
     mode: Option<u32>,
+    #[serde(default)]
+    material: usize,
 }
 #[derive(Deserialize)]
 struct Attributes {
@@ -81,7 +113,7 @@ impl Source {
     ) -> Result<&'a [u8]> {
         let a = self.item(i)?;
         ensure!(
-            a.component_type == component && a.shape == shape && a.count <= 900000,
+            a.component_type == component && a.shape == shape && a.count <= 9000000,
             "Неизвестный формат вершин"
         );
         let v = self
@@ -104,6 +136,9 @@ impl Source {
             .get(idx)
             .and_then(|m| m.primitives.first())
             .context("Нет нужной модели")?;
+        self.part(data, part, layer)
+    }
+    fn part(&self, data: &[u8], part: &Part, layer: u32) -> Result<Mesh> {
         ensure!(part.mode.unwrap_or(4) == 4, "Ожидались треугольники");
         let a = &part.attributes;
         let points = self.bytes(data, a.position, 5126, 12, "VEC3")?;
@@ -113,7 +148,7 @@ impl Source {
             !points.is_empty()
                 && points.len() == normals.len()
                 && points.len() / 12 == uv.len() / 8
-                && points.len() <= 12 * 210000,
+                && points.len() <= 12 * 3100000,
             "Число вершин и нормалей различается"
         );
         let indices = self.item(part.indices)?;
@@ -144,11 +179,11 @@ impl Source {
             let tex = Vec2::new(f(t), f(&t[4..]));
             ensure!(
                 pos.is_finite()
-                    && pos.abs().max_element() <= 16.
+                    && pos.abs().max_element() <= 512.
                     && normal.is_finite()
                     && normal.length_squared() <= 4.
                     && tex.is_finite()
-                    && tex.abs().max_element() <= 32.,
+                    && tex.abs().max_element() <= 1024.,
                 "Вершина вне допустимых границ"
             );
             mesh.vertex(Vertex::new(
@@ -197,6 +232,63 @@ impl Plant {
     }
 }
 
+/// Rebuild meshes only from named files in the local offline library. A glTF
+/// image identifier is used purely as a lookup key and never as an IO path.
+pub fn read_collection(
+    dir: &Path,
+    source: usize,
+    mut emit: impl FnMut(usize, Vec<Mesh>) -> Result<()>,
+) -> Result<()> {
+    use super::catalog::{CUTOUT_BIT, MODELS, image_layer, masked};
+    let name = MODELS.get(source).context("Номер набора вне каталога")?;
+    let json = read(&dir.join(format!("{name}_4k.gltf")), 512 * 1024)?;
+    let model: Source = serde_json::from_slice(&json)?;
+    let data = read(&dir.join(format!("{name}.bin")), 216 * 1024 * 1024)?;
+    ensure!(
+        (1..=64).contains(&model.meshes.len()),
+        "Неверное число вариантов"
+    );
+    let mut budget = 30_000_000usize;
+    for (i, m) in model.meshes.iter().enumerate() {
+        ensure!(
+            (1..=8).contains(&m.primitives.len()),
+            "Неверное число частей"
+        );
+        let mut parts = Vec::new();
+        for p in &m.primitives {
+            let cost = model
+                .item(p.attributes.position)?
+                .count
+                .saturating_mul(2)
+                .saturating_add(model.item(p.indices)?.count);
+            budget = budget.checked_sub(cost).context("Превышен размер модели")?;
+            let material = model
+                .materials
+                .get(p.material)
+                .context("Неизвестный материал")?;
+            let uri = &model
+                .textures
+                .get(material.pbr.color.index)
+                .and_then(|t| model.images.get(t.source))
+                .context("Нет цвета")?
+                .uri;
+            let key = uri
+                .strip_prefix("textures/")
+                .and_then(|v| v.strip_suffix("_diff_4k.jpg"))
+                .context("Неверное название карты")?;
+            let layer = image_layer(key).context("Карта за пределами библиотеки")?;
+            let alpha = matches!(material.mode.as_deref(), Some("BLEND" | "MASK"))
+                || key.ends_with("_twigs")
+                || key.ends_with("_twig")
+                || key.ends_with("_leaves")
+                || key == "grass_bermuda_01";
+            let cut = alpha && (layer < 15 || masked(key));
+            parts.push(model.part(&data, p, layer | if cut { CUTOUT_BIT } else { 0 })?);
+        }
+        emit(i, parts)?;
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,6 +309,9 @@ mod tests {
                 shape: "VEC3".into(),
             }],
             meshes: vec![],
+            materials: vec![],
+            images: vec![],
+            textures: vec![],
         };
         let data = [0; 12];
         assert!(src.bytes(&data, 0, 5126, 12, "VEC3").is_ok());

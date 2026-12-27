@@ -3,6 +3,7 @@
 param(
     [string] $Cache = ".local/polyhaven-world",
     [string] $Out = ".local/Wilds/materials/world.xmat",
+    [switch] $Habitats,
     [switch] $VerifyOnly,
     [switch] $Offline
 )
@@ -12,12 +13,21 @@ try {
     if (!$VerifyOnly -and (Test-Path -LiteralPath $Out)) {
         throw "Файл уже существует. Укажите другое имя через -Out."
     }
+    $library = Join-Path (Split-Path -Parent $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)) "habitats.xveg"
+    $habitatMaps = Join-Path (Split-Path -Parent $library) "habitats.xmat"
+    if ($Habitats -and !$VerifyOnly -and ((Test-Path -LiteralPath $library) -or (Test-Path -LiteralPath $habitatMaps))) {
+        throw 'В этой папке уже есть библиотека биомов. Укажите новую папку через -Out.'
+    }
+    $sources = @(Get-Content -LiteralPath "$PSScriptRoot/world-materials.sha256")
+    if ($Habitats) {
+        $sources += Get-Content -LiteralPath "$PSScriptRoot/world-habitats.sha256"
+    }
     $root = New-Item -ItemType Directory -Force -Path $Cache
     $agent = 'Xsource/0.1 (https://github.com/Lapqka88/Xsource; offline material import for terrain and forest)'
     $cdn = "https://dl.polyhaven.org/file/ph-assets"
-    foreach ($line in Get-Content -LiteralPath "$PSScriptRoot/world-materials.sha256") {
+    foreach ($line in $sources) {
         if ($line -cnotmatch '^([a-f0-9]{64})  ((?:Textures|Models)/(?:jpg|gltf)/[48]k/[a-z0-9_]+/([a-z0-9_]+\.(?:jpg|bin|gltf)))$') {
-            throw "Неверная запись в world-materials.sha256"
+            throw "Неверная запись в списке ресурсов"
         }
         $checksum, $remote, $file = $Matches[1], $Matches[2], $Matches[3]
         $path = Join-Path $root $file
@@ -36,11 +46,17 @@ try {
         }
     }
     if ($VerifyOnly) {
-        Write-Output 'Все файлы проверены'
+        Write-Output ("Проверены все файлы, " + $sources.Count)
         return
     }
     & cargo run --release --locked -p xsource-renderer --example pack_beach -- $root.FullName $Out --world
     if ($LASTEXITCODE -ne 0) { throw "Не удалось собрать материалы" }
+    if ($Habitats) {
+        & cargo run --release --locked -p xsource-renderer --example pack_beach -- $root.FullName $habitatMaps --habitats
+        if ($LASTEXITCODE -ne 0) { throw "Не удалось собрать карты биомов" }
+        & cargo run --release --locked -p xsource-renderer --example pack_habitats -- $root.FullName $library
+        if ($LASTEXITCODE -ne 0) { throw "Не удалось собрать геометрию биомов" }
+    }
     $plantRoot=New-Item -ItemType Directory -Force -Path (Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $Out)) 'plants')
     foreach ($line in Get-Content -LiteralPath "$PSScriptRoot/world-materials.sha256") {
         if ($line -cmatch '^([a-f0-9]{64})  Models/gltf/[48]k/[a-z0-9_]+/([a-z0-9_]+\.(?:bin|gltf))$') {

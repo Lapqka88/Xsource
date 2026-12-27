@@ -1,7 +1,14 @@
 //! Streamable outdoor worlds. Coordinates are in metres until the Scene boundary.
 //! Save the generator parameters, not a separate mesh for each tree.
 mod botany;
-pub use botany::Plant;
+pub mod catalog;
+mod herbs;
+mod kinds;
+pub use herbs::Herb;
+mod library;
+pub use botany::{Plant, read_collection};
+pub use kinds::Model;
+pub use library::{Collection, Detail, Form, LEVELS, Point, SCULPT, habitat_path};
 mod relief;
 mod stands;
 use crate::{

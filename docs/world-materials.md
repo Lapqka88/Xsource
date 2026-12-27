@@ -23,10 +23,107 @@
 В PowerShell 7 выполните из корня проекта с Rust и curl.exe
 
 ```powershell
-./tools/fetch-world.ps1
+./tools/fetch-world.ps1 -Habitats
 $env:XSOURCE_WORLD_PACK = (Resolve-Path .local/Wilds/materials/world.xmat).Path
 ```
 
-[Скрипт](../tools/fetch-world.ps1) проверяет все 85 файлов по [SHA-256](../tools/world-materials.sha256). Для повторной проверки кэша используйте `-VerifyOnly`, для сборки из него без доступа к сети используйте `-Offline -Out .local/ДругаяСборка/materials/world.xmat`. Существующие комплекты не заменяются. Загрузка составляет 846 436 336 байт. Пять наборов геометрии хранятся рядом с комплектом в подкаталоге `plants`.
+Для полной сборки понадобится свободное место под 4,31 ГБ исходных файлов, 4,07 ГБ готовых данных, а также под сборку Cargo. Параметр `-Habitats` подключает [ещё 456 файлов](../tools/world-habitats.sha256). Всего проверяется 541 файл. Сборка использует конвертер на Rust и [meshoptimizer](https://github.com/zeux/meshoptimizer) через [meshopt](https://docs.rs/meshopt/0.6.2/meshopt/). Для конвертера нужен компилятор C++.
+
+Без `-Habitats` [скрипт](../tools/fetch-world.ps1) проверяет 85 базовых файлов по [SHA-256](../tools/world-materials.sha256). Для повторной проверки кэша используйте `-VerifyOnly`, для пересборки библиотеки биомов из него без доступа к сети используйте `-Habitats -Offline -Out .local/ДругаяСборка/materials/world.xmat`. Существующие комплекты не заменяются. Базовая загрузка составляет 846 436 336 байт. Пять наборов геометрии хранятся рядом с комплектом в подкаталоге `plants`.
 
 В `world.xmat` находятся 19 слоёв 4096 × 4096. Цвет записан в sRGB, прозрачность или высота в альфа-канале, нормали XY, затенение и шероховатость в двух текстурах BC5. Песок уменьшен с 8192 × 8192, кора дуба с 4096 × 8192. Средний цвет листвы при уменьшении взвешен по площади видимой части. Контрольные суммы проверяются при чтении уровней. Полный файл занимает 1 275 072 908 байт.
+
+## Состав библиотеки биомов
+
+В каталоге `materials` рядом с файлом `world.xmat` конвертер создаёт ещё два файла.
+
+- `habitats.xmat` занимает 2 734 706 888 байт. В нём 24 материала 4096 × 4096 и 67 материалов 2048 × 2048 из исходников 4K. Всего с базовыми поверхностями доступно 43 слоя в 4K и 67 в 2K. Переменная `XSOURCE_WORLD_TEXTURES` задаёт верхнюю границу разрешения. Поддерживаются `4k` по умолчанию, `2k`, `1k` и `off`.
+- `habitats.xveg` занимает 57 848 832 байта. Конвертер проверяет геометрию, подготавливает три уровня детализации и точки для выпуклых оболочек. В первой сборке получилось 1 253 737, 279 404 и 40 915 треугольников соответственно. Суммы относятся к одному экземпляру каждого меша во всей библиотеке. Реальная нагрузка зависит от камеры.
+
+В таблице приведены исходные модели из [каталога Poly Haven](https://polyhaven.com/models), включая сканы, модели с процедурными ветвями и плоскости с маской прозрачности. Один исходник может содержать целую группу трав или несколько отдельных камней. Точное число вариантов учтено до выбора биома и поворота экземпляра. Уменьшенные копии одного меша не учитываются в общем числе вариантов. Материалы можно использовать по [CC0](https://polyhaven.com/license).
+
+| Набор | Авторы и участники | Мешей | Треугольников до обработки |
+| --- | --- | ---: | ---: |
+| [Bark Debris 01](https://polyhaven.com/a/bark_debris_01) | Greg Zaal, Jenelle van Heerden | 4 | 193406 |
+| [Boulder 01](https://polyhaven.com/a/boulder_01) | Rico Cilliers | 1 | 66122 |
+| [Celandine 01](https://polyhaven.com/a/celandine_01) | Rob Tuytel, Rico Cilliers | 5 | 8966 |
+| [Cheiridopsis Succulent](https://polyhaven.com/a/cheiridopsis_succulent) | James Ray Cock, Jenelle van Heerden | 9 | 82438 |
+| [Coast Land Rocks 02](https://polyhaven.com/a/coast_land_rocks_02) | Rob Tuytel, Rico Cilliers | 1 | 1291146 |
+| [Coast Land Rocks 03](https://polyhaven.com/a/coast_land_rocks_03) | Rob Tuytel, Rico Cilliers | 1 | 1096655 |
+| [Coast Land Rocks 04](https://polyhaven.com/a/coast_land_rocks_04) | Rob Tuytel, Rico Cilliers | 1 | 1086668 |
+| [Coast Rocks 01](https://polyhaven.com/a/coast_rocks_01) | Rob Tuytel, Rico Cilliers | 1 | 679936 |
+| [Coast Rocks 02](https://polyhaven.com/a/coast_rocks_02) | Rob Tuytel, Rico Cilliers | 1 | 1260423 |
+| [Coast Rocks 03](https://polyhaven.com/a/coast_rocks_03) | Rob Tuytel, Rico Cilliers | 1 | 813464 |
+| [Coast Rocks 05](https://polyhaven.com/a/coast_rocks_05) | Rob Tuytel | 1 | 771724 |
+| [Coastal Cliff 01](https://polyhaven.com/a/coastal_cliff_01) | Rob Tuytel, Rico Cilliers | 1 | 461824 |
+| [Coastal Cliff 02](https://polyhaven.com/a/coastal_cliff_02) | Rob Tuytel | 1 | 943284 |
+| [Coastal Cliff 04](https://polyhaven.com/a/coastal_cliff_04) | Rob Tuytel, Rico Cilliers | 1 | 1537926 |
+| [Crystalline Iceplant](https://polyhaven.com/a/crystalline_iceplant) | James Ray Cock, Jenelle van Heerden | 8 | 13094 |
+| [Dandelion 01](https://polyhaven.com/a/dandelion_01) | Rob Tuytel, Rico Cilliers | 5 | 54764 |
+| [Dead Quiver Branch 01](https://polyhaven.com/a/dead_quiver_branch_01) | Greg Zaal, Jenelle van Heerden | 1 | 14834 |
+| [Dead Quiver Branch 02](https://polyhaven.com/a/dead_quiver_branch_02) | Greg Zaal, Jenelle van Heerden | 1 | 14386 |
+| [Dead Quiver Trunk](https://polyhaven.com/a/dead_quiver_trunk) | James Ray Cock, Dario Barresi, Rico Cilliers | 1 | 17978 |
+| [Dead Tree Trunk](https://polyhaven.com/a/dead_tree_trunk) | Rob Tuytel | 1 | 101802 |
+| [Dead Tree Trunk 02](https://polyhaven.com/a/dead_tree_trunk_02) | Jenelle van Heerden, Rico Cilliers | 1 | 83128 |
+| [Didelta Spinosa](https://polyhaven.com/a/didelta_spinosa) | Jenelle van Heerden | 3 | 417187 |
+| [Dry Branches Medium 01](https://polyhaven.com/a/dry_branches_medium_01) | Rico Cilliers | 3 | 16803 |
+| [Dry Quiver Leaf](https://polyhaven.com/a/dry_quiver_leaf) | Greg Zaal, Rico Cilliers | 2 | 78720 |
+| [Fern 02](https://polyhaven.com/a/fern_02) | Rob Tuytel, Rico Cilliers | 4 | 6232 |
+| [Fir Sapling](https://polyhaven.com/a/fir_sapling) | Rob Tuytel, Rico Cilliers | 3 | 433021 |
+| [Fir Sapling Medium](https://polyhaven.com/a/fir_sapling_medium) | Rob Tuytel, Rico Cilliers | 3 | 1533513 |
+| [Flower Empodium](https://polyhaven.com/a/flower_empodium) | Jenelle van Heerden, Rico Cilliers | 5 | 3053 |
+| [Flower Gazania](https://polyhaven.com/a/flower_gazania) | James Ray Cock, Jenelle van Heerden | 8 | 14340 |
+| [Flower Heliophila](https://polyhaven.com/a/flower_heliophila) | Jenelle van Heerden | 3 | 101621 |
+| [Flower Stinkkruid](https://polyhaven.com/a/flower_stinkkruid) | Jenelle van Heerden, Rico Cilliers | 4 | 80716 |
+| [Flower Ursinia](https://polyhaven.com/a/flower_ursinia) | Jenelle van Heerden, Rico Cilliers | 5 | 24933 |
+| [Grass Bermuda 01](https://polyhaven.com/a/grass_bermuda_01) | Rico Cilliers | 21 | 941 |
+| [Grass Medium 01](https://polyhaven.com/a/grass_medium_01) | Rob Tuytel, Rico Cilliers | 17 | 24730 |
+| [Grass Medium 02](https://polyhaven.com/a/grass_medium_02) | Rico Cilliers | 5 | 7842 |
+| [Island Tree 01](https://polyhaven.com/a/island_tree_01) | Rob Tuytel, Rico Cilliers | 1 | 1599403 |
+| [Island Tree 02](https://polyhaven.com/a/island_tree_02) | Rob Tuytel, Rico Cilliers | 1 | 1072213 |
+| [Island Tree 03](https://polyhaven.com/a/island_tree_03) | Rob Tuytel, Rico Cilliers | 1 | 2085320 |
+| [Jacaranda Tree](https://polyhaven.com/a/jacaranda_tree) | Rob Tuytel, Rico Cilliers | 1 | 3863832 |
+| [Lambis Shell](https://polyhaven.com/a/lambis_shell) | Kuutti Siitonen | 1 | 12498 |
+| [Leipoldtia Schultzei](https://polyhaven.com/a/leipoldtia_schultzei) | Jenelle van Heerden | 3 | 385504 |
+| [Moss 01](https://polyhaven.com/a/moss_01) | Rob Tuytel | 12 | 204 |
+| [Namaqualand Boulder 02](https://polyhaven.com/a/namaqualand_boulder_02) | Greg Zaal, Rico Cilliers | 1 | 97964 |
+| [Namaqualand Boulder 03](https://polyhaven.com/a/namaqualand_boulder_03) | Jenelle van Heerden, Dario Barresi | 1 | 64826 |
+| [Namaqualand Boulder 04](https://polyhaven.com/a/namaqualand_boulder_04) | Jenelle van Heerden | 1 | 59066 |
+| [Namaqualand Boulder 05](https://polyhaven.com/a/namaqualand_boulder_05) | Jenelle van Heerden, Dario Barresi | 1 | 89618 |
+| [Namaqualand Boulder 06](https://polyhaven.com/a/namaqualand_boulder_06) | Greg Zaal, Jenelle van Heerden | 1 | 109114 |
+| [Namaqualand Boulders 01](https://polyhaven.com/a/namaqualand_boulders_01) | Greg Zaal, Jenelle van Heerden | 2 | 40850 |
+| [Namaqualand Cliff 01](https://polyhaven.com/a/namaqualand_cliff_01) | Jenelle van Heerden, Rico Cilliers | 1 | 94369 |
+| [Namaqualand Cliff 02](https://polyhaven.com/a/namaqualand_cliff_02) | Dario Barresi, Rico Cilliers | 1 | 194080 |
+| [Namaqualand Rocks 01](https://polyhaven.com/a/namaqualand_rocks_01) | Greg Zaal, Jenelle van Heerden | 4 | 85716 |
+| [Namaqualand Stones 01](https://polyhaven.com/a/namaqualand_stones_01) | Greg Zaal, Jenelle van Heerden | 5 | 70124 |
+| [Nettle Plant](https://polyhaven.com/a/nettle_plant) | Rob Tuytel, Rico Cilliers | 6 | 31304 |
+| [Othonna Cerarioides](https://polyhaven.com/a/othonna_cerarioides) | James Ray Cock, Jenelle van Heerden | 7 | 118149 |
+| [Periwinkle Plant](https://polyhaven.com/a/periwinkle_plant) | Amal Kumar | 6 | 34350 |
+| [Pine Roots](https://polyhaven.com/a/pine_roots) | Rob Tuytel | 2 | 162693 |
+| [Pine Sapling Small](https://polyhaven.com/a/pine_sapling_small) | Rob Tuytel, Rico Cilliers | 3 | 398144 |
+| [Quiver Tree 01](https://polyhaven.com/a/quiver_tree_01) | James Ray Cock, Dario Barresi, Rico Cilliers | 1 | 150124 |
+| [Quiver Tree 02](https://polyhaven.com/a/quiver_tree_02) | Dario Barresi, Rico Cilliers | 1 | 82074 |
+| [Rock 07](https://polyhaven.com/a/rock_07) | Jenelle van Heerden | 1 | 14844 |
+| [Rock 09](https://polyhaven.com/a/rock_09) | Jenelle van Heerden | 1 | 12416 |
+| [Rock Face 01](https://polyhaven.com/a/rock_face_01) | Dario Barresi | 1 | 20174 |
+| [Rock Face 02](https://polyhaven.com/a/rock_face_02) | Dario Barresi, Rico Cilliers | 1 | 29566 |
+| [Rock Moss Set 01](https://polyhaven.com/a/rock_moss_set_01) | Kless Gyzen | 6 | 63127 |
+| [Rock Moss Set 02](https://polyhaven.com/a/rock_moss_set_02) | Kless Gyzen | 7 | 57647 |
+| [Root Cluster 01](https://polyhaven.com/a/root_cluster_01) | Jenelle van Heerden, Rico Cilliers | 1 | 225261 |
+| [Root Cluster 02](https://polyhaven.com/a/root_cluster_02) | Jenelle van Heerden | 8 | 339641 |
+| [Sand Rocks Small 01](https://polyhaven.com/a/sand_rocks_small_01) | Rob Tuytel, Rico Cilliers | 1 | 739469 |
+| [Searsia Burchellii](https://polyhaven.com/a/searsia_burchellii) | James Ray Cock, Jenelle van Heerden | 3 | 616336 |
+| [Searsia Lucida](https://polyhaven.com/a/searsia_lucida) | James Ray Cock, Jenelle van Heerden | 7 | 377192 |
+| [Shrub 01](https://polyhaven.com/a/shrub_01) | Rico Cilliers | 1 | 156012 |
+| [Shrub 02](https://polyhaven.com/a/shrub_02) | Rico Cilliers | 4 | 27254 |
+| [Shrub 03](https://polyhaven.com/a/shrub_03) | Rico Cilliers | 4 | 8287 |
+| [Shrub 04](https://polyhaven.com/a/shrub_04) | Rico Cilliers | 1 | 27327 |
+| [Shrub Sorrel 01](https://polyhaven.com/a/shrub_sorrel_01) | Rico Cilliers | 11 | 3319 |
+| [Single Root](https://polyhaven.com/a/single_root) | Jenelle van Heerden | 1 | 61027 |
+| [Stone 01](https://polyhaven.com/a/stone_01) | Dario Barresi, Rico Cilliers | 1 | 53520 |
+| [Tree Small 02](https://polyhaven.com/a/tree_small_02) | Rico Cilliers | 1 | 2062487 |
+| [Tree Stump 01](https://polyhaven.com/a/tree_stump_01) | Rob Tuytel | 1 | 41046 |
+| [Tree Stump 02](https://polyhaven.com/a/tree_stump_02) | Rob Tuytel | 1 | 62345 |
+| [Weed Plant 02](https://polyhaven.com/a/weed_plant_02) | Rob Tuytel, Rico Cilliers | 5 | 11116 |
+| [Wild Rooibos Bush](https://polyhaven.com/a/wild_rooibos_bush) | James Ray Cock, Jenelle van Heerden | 5 | 27519 |
+| **Всего 82** | | **270** | **29 276 091** |

@@ -14,6 +14,7 @@ pub const SURFACES: [(&str, u32); 4] = [
 ];
 pub const MAPS: usize = 3;
 
+pub const HABITAT_MAGIC: &[u8; 8] = b"XHAB\x01\0\0\0";
 pub const WORLD_MAGIC: &[u8; 8] = b"XWLD\x01\0\0\0";
 /// Layer indices are shared with the wild terrain and vegetation shaders.
 pub const WORLD: [(&str, u32); 19] = [
@@ -95,13 +96,37 @@ pub fn stream_catalog(
     input: &mut (impl Read + Seek),
     max_side: u32,
     world: bool,
-    mut upload: impl FnMut(usize, usize, u32, u32, &[u8]),
+    upload: impl FnMut(usize, usize, u32, u32, &[u8]),
 ) -> Result<()> {
     let (magic, sets) = if world {
         (WORLD_MAGIC, WORLD.as_slice())
     } else {
         (MAGIC, SURFACES.as_slice())
     };
+    stream_named(input, max_side, magic, sets, upload)
+}
+
+pub fn stream_habitats(
+    input: &mut (impl Read + Seek),
+    max_side: u32,
+    upload: impl FnMut(usize, usize, u32, u32, &[u8]),
+) -> Result<()> {
+    stream_named(
+        input,
+        max_side,
+        HABITAT_MAGIC,
+        &xsource::wild::catalog::SCANS,
+        upload,
+    )
+}
+
+fn stream_named(
+    input: &mut (impl Read + Seek),
+    max_side: u32,
+    magic: &[u8; 8],
+    sets: &[(&str, u32)],
+    mut upload: impl FnMut(usize, usize, u32, u32, &[u8]),
+) -> Result<()> {
     ensure!(
         input.seek(SeekFrom::End(0))? == catalog_len(sets),
         "Неверная длина файла материалов"

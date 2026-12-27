@@ -11,6 +11,7 @@ use std::{
     io::{BufWriter, Write},
     path::Path,
 };
+use xsource::wild::catalog::{SCANS, masked};
 use xsource_renderer::beach_materials as pack;
 
 type Pixel = [u8; 8];
@@ -23,7 +24,7 @@ fn source(dir: &Path, name: &str, side: u32, mask: bool) -> Result<Vec<Pixel>> {
         ("nor_gl", 4, 2),
         ("arm", 6, 2),
     ] {
-        if name == "tree_stump_01" && tag == "disp" {
+        if (name == "tree_stump_01" || SCANS.iter().any(|&(n, _)| name == n)) && tag == "disp" {
             surface.par_iter_mut().for_each(|p| p[3] = 128);
             continue;
         }
@@ -127,8 +128,8 @@ fn downsample(src: &[Pixel], side: usize, mask: bool) -> Vec<Pixel> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().collect();
     ensure!(
-        args.len() == 3 || (args.len() == 4 && args[3] == "--world"),
-        "Укажите каталог JPEG и имя нового файла .xmat [--world]"
+        args.len() == 3 || (args.len() == 4 && (args[3] == "--world" || args[3] == "--habitats")),
+        "Укажите каталог JPEG и имя нового файла .xmat [--world | --habitats]"
     );
     let dir = Path::new(&args[1]);
     let path = Path::new(&args[2]);
@@ -136,16 +137,25 @@ fn main() -> Result<()> {
         fs::create_dir_all(parent)?;
     }
     let mut out = BufWriter::new(File::create_new(path)?);
-    let world = args.len() == 4;
-    let (magic, sets) = if world {
+    let habitats = args.len() == 4 && args[3] == "--habitats";
+    let world = args.len() == 4 && !habitats;
+    let (magic, sets) = if habitats {
+        (pack::HABITAT_MAGIC, SCANS.as_slice())
+    } else if world {
         (pack::WORLD_MAGIC, pack::WORLD.as_slice())
     } else {
         (pack::MAGIC, pack::SURFACES.as_slice())
     };
     out.write_all(magic)?;
     for (i, &(name, side)) in sets.iter().enumerate() {
-        let mask = world && pack::CUTOUTS.contains(&i);
-        let original = if name == "sand_03" { 8192 } else { side };
+        let mask = (world && pack::CUTOUTS.contains(&i)) || (habitats && masked(name));
+        let original = if name == "sand_03" {
+            8192
+        } else if habitats {
+            4096
+        } else {
+            side
+        };
         let mut pixels = source(dir, name, original, mask)?;
         if side < original {
             pixels = downsample(&pixels, original as usize, mask);
@@ -167,7 +177,11 @@ fn main() -> Result<()> {
     }
     out.flush()?;
     drop(out);
-    pack::stream_catalog(&mut File::open(path)?, 8192, world, |_, _, _, _, _| {})?;
+    if habitats {
+        pack::stream_habitats(&mut File::open(path)?, 4096, |_, _, _, _, _| {})?;
+    } else {
+        pack::stream_catalog(&mut File::open(path)?, 8192, world, |_, _, _, _, _| {})?;
+    }
     println!("Материалы проверены, {} байт", pack::catalog_len(sets));
     Ok(())
 }
