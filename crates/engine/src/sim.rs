@@ -4,11 +4,13 @@ pub use bodies::{BodyState, ContactEvent, GrabSettings};
 mod cinematic;
 mod clock;
 mod coast;
+mod wild;
 pub use clock::{FIXED_STEP, MAX_CATCH_UP, StepStats, TICK_HZ};
 pub use coast::{
     BeachGame, BeachTrials, Coast, CoastInput, Coating, Grains, Hand, Immersion, MAX_WET_SAMPLES,
     Packet, Touch, WetMap,
 };
+pub use wild::{FieldBody, Weather, Wilderness};
 mod colliders;
 pub use colliders::ColliderKind;
 pub(crate) use colliders::weathered_hull;
@@ -28,7 +30,7 @@ mod scripted;
 mod templates;
 pub mod units;
 use crate::{
-    Bounds, Camera, Entity, Kind, Scene, Vec3,
+    Bounds, Camera, Entity, Kind, Scene, Vec2, Vec3,
     anim::{AnimPlayer, MotionLayer, skin_face},
     audio::AudioMixer,
     choreo::{ChoreoEventKind, ChoreoScene, parse_vcd},
@@ -442,6 +444,7 @@ pub struct Simulation {
     props: Vec<PropBody>,
     rigids: rigid::RigidWorld,
     pub coast: Option<Box<Coast>>,
+    pub wilderness: Option<Box<Wilderness>>,
     contacts: Vec<ContactEvent>,
     sparks: Vec<SparkState>,
     anims: Vec<AnimEntityState>,
@@ -721,13 +724,27 @@ impl Simulation {
             .entities
             .iter()
             .position(|e| e.property("xsource_ground") == Some("sand"));
-        let gravity = if beach.is_some() {
+        let valley = crate::wild::Config::from_scene(scene).filter(|_| beach.is_none());
+        let outdoors = beach.is_some() || valley.is_some();
+        let gravity = if outdoors {
             units::to_hammer(9.81)
         } else {
             settings.gravity
         };
-        let mut rigids = rigid::RigidWorld::new(scene, &collision, !prop_ids.is_empty(), gravity);
+        let mut rigids = rigid::RigidWorld::new(
+            scene,
+            &collision,
+            !prop_ids.is_empty() || valley.is_some(),
+            gravity,
+        );
         let coast = beach.map(|id| Box::new(Coast::new(id, scene, &mut rigids)));
+        let wilderness = valley
+            .and_then(|config| Wilderness::new(config, player_pos, &mut rigids).map(Box::new));
+        let in_flight = wilderness.is_some()
+            && scene
+                .entities
+                .iter()
+                .any(|e| e.property("landmark") == Some("vista"));
         let props = prop_ids
             .into_iter()
             .filter_map(|id| rigids.spawn(scene, id))
@@ -740,7 +757,7 @@ impl Simulation {
             pitch,
             grounded: false,
             crouching: false,
-            noclip: false,
+            noclip: in_flight,
             eye_height: STAND_EYE,
             health: 100.0,
             inventory: Inventory::default(),
@@ -775,17 +792,17 @@ impl Simulation {
             held_prop: None,
             time: 0.0,
             gravity,
-            walk_speed: if coast.is_some() {
+            walk_speed: if outdoors {
                 units::to_hammer(1.86)
             } else {
                 settings.walk_speed
             },
-            sprint_speed: if coast.is_some() {
+            sprint_speed: if outdoors {
                 units::to_hammer(4.5)
             } else {
                 settings.sprint_speed
             },
-            jump_speed: if coast.is_some() {
+            jump_speed: if outdoors {
                 units::to_hammer(3.35)
             } else {
                 settings.jump_speed
@@ -802,6 +819,7 @@ impl Simulation {
             props,
             rigids,
             coast,
+            wilderness,
             contacts: Vec::new(),
             sparks,
             anims: Vec::new(),
@@ -962,7 +980,9 @@ impl Simulation {
             self.player_vel = Vec3::ZERO;
             self.grounded = false;
         }
-        if self.coast.is_some() {
+        if self.wilderness.is_some() {
+            self.wild_controls(scene, input);
+        } else if self.coast.is_some() {
             if input.coast.game || input.coast.mark {
                 let mode = self.coast.as_ref().unwrap().trials.mode;
                 self.beach_game(
@@ -1369,13 +1389,23 @@ impl Simulation {
             if wish.length_squared() > 1.0 {
                 wish = wish.normalize();
             }
-            let speed = if input.sprint {
+            let speed = if self.wilderness.is_some() {
+                units::to_hammer(if input.sprint { 72. } else { 10. })
+            } else if input.sprint {
                 NOCLIP_SPEED * 2.2
             } else {
                 NOCLIP_SPEED
             };
             self.player_vel = wish * speed;
             self.player_pos += self.player_vel * dt;
+            if let Some(w) = &self.wilderness {
+                let p = units::to_meters(self.player_pos);
+                let xy = p.truncate().clamp(
+                    Vec2::splat(1. - w.world.extent()),
+                    Vec2::splat(w.world.extent() - 1.),
+                );
+                self.player_pos = units::to_hammer(xy.extend(p.z.clamp(w.world.at(xy).h, 2200.)));
+            }
             self.grounded = false;
             self.update_props(scene, dt);
             self.update_view_camera(scene);
@@ -1412,7 +1442,7 @@ impl Simulation {
             wish = wish.normalize();
         }
         let max_speed = if self.crouching {
-            if self.coast.is_some() {
+            if self.coast.is_some() || self.wilderness.is_some() {
                 self.walk_speed * 0.52
             } else {
                 CROUCH_SPEED
@@ -1423,7 +1453,11 @@ impl Simulation {
             self.walk_speed
         };
         let mut target_xy = wish.truncate() * max_speed;
-        let swimming = self.move_in_surf(input, &mut target_xy, dt);
+        let swimming = if self.wilderness.is_some() {
+            self.wild_swim(input, &mut target_xy, dt)
+        } else {
+            self.move_in_surf(input, &mut target_xy, dt)
+        };
         let accel = if swimming {
             4.0
         } else if self.grounded {
@@ -1444,7 +1478,9 @@ impl Simulation {
         }
 
         let falling = -self.player_vel.z;
-        if self.coast.is_some() {
+        if self.wilderness.is_some() {
+            self.wild_stride(height, dt);
+        } else if self.coast.is_some() {
             self.coast_stride(height, dt);
         } else {
             self.move_horizontal(scene, Vec3::X * (self.player_vel.x * dt), height);
@@ -3525,7 +3561,7 @@ impl Simulation {
     }
 
     fn update_prompt(&mut self, scene: &Scene) {
-        if self.coast.is_some() {
+        if self.coast.is_some() || self.wilderness.is_some() {
             self.prompt = None;
             return;
         }

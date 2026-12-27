@@ -1,0 +1,439 @@
+//! Collider ownership follows the originating tile until the object starts
+//! moving. A moving tree pins terrain at both ends even if the player leaves.
+use super::*;
+use crate::wild::TILE;
+use rapier3d::parry::{shape::HeightFieldFlags, utils::Array2};
+use std::f32::consts::FRAC_PI_2;
+
+#[derive(Clone, Debug)]
+pub(super) struct Chunk {
+    ground: ColliderHandle,
+    objects: Vec<u32>,
+}
+#[derive(Clone, Debug)]
+pub(super) struct Active {
+    pub object: Object,
+    pub handle: ColliderHandle,
+}
+fn ground(w: &Landscape, i: usize) -> ColliderBuilder {
+    let cells = TILE / w.step as usize;
+    let x0 = (i % w.tile_count()) * cells;
+    let y1 = (i / w.tile_count() + 1) * cells;
+    let heights = Array2::from_fn(cells + 1, cells + 1, |row, col| {
+        w.grid[(y1 - row) * w.side + x0 + col].h
+    });
+    let shape = SharedShape::heightfield_with_flags(
+        heights,
+        Vec3::new(TILE as f32, 1., TILE as f32),
+        HeightFieldFlags::FIX_INTERNAL_EDGES,
+    );
+    ColliderBuilder::new(shape)
+        .position(Pose::from_parts(
+            w.tiles[i].center.extend(0.),
+            Quat::from_rotation_x(FRAC_PI_2),
+        ))
+        .friction(0.76)
+}
+fn shape(o: Object) -> ColliderBuilder {
+    let r = o.radius;
+    let h = o.height;
+    let builder = match o.kind {
+        Species::Rock | Species::Pebble => {
+            let z = h * 0.52;
+            let f = r.min(o.width).min(z) * 0.82;
+            ColliderBuilder::round_cuboid(r - f, o.width - f, z - f, f).translation(Vec3::Z * z)
+        }
+        Species::Driftwood => {
+            ColliderBuilder::capsule_x((0.5 * h - r).max(0.), r).translation(Vec3::Z * r)
+        }
+        Species::Shrub => ColliderBuilder::capsule_z(h * 0.28, r * 0.85)
+            .translation(Vec3::Z * h * 0.38)
+            .sensor(true),
+        Species::Stump => ColliderBuilder::cylinder(h * 0.5, r).position(Pose::from_parts(
+            Vec3::Z * h * 0.5,
+            Quat::from_rotation_x(FRAC_PI_2),
+        )),
+        _ => ColliderBuilder::capsule_from_endpoints(Vec3::Z * r, Vec3::Z * (h * 0.84), r),
+    };
+    builder
+        .mass(o.mass_kg())
+        .friction(if matches!(o.kind, Species::Rock | Species::Pebble) {
+            0.69
+        } else {
+            0.56
+        })
+        .restitution(0.043)
+}
+fn insert_static(r: &mut RigidWorld, o: Object) -> Active {
+    let mut col = shape(o).build();
+    let base = Pose::from_parts(o.pos, Quat::from_rotation_z(o.yaw));
+    col.set_position(base * *col.position());
+    Active {
+        object: o,
+        handle: r.world.insert_collider(col, None),
+    }
+}
+fn insert_loose(r: &mut RigidWorld, f: &FieldBody) -> RigidBodyHandle {
+    let o = f.source;
+    let mut builder = RigidBodyBuilder::dynamic()
+        .pose(Pose::from_parts(f.pos, f.rotation))
+        .linvel(f.linvel)
+        .angvel(f.angvel)
+        .sleeping(f.sleeping)
+        .ccd_enabled(true)
+        .linear_damping(0.035)
+        .angular_damping(0.16);
+    if o.kind.tree() {
+        builder = builder.angular_damping(0.25);
+    }
+    let h = r.world.insert_body(builder);
+    if o.kind.tree() {
+        let z = Vec3::Z;
+        // Taper and branch volume give the bole a low centre of mass. Model
+        // the break at stump height and the two coarsest limbs independently.
+        let a = o.radius;
+        let l = o.height;
+        let fork = l * 0.55;
+        let trunk = ColliderBuilder::capsule_from_endpoints(z * (0.39 + a), z * fork, a * 0.94);
+        let top = ColliderBuilder::capsule_from_endpoints(z * fork, z * (l * 0.925), a * 0.55);
+        let wing = Vec3::X * o.width * 0.56;
+        let limb = |axis: Vec3| {
+            ColliderBuilder::capsule_from_endpoints(z * fork, z * (l * 0.69) + axis, a * 0.43)
+        };
+        for (c, ratio) in [
+            (trunk, 0.70),
+            (top, 0.18),
+            (limb(wing), 0.06),
+            (limb(-wing), 0.06),
+        ] {
+            r.world.insert_collider(
+                c.mass(o.mass_kg() * ratio)
+                    .friction(0.63)
+                    .restitution(0.011),
+                Some(h),
+            );
+        }
+    } else {
+        r.world.insert_collider(shape(o), Some(h));
+    }
+    h
+}
+fn stump(o: Object) -> Object {
+    Object {
+        kind: Species::Stump,
+        height: 0.37,
+        width: o.radius * 1.52,
+        ..o
+    }
+}
+impl Wilderness {
+    pub(super) fn stream(&mut self, r: &mut RigidWorld, p: Vec3) {
+        let w = &self.world;
+        let mut wanted: BTreeSet<_> = w.tile_ids(p.truncate(), 24.).collect();
+        for f in self.moved.values() {
+            if !f.sleeping {
+                wanted.extend(w.tile_ids(f.pos.truncate(), f.source.height + 3.));
+            }
+        }
+        self.chunks.retain(|i, chunk| {
+            if wanted.contains(i) {
+                return true;
+            }
+            r.world.remove_collider(chunk.ground);
+            for id in &chunk.objects {
+                if let Some(a) = self.active.remove(id) {
+                    r.world.remove_collider(a.handle);
+                }
+            }
+            false
+        });
+        for f in self.moved.values_mut() {
+            let near = wanted.contains(&w.address(f.pos.truncate()));
+            if let Some(h) = f.handle {
+                if f.sleeping && !near {
+                    r.world.remove_body(h);
+                    f.handle = None;
+                }
+            } else if near {
+                f.handle = Some(insert_loose(r, f));
+            }
+        }
+        for i in wanted {
+            if self.chunks.contains_key(&i) {
+                continue;
+            }
+            let mut chunk = Chunk {
+                ground: r.world.insert_collider(ground(w, i), None),
+                objects: Vec::new(),
+            };
+            let mut add = |o: Object| {
+                let mut local = o;
+                if self.moved.contains_key(&o.id) {
+                    if !o.kind.tree() {
+                        return;
+                    }
+                    local = stump(o);
+                }
+                chunk.objects.push(o.id);
+                self.active.insert(o.id, insert_static(r, local));
+            };
+            for &o in w.trees_in(i) {
+                add(o)
+            }
+            w.scatter(i, add);
+            self.chunks.insert(i, chunk);
+        }
+    }
+    pub(super) fn release_object(&mut self, r: &mut RigidWorld, o: Object) {
+        if self.moved.contains_key(&o.id) {
+            return;
+        }
+        if let Some(a) = self.active.remove(&o.id) {
+            r.world.remove_collider(a.handle);
+        }
+        if o.kind.tree() {
+            self.active.insert(o.id, insert_static(r, stump(o)));
+        }
+        let rot = Quat::from_rotation_z(o.yaw);
+        let mut f = FieldBody {
+            source: o,
+            pos: o.pos,
+            prev_pos: o.pos,
+            rotation: rot,
+            prev_rot: rot,
+            linvel: Vec3::ZERO,
+            angvel: Vec3::ZERO,
+            sleeping: false,
+            submerged: 0.,
+            wet: self.wet,
+            handle: None,
+        };
+        f.handle = Some(insert_loose(r, &f));
+        self.moved.insert(o.id, f);
+    }
+    pub(super) fn trace(&self, r: &RigidWorld, eye: Vec3, dir: Vec3) -> Option<(Object, f32)> {
+        let ray = Ray::new(eye, dir);
+        let mut best = 6.;
+        let mut result = None;
+        let mut check = |o: Object, c: ColliderHandle| {
+            let col = &r.world.colliders[c];
+            if let Some(t) = col.shape().cast_ray(col.position(), &ray, best, true)
+                && t < best
+            {
+                result = Some((o, t));
+                best = t;
+            }
+        };
+        for a in self.active.values() {
+            let o = a.object;
+            if o.pos.truncate().distance_squared(eye.truncate())
+                < (6. + o.width.max(o.height.min(3.))).powi(2)
+            {
+                check(o, a.handle)
+            }
+        }
+        for f in self.moved.values() {
+            if let Some(h) = f.handle {
+                for &c in r.world.bodies[h].colliders() {
+                    check(f.source, c)
+                }
+            }
+        }
+        let (_, t) = result?;
+        // Never allow a grip or an axe strike through a ridge.
+        let n = (t / 0.18).ceil() as i32;
+        for i in 1..n {
+            let p = eye + dir * (t * i as f32 / n as f32);
+            if p.z + 0.006 < self.world.at(p.truncate()).h {
+                return None;
+            }
+        }
+        result
+    }
+    pub(in crate::sim) fn simulating(&self) -> bool {
+        self.moved.values().any(|f| f.handle.is_some())
+    }
+    pub(in crate::sim) fn couple(&mut self, r: &mut RigidWorld, dt: f32) {
+        let w = &self.world;
+        for (&id, f) in &mut self.moved {
+            let Some(h) = f.handle else { continue };
+            let b = &mut r.world.bodies[h];
+            f.prev_pos = f.pos;
+            f.prev_rot = f.rotation;
+            let mass = b.mass().max(0.001);
+            if self.held == Some(id) {
+                let anchor = *b.position() * self.grip;
+                let delta = self.hand_target - anchor;
+                if delta.length() > 3.5 {
+                    self.held = None;
+                } else {
+                    // Force-limited, damped point spring. Account for the torque
+                    // arm so a grip near an end cannot accelerate without bound.
+                    let pull = delta * 115. - b.velocity_at_point(anchor) * 14. + Vec3::Z * 9.81;
+                    let arm = (anchor - b.center_of_mass()).length();
+                    let atten = (1. + arm / f.source.radius.max(0.05)).sqrt().recip();
+                    let limit = if self.strong { mass * 88. } else { 650. };
+                    let j = (pull * mass * atten).clamp_length_max(limit) * dt;
+                    b.apply_impulse_at_point(j, anchor, true);
+                    b.set_angvel(b.angvel() * 0.9, true);
+                }
+            }
+            let o = f.source;
+            let tree = o.kind.tree();
+            let log = o.kind == Species::Driftwood;
+            let count = if tree || log { 7 } else { 1 };
+            let mut submerged = 0.;
+            for i in 0..count {
+                let t = (i as f32 + 0.5) / count as f32;
+                let local = if tree {
+                    Vec3::Z * (0.38 + t * (o.height - 0.38))
+                } else if log {
+                    Vec3::new((t - 0.5) * o.height, 0., o.radius)
+                } else {
+                    Vec3::Z * o.height * 0.5
+                };
+                let p = *b.position() * local;
+                let a = w.at(p.truncate());
+                if a.depth() <= 0. {
+                    continue;
+                }
+                let width = if tree || log { 2. * o.radius } else { o.height };
+                let fraction = (0.5 + (a.water - p.z) / width.max(0.01)).clamp(0., 1.);
+                if fraction == 0. {
+                    continue;
+                }
+                let scale = fraction / count as f32;
+                submerged += scale;
+                // No slip at the bed. The logarithmic profile is normalized
+                // to one at mid-depth, where the depth-averaged speed is sampled.
+                let roughness = 0.012;
+                let height = (p.z - a.h).max(0.).min(a.depth());
+                let profile =
+                    (height / roughness).ln_1p() / (0.5 * a.depth() / roughness).ln_1p().max(0.01);
+                let velocity = self.world.current(p.truncate()) * profile - b.velocity_at_point(p);
+                let axis = f.rotation * if tree { Vec3::Z } else { Vec3::X };
+                let lengthwise = axis * velocity.dot(axis);
+                let cross = velocity - lengthwise;
+                let area = if tree || log {
+                    width * o.height
+                } else {
+                    o.height * 2. * o.width
+                };
+                let axial = std::f32::consts::PI * o.radius * o.radius;
+                let drag =
+                    |v: Vec3, cd_area: f32| v * (500. * cd_area * v.length() / mass).min(0.42 / dt);
+                let drag = if tree || log {
+                    drag(lengthwise, axial * 0.85 + area * 0.036) + drag(cross, area * 1.08)
+                } else {
+                    drag(velocity, area * 0.66)
+                };
+                let up = Vec3::Z * (9.81 * 1000. / o.kind.density());
+                if !b.is_sleeping() || o.kind.density() < 1000. {
+                    b.apply_impulse_at_point((up + drag) * scale * mass * dt, p, true);
+                }
+            }
+            f.submerged = submerged;
+            f.wet =
+                (f.wet + dt * (submerged * 2.7 + self.weather.rain() * 0.15 - 0.013)).clamp(0., 1.);
+            if submerged > 0. && !b.is_sleeping() {
+                b.set_angvel(b.angvel() * (1. - 1.8 * dt * submerged), true);
+            }
+        }
+    }
+    pub(in crate::sim) fn sync(&mut self, r: &mut RigidWorld) {
+        let x = self.world.extent() - 0.15;
+        for f in self.moved.values_mut() {
+            let Some(h) = f.handle else { continue };
+            let b = &mut r.world.bodies[h];
+            let p = b.translation();
+            if p.x.abs() > x || p.y.abs() > x || p.z < -64. {
+                let xy = p.truncate().clamp(Vec2::splat(-x), Vec2::splat(x));
+                let z = p.z.max(self.world.at(xy).h + 0.02);
+                b.set_translation(xy.extend(z), true);
+                b.set_linvel(Vec3::ZERO, true);
+            }
+            f.pos = b.translation();
+            f.rotation = *b.rotation();
+            f.linvel = b.linvel();
+            f.angvel = b.angvel();
+            f.sleeping = b.is_sleeping();
+        }
+    }
+    pub(in crate::sim) fn count_bodies(&self, stats: &mut crate::sim::StepStats) {
+        for f in self.moved.values().filter(|f| f.handle.is_some()) {
+            if f.sleeping {
+                stats.sleeping_bodies += 1;
+            } else {
+                stats.active_bodies += 1;
+            }
+        }
+    }
+}
+impl Landscape {
+    /// Tangent and grade of the river, and depth-limited velocity. The
+    /// downstream direction follows decreasing X. No permanent ocean current.
+    pub fn current(&self, p: Vec2) -> Vec3 {
+        let a = self.at(p);
+        if a.depth() < 0.001 || a.water < 0.015 {
+            return Vec3::ZERO;
+        }
+        let u = self.config.channel(p.x - 1.);
+        let v = self.config.channel(p.x + 1.);
+        let slope = (v.level - u.level) * 0.5;
+        let dir = Vec3::new(-2., u.y - v.y, -2. * slope).normalize_or_zero();
+        let speed = (9.81 * slope.max(0.) * a.depth().min(1.7)).sqrt() * 3.24;
+        dir * speed.min(2.3)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wood_drifts_while_the_stone_sinks_to_the_same_streambed() {
+        let c = Config {
+            span: 1024,
+            ..Default::default()
+        };
+        let mut scene = c.scene(Landmark::River).unwrap();
+        let mut m = Simulation::start(&scene);
+        let w = m.wilderness.as_mut().unwrap();
+        let p = Vec2::new(0., c.channel(0.).y);
+        let z = w.world.at(p).water;
+        for (i, kind) in [Species::Driftwood, Species::Pebble]
+            .into_iter()
+            .enumerate()
+        {
+            let o = Object {
+                id: 0xffe00000 + i as u32,
+                kind,
+                pos: p.extend(z + 0.07) + Vec3::Y * i as f32 * 0.46,
+                yaw: 0.,
+                height: if i == 0 { 0.51 } else { 0.082 },
+                radius: 0.045,
+                width: 0.045,
+            };
+            w.release_object(&mut m.rigids, o);
+        }
+        for _ in 0..180 {
+            m.step(&mut scene, PlayerInput::default(), FIXED_STEP);
+        }
+        let w = m.wilderness.as_ref().unwrap();
+        let log = &w.moved[&0xffe00000];
+        let rock = &w.moved[&0xffe00001];
+        let a = w.world.at(log.pos.truncate());
+        let b = w.world.at(rock.pos.truncate());
+        println!(
+            "log x={:.3}m wet={:.3} submerged={:.3} stone x={:.3}m underwater={:.3}m ground_offset={:.3}",
+            log.pos.x,
+            log.wet,
+            log.submerged,
+            rock.pos.x,
+            b.water - rock.pos.z,
+            rock.pos.z - b.h
+        );
+        assert!(log.pos.x < p.x - 0.65 && log.pos.x < rock.pos.x - 0.35);
+        assert!((log.pos.z - a.water + 0.045).abs() < 0.085 && log.wet > 0.85);
+        assert!(rock.pos.z + 0.15 < b.water && (rock.pos.z - b.h).abs() < 0.05);
+    }
+}

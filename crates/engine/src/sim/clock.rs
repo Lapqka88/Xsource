@@ -210,6 +210,9 @@ impl Simulation {
             }
         }
         self.update_prompt(scene);
+        if let Some(w) = &self.wilderness {
+            w.count_bodies(&mut self.clock.stats);
+        }
         for p in &self.props {
             let body = &self.rigids.world.bodies[p.handle];
             if body.is_enabled() && body.is_dynamic() && !self.killed.contains(&p.entity) {

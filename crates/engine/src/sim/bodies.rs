@@ -246,7 +246,10 @@ impl Simulation {
                 self.clock.stats.materials_ms += lab.elapsed().as_secs_f64() * 1000.;
             }
         }
-        if self.props.is_empty() {
+        if let Some(w) = &mut self.wilderness {
+            w.couple(&mut self.rigids, dt);
+        }
+        if self.props.is_empty() && self.wilderness.as_ref().is_none_or(|w| !w.simulating()) {
             self.update_beach(dt);
             return;
         }
@@ -282,6 +285,9 @@ impl Simulation {
             e.pos = to_hammer(b.translation());
             let (yaw, pitch, roll) = b.rotation().to_euler(EulerRot::ZYX);
             e.angles = Vec3::new(pitch.to_degrees(), yaw.to_degrees(), roll.to_degrees());
+        }
+        if let Some(w) = &mut self.wilderness {
+            w.sync(&mut self.rigids);
         }
         self.clock.stats.bodies_ms += start.elapsed().as_secs_f64() * 1000.;
         self.update_beach(dt);
