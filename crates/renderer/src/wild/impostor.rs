@@ -16,6 +16,14 @@ use xsource::wild::{
 };
 
 type Pixel = [u8; 4];
+
+/// Two texture layers per elevation. The alpha-weighted mip builder
+/// preserves small foreground twigs without leaking the depth of empty sky.
+#[derive(Clone)]
+struct Crown {
+    light: Vec<Pixel>,
+    relief: Vec<Pixel>,
+}
 #[derive(Clone, Copy)]
 struct Sample {
     depth: f32,
@@ -147,8 +155,9 @@ impl View {
             }
         }
     }
-    fn bake(&self, seed: u32) -> Vec<Pixel> {
+    fn bake(&self, seed: u32) -> Crown {
         let mut out = vec![[0; 4]; N * N];
+        let mut relief = vec![[0; 4]; N * N];
         for (i, p) in self.depth.iter().enumerate() {
             if p.value == 0. {
                 continue;
@@ -181,6 +190,15 @@ impl View {
                 (ao * (p.value * 0.78 + 0.34) * (0.59 + height * 0.37) * (0.64 + 0.58 * r))
                     .clamp(0.11, 1.)
             };
+            // Signed distance to the middle of the crown in tree heights,
+            // leaf shelter, and a material mask. Empty pixels have zero weight.
+            let z = ((p.depth * 0.625 + 0.5).clamp(0., 1.) * 255.).round() as u8;
+            relief[i] = [
+                z,
+                (ao.clamp(0., 1.) * 255.).round() as u8,
+                if p.value < 0.08 { 0 } else { 255 },
+                255,
+            ];
             out[i] = [
                 (127.5 + dir.x * 127.) as u8,
                 (127.5 + dir.y * 127.) as u8,
@@ -188,10 +206,10 @@ impl View {
                 255,
             ];
         }
-        out
+        Crown { light: out, relief }
     }
 }
-fn views(plan: &Architecture, masks: &[Vec<Pixel>]) -> [Vec<Pixel>; 3] {
+fn views(plan: &Architecture, masks: &[Vec<Pixel>]) -> [Crown; 3] {
     let (mut points, mut indices) = (Vec::new(), Vec::new());
     timber::grow(&mut points, &mut indices, plan, 0);
     std::array::from_fn(|e| {
@@ -222,9 +240,18 @@ pub(super) fn texture(d: &Device, q: &Queue) -> TextureView {
     canopy::atlas(
         d,
         q,
-        "Distant canopy normals and visibility",
-        trees.len() as u32 * 3,
-        |id| result[id as usize / 3].as_ref().unwrap()[id as usize % 3].clone(),
+        "Canopy normals, skylight, signed depth and shelter",
+        trees.len() as u32 * 6,
+        |id| {
+            let count = trees.len() * 3;
+            let index = id as usize % count;
+            let pair = &result[index / 3].as_ref().unwrap()[index % 3];
+            if (id as usize) < count {
+                pair.light.clone()
+            } else {
+                pair.relief.clone()
+            }
+        },
     )
 }
 
@@ -235,7 +262,19 @@ mod tests {
     fn all_elevations_have_a_connected_crown_and_a_clear_margin() {
         let masks: Vec<_> = (0..LAYERS).map(Twig::draw).collect();
         for tree in growth::stock().iter().step_by(growth::VARIETIES) {
-            for image in views(tree, &masks) {
+            for pair in views(tree, &masks) {
+                let image = pair.light;
+                let mut min = u8::MAX;
+                let mut max = 0;
+                for (a, b) in image.iter().zip(pair.relief) {
+                    assert_eq!(a[3], b[3]);
+                    if a[3] != 0 {
+                        assert!((1..255).contains(&b[0]));
+                        min = min.min(b[0]);
+                        max = max.max(b[0]);
+                    }
+                }
+                assert!(max - min > 18, "flat impostor");
                 let filled = image.iter().filter(|v| v[3] != 0).count();
                 assert!(
                     (N * N / 21..N * N * 4 / 5).contains(&filled),

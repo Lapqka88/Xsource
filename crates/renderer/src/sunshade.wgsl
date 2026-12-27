@@ -35,14 +35,21 @@ fn casting(i:u32,j:u32,k:u32)->Caster{
 @vertex fn wild_shadow_earth1(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->@builtin(position) vec4f{
     return region.cascade[1]*vec4f(ground_vertex(i,j,false).pos,1.);
 }
-fn solar_crown(i:u32,j:u32,k:u32)->Caster{
+fn solar_crown(i:u32,j:u32,k:u32)->View{
     let v=crown_face(i,j,frame.sun.xyz);
-    return Caster(region.cascade[k]*vec4f(v.pos,1.),v.uv,u32(v.tint.x));
+    return View(region.cascade[k]*vec4f(v.pos,1.),v.pos,vec3f(f32(k),0.,0.),v.uv,v.tint);
 }
-@vertex fn wild_shadow_woodland_shadow(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->Caster{return solar_crown(i,j,2u);}
-@vertex fn wild_shadow_mountain_shadow(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->Caster{return solar_crown(i,j,3u);}
-@fragment fn crown_mask(i:Caster){
-    if textureSample(woods,lin,i.uv,i32(i.layer)).a < 0.39 {discard;}
+@vertex fn wild_shadow_woodland_shadow(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->View{return solar_crown(i,j,2u);}
+@vertex fn wild_shadow_mountain_shadow(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->View{return solar_crown(i,j,3u);}
+@fragment fn crown_mask(i:View)->@builtin(frag_depth) f32{
+    let layer=i32(round(i.tint.x));
+    let q=textureSampleGrad(woods,lin,i.uv,profile_layer(layer),
+        clamp(dpdx(i.uv),vec2f(-0.041),vec2f(0.041)),
+        clamp(dpdy(i.uv),vec2f(-0.041),vec2f(0.041)));
+    if q.a<0.39 {discard;}
+    let p=i.pos+frame.sun.xyz*crown_offset(i.uv,i.tint,q.r);
+    let clip=region.cascade[u32(round(i.n.x))]*vec4f(p,1.);
+    return clamp(clip.z/clip.w,0.,1.);
 }
 fn distant_earth(i:u32,j:u32,k:u32)->vec4f{
     let t=instances[j].pos;

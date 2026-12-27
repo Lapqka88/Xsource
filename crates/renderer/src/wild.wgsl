@@ -421,13 +421,32 @@ fn crown_face(i:u32,j:u32,axis:vec3f)->View{
     // rectangle makes the foot skate as the viewer changes altitude.
     let vertical=mix(vec3f(0.,0.,1./cos(angle)),up,smoothstep(0.33,1.14,angle));
     let p=centre+right*(uv.x-0.5)*span*2.94+vertical*(0.5-uv.y)*rise;
-    return View(frame.vp*vec4f(p/metre,1.),p,view,uv,vec4f(t.pos.w*3.+f32(side),t.shape.zw,t.shape.y));
+    return View(frame.vp*vec4f(p/metre,1.),p,view,uv,vec4f(t.pos.w*3.+f32(side),t.shape.z,t.shape.xy));
 }
 @vertex fn wild_crown(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->View{
     let t=instances[j];
     return crown_face(i,j,frame.eye.xyz*metre-t.pos.xyz-vec3f(0.,0.,t.shape.y*0.52));
 }
-@fragment fn crown_color(i:View)->Lit{
+// The depth atlas contains orthographic samples. Undo the vertical
+// shear about the root before moving the shaded point along the ray.
+fn crown_offset(uv:vec2f,shape:vec4f,encoded:f32)->f32{
+    let id=i32(round(shape.x));
+    let side=id%3;
+    let angle=array<f32,3>(0.06,0.598,1.204)[side];
+    let sine=sin(angle);let cosine=cos(angle);
+    let radius=array<f32,4>(0.326,0.219,0.19,0.164)[id/24];
+    let extent=max(1.13*shape.w*cosine+1.4*shape.z*sine,2.87*shape.z*sine);
+    let shear=(0.5-uv.y)*extent*(sine/cosine)*(1.-smoothstep(0.33,1.14,angle));
+    let scale=mix(shape.w,shape.z/radius,cosine*cosine);
+    return clamp((encoded-0.5)*1.6*scale-shear,-0.65*shape.w,0.65*shape.w);
+}
+fn profile_layer(id:i32)->i32{return id+i32(textureNumLayers(woods))/2;}
+struct CrownLit{
+    @location(0) color:vec4f,
+    @location(1) motion:vec2f,
+    @builtin(frag_depth) depth:f32,
+}
+@fragment fn crown_color(i:View)->CrownLit{
     // Do not truncate an interpolated layer index: a rounding error at an
     // edge would otherwise select pixels from two different tree species.
     let layer=i32(round(i.tint.x));
@@ -437,9 +456,16 @@ fn crown_face(i:u32,j:u32,axis:vec3f)->View{
     let c=textureSampleGrad(woods,lin,i.uv,layer,
         clamp(dpdx(i.uv)*0.687,vec2f(-0.044),vec2f(0.044)),
         clamp(dpdy(i.uv)*0.687,vec2f(-0.044),vec2f(0.044)));
-    if c.a<0.271+grain*0.252{discard;}
+    let profile=textureSampleGrad(woods,lin,i.uv,profile_layer(layer),
+        clamp(dpdx(i.uv)*0.687,vec2f(-0.044),vec2f(0.044)),
+        clamp(dpdy(i.uv)*0.687,vec2f(-0.044),vec2f(0.044)));
+    if c.a<0.268+grain*0.249{discard;}
+    let to_eye=normalize(frame.eye.xyz*metre-i.pos);
+    let point=i.pos+to_eye*crown_offset(i.uv,i.tint,profile.r);
+    let clip=frame.vp*vec4f(point/metre,1.);
+    let shelter=clamp(profile.g,0.07,1.);
     let family=layer/24;
-    let leaf=array<vec3f,4>(vec3f(0.06,0.101,0.034),vec3f(0.083,0.138,0.043),vec3f(0.028,0.057,0.033),vec3f(0.039,0.068,0.034))[family];
+    let leaf=array<vec3f,4>(vec3f(0.038,0.065,0.021),vec3f(0.059,0.092,0.033),vec3f(0.026,0.046,0.029),vec3f(0.031,0.049,0.028))[family];
     let q=c.xy*2.-1.;
     let view=normalize(i.n);
     let right=normalize(cross(-view,vec3f(0.,0.,1.)));
@@ -453,22 +479,24 @@ fn crown_face(i:u32,j:u32,axis:vec3f)->View{
     let nl=mix(dot(blade,l),dot(macro_n,l),0.43);
     let height=0.98-i.uv.y;
     let tone=mix(vec3f(0.77,0.83,0.91),vec3f(1.22,1.13,0.98),i.tint.y);
-    let albedo=select(leaf*tone,vec3f(0.064,0.042,0.027),c.z<0.083);
-    let neighbourhood=textureSampleLevel(cover,lin,map_uv(i.pos.xy+l.xy*4.2),0.);
+    let albedo=mix(vec3f(0.058,0.033,0.017),leaf*tone,profile.b);
+    let neighbourhood=textureSampleLevel(cover,lin,map_uv(point.xy+l.xy*4.2),0.);
     let above=i.tint.w*(height+0.21+0.21*view.z);
     let gap=smoothstep(-3.,8.,neighbourhood.g*36.-above);
-    let transmission=landscape_light(i.pos+l*(i.tint.w*0.192),1.-gap*0.89);
-    let exposed=(1.-0.42*gap)*(0.08+0.92*transmission);
+    let toward=point+l*(0.064*i.tint.w+0.42)+macro_n*0.23;
+    let transmission=landscape_light(toward,1.-gap*0.918);
+    let exposed=(1.-0.46*gap)*(0.054+0.946*transmission)*(0.181+0.819*shelter);
     let canopy=mix(0.15,1.,smoothstep(0.07,0.83,height+view.z*0.39));
-    let sky=vec3f(0.259,0.312,0.414)*day()*(0.66+canopy*0.76);
+    let sky=vec3f(0.228,0.31,0.428)*day()*(0.451+canopy*0.651)*(0.341+0.68*shelter);
     let forward=max(0.,dot(-l,view));
     let scatter=0.048+0.096*max(0.,dot(-n,l))+0.136*forward*forward;
     let sun=sunlight()*(0.641*max(0.,nl)+scatter)*exposed;
-    let variation=select(0.415,(0.169+1.235*c.z)*(0.59+0.846*grain),c.z>0.083);
+    let variation=mix(0.416,(0.047+1.36*c.z)*(0.465+1.08*grain),profile.b);
     let gloss=pow(max(0.,dot(blade,normalize(l+view))),17.);
-    let shine=sunlight()*exposed*(0.029+0.089*forward)*gloss;
+    let shine=sunlight()*exposed*(0.019+0.074*forward)*gloss;
     let col=((sky+sun)*albedo+shine)*variation*(0.391+canopy*0.702);
-    return finish(i.pos,col);
+    let shaded=finish(point,col);
+    return CrownLit(shaded.color,shaded.motion,clamp(clip.z/clip.w,0.,1.));
 }
 @vertex fn wild_sky(@builtin(vertex_index)i:u32)->@builtin(position) vec4f{
     return vec4f(array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.))[i],1.,1.);
