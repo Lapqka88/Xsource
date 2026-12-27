@@ -1,6 +1,6 @@
 # Материалы для генератора мира
 
-Исходники получены из [Poly Haven](https://polyhaven.com/) на условиях [CC0](https://polyhaven.com/license). Игре достаточно локальных файлов. Исполняемый код из моделей не используется.
+Основной комплект получен из [Poly Haven](https://polyhaven.com/) на условиях [CC0](https://polyhaven.com/license). Игре достаточно локальных файлов. Исполняемый код из моделей не используется.
 
 | Применение | Исходники | Авторы |
 | --- | --- | --- |
@@ -27,11 +27,38 @@
 $env:XSOURCE_WORLD_PACK = (Resolve-Path .local/Wilds/materials/world.xmat).Path
 ```
 
-Для полной сборки понадобится свободное место под 4,31 ГБ исходных файлов, 4,07 ГБ готовых данных, а также под сборку Cargo. Параметр `-Habitats` подключает [ещё 456 файлов](../tools/world-habitats.sha256). Всего проверяется 541 файл. Сборка использует конвертер на Rust и [meshoptimizer](https://github.com/zeux/meshoptimizer) через [meshopt](https://docs.rs/meshopt/0.6.2/meshopt/). Для конвертера нужен компилятор C++.
+Для сборки основной библиотеки понадобится свободное место под 4,31 ГБ исходных файлов, 4,07 ГБ готовых данных, а также под сборку Cargo. Параметр `-Habitats` подключает [ещё 456 файлов](../tools/world-habitats.sha256). Всего проверяется 541 файл. Сборка использует конвертер на Rust и [meshoptimizer](https://github.com/zeux/meshoptimizer) через [meshopt](https://docs.rs/meshopt/0.6.2/meshopt/). Для конвертера нужен компилятор C++.
 
 Без `-Habitats` [скрипт](../tools/fetch-world.ps1) проверяет 85 базовых файлов по [SHA-256](../tools/world-materials.sha256). Для повторной проверки кэша используйте `-VerifyOnly`, для пересборки библиотеки биомов из него без доступа к сети используйте `-Habitats -Offline -Out .local/ДругаяСборка/materials/world.xmat`. Существующие комплекты не заменяются. Базовая загрузка составляет 846 436 336 байт. Пять наборов геометрии хранятся рядом с комплектом в подкаталоге `plants`.
 
 В `world.xmat` находятся 19 слоёв 4096 × 4096. Цвет записан в sRGB, прозрачность или высота в альфа-канале, нормали XY, затенение и шероховатость в двух текстурах BC5. Песок уменьшен с 8192 × 8192, кора дуба с 4096 × 8192. Средний цвет листвы при уменьшении взвешен по площади видимой части. Контрольные суммы проверяются при чтении уровней. Полный файл занимает 1 275 072 908 байт.
+
+## Кора, грунт и листва долины
+
+Для версии `valley2` и новых карт можно дополнительно собрать два файла. Выполните в PowerShell 7 из корня проекта после базовой сборки.
+
+```powershell
+./tools/fetch-woodland.ps1
+```
+
+Команда сверяет 64 файла JPG и 13 архивов с [контрольными суммами](../tools/woodland.sha256). Параметр `-PrepareOnly` заполняет кэш, `-VerifyOnly` проверяет уже полученные данные. Для сборки без сети укажите `-Offline`. Каталоги задаются через `-Cache`, `-AtlasCache` и `-OutDir`. Существующие пакеты сохраняются, для новой сборки укажите свободный выходной каталог.
+
+| Файл рядом с `world.xmat` | Содержимое |
+| --- | --- |
+| `upland.xmat` | 16 материалов по 4096 × 4096. В комплекте цвет, высота, нормаль, затенение и шероховатость |
+| `flora.xmat` | 64 слоя по 1024 × 1024. Из исходных листьев и трав собраны веточки, соцветия, розетки и пучки травы. Прозрачные участки пропускают свет и в проходе теней |
+
+Материалы [Poly Haven](https://polyhaven.com/license) сгруппированы по назначению.
+
+- Тропы и луга — [Grass Path 3](https://polyhaven.com/a/grass_path_3), [Rock Path](https://polyhaven.com/a/rock_path), [Aerial Grass Rock](https://polyhaven.com/a/aerial_grass_rock), [Grass Ground](https://polyhaven.com/a/grass_ground), [Rocky Trail 02](https://polyhaven.com/a/rocky_trail_02).
+- Подстилка — [Forest Leaves 03](https://polyhaven.com/a/forest_leaves_03), [Forest Ground 05](https://polyhaven.com/a/forest_ground_05).
+- Галька и русло — [Dry River Pebbles](https://polyhaven.com/a/dry_river_pebbles), [River Small Rocks](https://polyhaven.com/a/river_small_rocks), [Ganges River Pebbles](https://polyhaven.com/a/ganges_river_pebbles).
+- Кора — [Trident Maple Bark](https://polyhaven.com/a/trident_maple_bark), [Bark Willow 02](https://polyhaven.com/a/bark_willow_02), [Bark Brown 02](https://polyhaven.com/a/bark_brown_02), [Japanese Hackberry Bark](https://polyhaven.com/a/japanese_hackberry_bark).
+- Обнажения пород — [Marble Cliff 03](https://polyhaven.com/a/marble_cliff_03), [Mossy Sandstone](https://polyhaven.com/a/mossy_sandstone).
+
+Исходники [ambientCG](https://docs.ambientcg.com/license/) под лицензией CC0 — [LeafSet016](https://ambientcg.com/view?id=LeafSet016), [LeafSet014](https://ambientcg.com/view?id=LeafSet014), [LeafSet024](https://ambientcg.com/view?id=LeafSet024), [LeafSet022](https://ambientcg.com/view?id=LeafSet022), [LeafSet017](https://ambientcg.com/view?id=LeafSet017), [LeafSet023](https://ambientcg.com/view?id=LeafSet023), [LeafSet020](https://ambientcg.com/view?id=LeafSet020), [Foliage003](https://ambientcg.com/view?id=Foliage003), [Foliage006](https://ambientcg.com/view?id=Foliage006), [Foliage004](https://ambientcg.com/view?id=Foliage004), [Foliage002](https://ambientcg.com/view?id=Foliage002), [LeafSet004](https://ambientcg.com/view?id=LeafSet004), [LeafSet010](https://ambientcg.com/view?id=LeafSet010).
+
+Геометрию деревьев и кустов строит генератор. Снимки листьев дают форму и окраску отдельных побегов. Число слоёв в атласе не показывает число видов или отдельных сканов. На машине без дополнительных пакетов остаются базовые материалы и упрощённые силуэты.
 
 ## Состав библиотеки биомов
 

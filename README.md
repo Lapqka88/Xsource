@@ -94,6 +94,8 @@ cargo run --release --locked --bin xsource-player -- "$game" --level d1_trainsta
 
 ## Дневник разработки
 
+[10 · Тропа к броду](docs/devlog/10-groves.md) — кроны, цветущие кусты и два ракурса у воды.
+
 [09 · От ручья до прибоя](docs/devlog/09-valley.md) — прогулка по сгенерированной долине.
 
 [08 · Волна гасит костёр](docs/devlog/08-circuit.md) — переливание и тушение волной.
