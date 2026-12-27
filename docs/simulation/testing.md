@@ -97,3 +97,7 @@ cargo run --release --locked -p xsource --example coast -- --camp --take douse -
 `cargo test --release --locked -p xsource --test wild_play -- --nocapture` проверяет перемещение камеры, падение дерева, перенос грунта, плавание и расход на границах. Для повторения с геометрией установите [локальный комплект](../world-materials.md). Дополнительная проверка 200 карт запускается отдельно через `cargo test --release --locked -p xsource --test wild -- --ignored --nocapture`.
 
 В Wilds 4 добавьте `cargo test --release --locked -p xsource --test wild_legacy` для старых карт. Для проверки геометрии и привязок рендера выполните `cargo test --release --locked -p xsource-renderer --lib wild::`, затем повторите [рендер перевала](../devlog/11-highlands.md) на GPU.
+
+### Проверка камней
+
+Выполните `cargo test --release --locked -p xsource --lib wild::boulder` для топологии трёх уровней детализации. Для проверки опоры, переноса материала, удара и возврата после телепорта используйте [команды из выпуска 12](../devlog/12-stones.md).

@@ -154,3 +154,7 @@ $env:XSOURCE_WORLD_PACK = (Resolve-Path .local/Wilds/materials/world.xmat).Path
 | [Weed Plant 02](https://polyhaven.com/a/weed_plant_02) | Rob Tuytel, Rico Cilliers | 5 | 11116 |
 | [Wild Rooibos Bush](https://polyhaven.com/a/wild_rooibos_bush) | James Ray Cock, Jenelle van Heerden | 5 | 27519 |
 | **Всего 82** | | **270** | **29 276 091** |
+
+### Породы и форма камня
+
+После `cd3c73f` валуны и гальку во всех биомах Wilds строит `wild/boulder.rs`. Фрагменты скал из старого комплекта больше не выбираются для них. Это сохраняет совместимость с ранее упакованными файлами. Используются карты цвета, рельефа, нормалей, затенения и шероховатости породы в локальных координатах объекта. Проверяйте размер загруженных карт по журналу сборки. [Примеры с ограничением до 1K](devlog/12-stones.md).
