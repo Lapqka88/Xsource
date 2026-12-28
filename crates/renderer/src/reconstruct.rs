@@ -54,13 +54,14 @@ impl Images {
                 Res::TextureView(&t.motion),
                 Res::TextureView(frame.sky),
                 Res::Sampler(frame.lin),
+                Res::TextureView(&t.equipment_depth),
             ],
         );
         let entries = [
             (0, frame.uniform.as_entire_binding()),
             (1, Res::TextureView(&t.hdr)),
             (5, Res::Sampler(frame.lin)),
-            (6, Res::TextureView(&result)),
+            (7, Res::TextureView(&result)),
         ]
         .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });
         let output_group = d.create_bind_group(&wgpu::BindGroupDescriptor {

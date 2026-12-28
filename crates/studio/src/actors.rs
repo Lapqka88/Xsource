@@ -112,13 +112,43 @@ impl Roster {
                     Some("melee") => 3,
                     Some("blast") => 4,
                     Some(_) => 5,
+                    None if plugins.contains(&path) && xsource::sim::workshop::hostile(&path) => 8,
+                    None if plugins.contains(&path)
+                        && !path.starts_with("models/hlvr/")
+                        && !path.starts_with("models/weapons/")
+                        && !path.contains("/rust") =>
+                    {
+                        9
+                    }
                     None => 6,
                 };
                 Entry {
                     label: item
                         .map(|d| d.title.clone())
                         .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| label(&path)),
+                        .unwrap_or_else(|| {
+                            if section == 8 {
+                                if path.contains("femalecaptain") {
+                                    "Капитан · вариант 2".into()
+                                } else if path.contains("femalegrunt") {
+                                    "Пехотинец · вариант 2".into()
+                                } else if path.contains("beta_grunt") {
+                                    "Пехотинец · прототип".into()
+                                } else if path.contains("captain") {
+                                    "Капитан".into()
+                                } else {
+                                    "Пехотинец".into()
+                                }
+                            } else if section == 9 {
+                                path.rsplit('/')
+                                    .next()
+                                    .unwrap_or(&path)
+                                    .trim_end_matches(".mdl")
+                                    .replace('_', " ")
+                            } else {
+                                label(&path)
+                            }
+                        }),
                     workshop: plugins.contains(&path) || section == 7,
                     section,
                     group: group(&path),
@@ -149,9 +179,20 @@ impl Roster {
         })
     }
 
+    fn prop_dimensions(&mut self, path: &str) -> Result<(f32, f32)> {
+        let model = self.fs.preview_model(path)?;
+        let slot = model
+            .entities
+            .first()
+            .and_then(|e| e.mesh)
+            .context("Нет меша")?;
+        let size = xsource::sim::units::to_meters(model.meshes[slot].bounds.size());
+        Ok((size.truncate().length() * 0.5, size.z * 0.5))
+    }
     pub fn start_field(&mut self, base: Scene, path: Option<&str>, ambush: bool) -> Result<Scene> {
         let mut kit = xsource::sim::workshop::Kit::new(&self.items);
-        if let Some(path) = path {
+        let prop = path.filter(|p| self.entries.iter().any(|e| e.path == *p && e.section == 9));
+        if let Some(path) = path.filter(|_| prop.is_none()) {
             let item = self
                 .items
                 .get(path)
@@ -175,10 +216,35 @@ impl Roster {
             let position = feet + dir * 7.2;
             let p = position.with_z(world.at(position.truncate()).h + 0.05);
             kit.props.push((
-                "models/combine_soldier.mdl".into(),
+                if self
+                    .fs
+                    .exists("models/hlvr/characters/combine/grunt/combine_grunt_hlvr_npc.mdl")
+                {
+                    "models/hlvr/characters/combine/grunt/combine_grunt_hlvr_npc.mdl".into()
+                } else {
+                    "models/combine_soldier.mdl".into()
+                },
                 xsource::sim::units::to_hammer(p),
                 spawn.angles.y + 180.,
                 true,
+            ));
+        }
+        if let Some(key) = prop {
+            let spawn = base.spawn().context("Нет старта")?;
+            let config = xsource::wild::Config::from_scene(&base).context("Нужен лес")?;
+            let world = xsource::wild::Landscape::shared(config).map_err(anyhow::Error::msg)?;
+            let feet = xsource::sim::units::to_meters(spawn.pos);
+            let dir = xsource::rotation(xsource::Vec3::Y * spawn.angles.y) * xsource::Vec3::X;
+            let (radius, h) = self.prop_dimensions(key)?;
+            let pos = feet
+                + dir * (1.9 + radius)
+                + xsource::Vec3::Z.cross(dir) * if ambush { 0.95 } else { 0. };
+            let p = pos.with_z(world.at(pos.truncate()).h + h + 0.12);
+            kit.props.push((
+                key.into(),
+                xsource::sim::units::to_hammer(p),
+                spawn.angles.y + 180.,
+                false,
             ));
         }
         let mut scene = kit.assemble(&mut self.fs, &self.items, base.clone())?;
@@ -199,8 +265,13 @@ impl Roster {
             .iter()
             .position(|e| e.path == kit.tool)
             .map_or(0, |n| n + 2);
-        if kit.tool.starts_with("models/weapons/") {
+        if ambush && self.entries.iter().any(|e| e.section == 8) {
+            self.section = 8;
+        } else if kit.tool.starts_with("models/weapons/") {
             self.section = 7;
+        }
+        if prop.is_some() {
+            self.section = 9;
         }
         self.field = Some((base, kit));
         self.opened = false;
@@ -246,7 +317,8 @@ impl Roster {
             }
             _ => {
                 let entry = self.entries.get(index - 2).context("Неизвестный предмет")?;
-                let key = &entry.path;
+                let path = entry.path.clone();
+                let key = &path;
                 let kind = self.items.get(key).map_or("", |d| d.kind.as_str());
                 if !self.inspect && kind == "actor" {
                     kit.suit = key.clone();
@@ -257,21 +329,34 @@ impl Roster {
                         kit.props.len() < 8,
                         "Уже 8 объектов. Уберите один или очистите площадку."
                     );
-                    let npc =
-                        kind == "actor" || matches!(entry.group, Group::Cast | Group::Citizens);
+                    let npc = entry.section == 8
+                        || kind == "actor"
+                        || matches!(entry.group, Group::Cast | Group::Citizens);
                     let forward = xsource::rotation(Vec3::Y * sim.yaw) * Vec3::X;
-                    let mut pos = feet
-                        + forward
-                            * if xsource::sim::workshop::hostile(key) {
-                                7.2
-                            } else if npc {
-                                4.5
-                            } else {
-                                2.6
-                            };
-                    pos.z = w.surface(pos.truncate()).h + if npc { 0.05 } else { 1.1 };
-                    kit.props
-                        .push((key.clone(), to_hammer(pos), sim.yaw + 180., npc));
+                    let pos = if npc {
+                        let center = feet
+                            + forward
+                                * if xsource::sim::workshop::hostile(key) {
+                                    7.2
+                                } else {
+                                    4.5
+                                };
+                        let p = [0., 1., -1., 2., -2., 3., -3., 4.]
+                            .into_iter()
+                            .map(|lane| center + Vec3::Z.cross(forward) * (lane * 1.6))
+                            .find(|candidate| {
+                                kit.props.iter().all(|(_, p, _, _)| {
+                                    to_meters(p.truncate()).distance(candidate.truncate()) > 1.
+                                })
+                            })
+                            .context("Нет места для NPC")?;
+                        p.with_z(w.surface(p.truncate()).h + 0.05)
+                    } else {
+                        let (radius, h) = self.prop_dimensions(key)?;
+                        let p = feet + forward * (1.9 + radius);
+                        p.with_z(w.surface(p.truncate()).h + h + 0.33)
+                    };
+                    kit.props.push((path, to_hammer(pos), sim.yaw + 180., npc));
                 }
             }
         }
@@ -344,7 +429,7 @@ impl Roster {
                     if self.tab == Some(Group::Other) {
                         e.workshop
                             && match self.section {
-                                0 => e.section != 6,
+                                0 => e.section != 6 && e.section != 9,
                                 6 => true,
                                 n => e.section == n,
                             }
@@ -426,10 +511,12 @@ impl Roster {
                         "bow" if t.tool == "crossbow" =>
                             "ЛКМ   Стрельба    ПКМ   Прицел    R   Зарядить",
                         "gun" if t.tool == "shotgun" =>
-                            "ЛКМ   Выстрел    ПКМ   Дуплет    R   Зарядить",
-                        "gun" if t.tool == "smg1" => "ЛКМ   Огонь    ПКМ   Граната    R   Зарядить",
-                        "gun" if t.tool == "ar2" => "ЛКМ   Огонь    ПКМ   Импульс    R   Зарядить",
-                        _ => "ЛКМ   Стрельба    R   Перезарядка",
+                            "ЛКМ   Выстрел    ПКМ   Прицел    X   Дуплет    R   Зарядить",
+                        "gun" if t.tool == "smg1" =>
+                            "ЛКМ   Огонь    ПКМ   Прицел    X   Граната    R   Зарядить",
+                        "gun" if t.tool == "ar2" =>
+                            "ЛКМ   Огонь    ПКМ   Прицел    X   Импульс    R   Зарядить",
+                        _ => "ЛКМ   Стрельба    ПКМ   Прицел    R   Перезарядка",
                     },
                     t.hits,
                     t.points
@@ -507,10 +594,14 @@ impl Roster {
                     ui.spacing_mut().item_spacing = vec2(5., 6.);
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("XSOURCE   /   ИСПЫТАТЕЛЬНЫЙ ЗАЛ")
-                                .size(11.)
-                                .strong()
-                                .color(ACCENT),
+                            RichText::new(if self.field.is_some() {
+                                "XSOURCE   /   ЛЕС"
+                            } else {
+                                "XSOURCE   /   ИСПЫТАТЕЛЬНЫЙ ЗАЛ"
+                            })
+                            .size(11.)
+                            .strong()
+                            .color(ACCENT),
                         );
                     });
                     ui.label(
@@ -536,7 +627,8 @@ impl Roster {
                             if ui
                                 .add_sized(
                                     [w, 33.],
-                                    egui::Button::new(title).selected(self.selected == n),
+                                    egui::Button::new(title)
+                                        .selected(self.field.is_none() && self.selected == n),
                                 )
                                 .clicked()
                             {
@@ -553,7 +645,7 @@ impl Roster {
                         && ui
                             .add_sized(
                                 [ui.available_width(), 30.],
-                                egui::Button::new("＋   Противник с SMG1     ·     7 м впереди"),
+                                egui::Button::new("+   Противник с SMG1     ·     7 м впереди"),
                             )
                             .clicked()
                     {
@@ -595,6 +687,8 @@ impl Roster {
                             for (i, name) in [
                                 (0, "Все"),
                                 (7, "HL2"),
+                                (8, "Alyx · NPC"),
+                                (9, "Пропы"),
                                 (1, "Тело"),
                                 (2, "Огонь"),
                                 (3, "Бой"),
@@ -602,7 +696,7 @@ impl Roster {
                                 (5, "Ещё"),
                                 (6, "Модели"),
                             ] {
-                                if i == 7 && !self.entries.iter().any(|e| e.section == 7) {
+                                if i >= 7 && !self.entries.iter().any(|e| e.section == i) {
                                     continue;
                                 }
                                 ui.selectable_value(&mut self.section, i, name);
@@ -615,8 +709,13 @@ impl Roster {
                     }
                     ui.label(
                         RichText::new(format!(
-                            "Найдено {}    /    Нажмите на имя для запуска",
-                            ids.len()
+                            "Найдено {}    /    {}",
+                            ids.len(),
+                            if self.field.is_some() {
+                                "Нажмите на предмет или персонажа"
+                            } else {
+                                "Нажмите на имя для запуска"
+                            }
                         ))
                         .size(12.)
                         .color(MUTED),
@@ -697,7 +796,11 @@ impl Roster {
                                                 "blast" => "Снаряд   /   взрыв",
                                                 _ => "Тир   /   стрельба",
                                             })
-                                            .unwrap_or(&e.path),
+                                            .unwrap_or(if e.section == 8 {
+                                                "Альянс   /   вооружённый противник"
+                                            } else {
+                                                &e.path
+                                            }),
                                         egui::FontId::proportional(11.),
                                         MUTED,
                                     );

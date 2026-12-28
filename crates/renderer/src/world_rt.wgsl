@@ -48,7 +48,13 @@ fn rt_sun_shadow(origin: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
     }
     return lit * 0.5;
 }
-fn rt_shade_hit(origin: vec3f, dir: vec3f, tmax: f32) -> vec4f {
+struct PathVertex {
+    position: vec3f,
+    normal: vec3f,
+    albedo: vec3f,
+    direct: vec3f,
+}
+fn rt_sample(origin: vec3f, dir: vec3f, tmax: f32, vertex:ptr<function,PathVertex>) -> vec4f {
     var rq: ray_query;
     let desc = RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xffu, 0.75, tmax, origin, dir);
     rayQueryInitialize(&rq, tlas, desc);
@@ -108,5 +114,34 @@ fn rt_shade_hit(origin: vec3f, dir: vec3f, tmax: f32) -> vec4f {
         irr = baked_light(lm,ts_normal) + 0.032;
     }
     let color = albedo * irr + albedo * m.color_emission.a;
+    (*vertex)=PathVertex(hit_pos,n,clamp(albedo,vec3f(0.),vec3f(0.98)),albedo*(nl*vec3f(1.,0.86,0.67)*frame.sun.w*sun_vis+m.color_emission.a));
     return vec4f(distance_fog(color, hit.t), 1.);
+}
+fn rt_shade_hit(origin:vec3f, dir:vec3f, tmax:f32)->vec4f {
+    var vertex:PathVertex;
+    return rt_sample(origin,dir,tmax,&vertex);
+}
+// Cosine-weighted diffuse paths with explicit visibility to the sun at every hit.
+// Lambert's cosine and 1/pi cancel the directional PDF.
+fn path_light(start:vec3f, first_dir:vec3f, pixel:vec2f, sample_id:u32)->vec3f {
+    var p=start;
+    var dir=first_dir;
+    var throughput=vec3f(1.);
+    var radiance=vec3f(0.);
+    for(var bounce=0u;bounce<3u;bounce++){
+        var vertex:PathVertex;
+        let hit=rt_sample(p,dir,12000.,&vertex);
+        if hit.a<0.5 {
+            radiance+=throughput*min(hit.rgb,vec3f(8.));
+            break;
+        }
+        radiance+=throughput*vertex.direct;
+        throughput*=vertex.albedo;
+        p=vertex.position;
+        let j=f32(2u*bounce+sample_id)+frame.misc.z*7.;
+        let u=hash(pixel+vec2f(11.13,27.7)*j);
+        let phi=6.283185*hash(pixel.yx+vec2f(64.93,8.52)*(j+0.53));
+        dir=normalize(basis(vertex.normal)*vec3f(sqrt(u)*vec2f(cos(phi),sin(phi)),sqrt(1.-u)));
+    }
+    return radiance;
 }

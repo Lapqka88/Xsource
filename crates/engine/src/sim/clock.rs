@@ -69,6 +69,7 @@ impl Clock {
             right: held.right,
             crouch: held.crouch,
             sprint: held.sprint,
+            aim: held.aim,
             yaw: held.yaw,
             pitch: held.pitch,
             ..std::mem::take(&mut self.pending)

@@ -22,6 +22,8 @@ pub(super) struct Walker {
     pub(super) gait: Gait,
     saved: Vec3,
     suspended: bool,
+    clips: bool,
+    has_clips: bool,
     route: Option<usize>,
     pub(super) paused: bool,
     pub(super) run: bool,
@@ -242,6 +244,19 @@ pub(in crate::sim) fn spawn_walkers(
             gait: Gait::default(),
             saved: e.pos,
             suspended: false,
+            clips: false,
+            has_clips: e
+                .mesh
+                .and_then(|m| scene.meshes[m].skeleton.as_ref())
+                .is_some_and(|sk| {
+                    sk.sequences.iter().any(|seq| {
+                        !seq.name.eq_ignore_ascii_case("ragdoll")
+                            && sk
+                                .clips
+                                .get(seq.clip_index as usize)
+                                .is_some_and(|c| !c.tracks.is_empty() && c.frame_count > 1)
+                    })
+                }),
             route: prop_bool(e, "xsource_walk_route", false).then_some(0),
             paused: false,
             run: false,
@@ -259,6 +274,10 @@ impl Controller {
     pub(in crate::sim) fn npc_id(&self) -> Option<usize> {
         self.walker.as_ref().map(|_| self.entities[0])
     }
+    pub(in crate::sim) fn clip_state(&self) -> Option<(usize, bool)> {
+        let w = self.walker.as_ref()?;
+        w.clips.then_some((self.entities[0], w.paused))
+    }
     pub(in crate::sim) fn skin(
         &self,
         world: &PhysicsWorld,
@@ -268,6 +287,9 @@ impl Controller {
     ) {
         let Some(w) = &self.walker else { return };
         if w.suspended {
+            if w.clips && e.property("xsource_rifle").is_some() {
+                w.rig.grip(skeleton, pose, w.pitch);
+            }
             return;
         }
         let inv = e.transform().inverse();
@@ -351,6 +373,12 @@ impl Controller {
 }
 
 impl Simulation {
+    pub fn clip_count(&self) -> usize {
+        self.motions
+            .iter()
+            .filter(|a| a.clip_state().is_some())
+            .count()
+    }
     pub(in crate::sim) fn has_walkers(&self) -> bool {
         self.motions.iter().any(|a| a.walker.is_some())
     }
@@ -378,10 +406,17 @@ impl Simulation {
                 continue;
             };
             let e = &scene.entities[id];
-            let suspended = self.killed.contains(&id)
+            let external = self.killed.contains(&id)
                 || e.hidden
                 || agent.scripting
                 || matches!(agent.state, NpcState::Scripted);
+            // The navigation controller owns the root while imported clips play.
+            // Re-seat joints only on leaving a scripted pose or on a fatal hit.
+            let clips = !external
+                && !self.physical_animation
+                && actor.walker.as_ref().unwrap().has_clips
+                && self.combat.guards.get(&id).is_none_or(|g| g.hp > 0.);
+            let suspended = external || clips;
             let world = &mut self.rigids.world;
             let returning = actor.walker.as_ref().unwrap().suspended;
             if suspended != returning {
@@ -397,6 +432,7 @@ impl Simulation {
             }
             let w = actor.walker.as_mut().unwrap();
             w.suspended = suspended;
+            w.clips = clips;
             let guard = self.combat.guards.get(&id);
             w.down = guard.is_some_and(|g| g.hp <= 0.);
             let desired = if !w.paused && guard.is_some_and(|g| g.aiming()) {
@@ -407,7 +443,7 @@ impl Simulation {
             w.aim += (desired - w.aim) * 0.15;
             agent.recovering =
                 !suspended && !matches!(actor.phase, Phase::Balancing | Phase::Walking);
-            if suspended || agent.recovering {
+            if external || agent.recovering {
                 continue;
             }
             w.saved = e.pos;
@@ -503,6 +539,24 @@ impl Simulation {
     pub(in crate::sim) fn sync_walkers(&mut self, scene: &mut Scene) {
         for a in &mut self.motions {
             let Some(w) = a.walker.as_mut() else { continue };
+            if w.clips {
+                let id = a.entities[0];
+                let e = &mut scene.entities[id];
+                if let Some(world) = &self.wilderness {
+                    e.pos.z = to_hammer(world.surface(to_meters(e.pos).truncate()).h);
+                }
+                if let Some(target) = self.combat.guards.get(&id).and_then(|g| g.focus) {
+                    let dir = (target - e.pos - Vec3::Z * to_hammer(1.38)).normalize_or_zero();
+                    w.pitch = (-dir.z.clamp(-1., 1.).asin()).clamp(-0.74, 0.82);
+                    let delta = (target - e.pos).truncate().to_angle() - e.angles.y.to_radians();
+                    e.angles.y += delta
+                        .sin()
+                        .atan2(delta.cos())
+                        .clamp(-0.085, 0.085)
+                        .to_degrees();
+                }
+                continue;
+            }
             if w.suspended {
                 continue;
             }

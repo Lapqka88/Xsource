@@ -15,6 +15,7 @@ pub enum Intent {
     Aim,
     Burst,
     Recover,
+    Reposition,
     Down,
 }
 
@@ -30,12 +31,15 @@ pub struct Guard {
     next: f32,
     rest: f32,
     burst: u8,
+    reposition: Option<Vec3>,
+    report: Option<(Vec3, f32)>,
     pub(super) weapon: Option<usize>,
 }
 impl Guard {
     pub(super) fn wounded(&mut self, amount: f32) {
         self.hp = (self.hp - amount).max(0.);
         self.rest = 0.68;
+        self.reposition = None;
         self.burst = 0;
         self.visible = false;
         self.intent = if self.hp == 0. {
@@ -104,6 +108,8 @@ impl Combat {
                     next: 0.,
                     rest: 0.,
                     burst: 0,
+                    reposition: None,
+                    report: None,
                     weapon,
                 },
             );
@@ -157,6 +163,23 @@ impl Simulation {
         let agents: Vec<_> = self
             .motion_states()
             .filter_map(|m| Some((m.npc?, m.phase, m.paused)))
+            .chain(
+                self.motions
+                    .iter()
+                    .filter_map(|a| a.clip_state())
+                    .map(|(id, paused)| (id, Phase::Walking, paused)),
+            )
+            .collect();
+        // Read a common snapshot so allies never relay a report indefinitely
+        // or learn about the player's movement behind an obstacle.
+        let reports: Vec<_> = self
+            .combat
+            .guards
+            .iter()
+            .filter_map(|(&id, g)| {
+                let (last, t) = g.report?;
+                (g.hp > 0. && self.time - t < 1.6).then_some((id, s.entities[id].pos, last))
+            })
             .collect();
         for (id, phase, paused) in agents {
             let Some(g) = self.combat.guards.get(&id) else {
@@ -195,6 +218,49 @@ impl Simulation {
                 && range < if g.visible { 43. } else { 36. }
                 && (range < 2.8 || bearing > 0.22)
                 && clear(eye, target);
+            // After a burst, check both possible sidesteps. Prefer an actual
+            // occluder when hurt, or a clear firing lane otherwise.
+            let mut flank = None;
+            if probe
+                && sight
+                && g.rest > 0.4
+                && g.shots > 0
+                && g.reposition.is_none()
+                && self.wilderness.is_some()
+            {
+                let left = Vec3::Z.cross(d).normalize_or_zero();
+                let side = if (id + g.shots as usize).is_multiple_of(2) {
+                    1.
+                } else {
+                    -1.
+                };
+                let mut best = -1.;
+                for lateral in [side, -side] {
+                    let shift = left * lateral * to_hammer(1.65)
+                        - forward * to_hammer(if range < 5. { 0.88 } else { 0. });
+                    let mut goal = e.pos + shift;
+                    if let Some(w) = &self.wilderness {
+                        let ground = w.surface(to_meters(goal.truncate()));
+                        if (ground.h - to_meters(e.pos.z)).abs() > 0.6
+                            || ground.water > ground.h + 0.12
+                        {
+                            continue;
+                        }
+                        goal.z = to_hammer(ground.h);
+                    }
+                    if !clear(eye, eye + shift)
+                        || !clear(eye - Vec3::Z * 28., eye - Vec3::Z * 28. + shift)
+                    {
+                        continue;
+                    }
+                    let lane = clear(eye + shift, target);
+                    let rating = if lane == (g.hp >= 45.) { 2. } else { 0. };
+                    if rating > best {
+                        best = rating;
+                        flank = Some(goal);
+                    }
+                }
+            }
             let g = self.combat.guards.get_mut(&id).unwrap();
             g.next = (g.next - FIXED_STEP).max(0.);
             g.rest = (g.rest - FIXED_STEP).max(0.);
@@ -204,6 +270,9 @@ impl Simulation {
                     g.next = g.next.max(0.58);
                 }
                 g.visible = sight;
+                if sight {
+                    g.report = Some((target, self.time));
+                }
                 if sight || heard && range < 28. {
                     g.focus = Some(target);
                     g.memory = 3.6;
@@ -213,13 +282,28 @@ impl Simulation {
                 {
                     g.focus = Some(p);
                     g.memory = 1.6;
+                } else if g.memory < 0.7
+                    && let Some((_, _, position)) = reports
+                        .iter()
+                        .find(|(other, p, _)| *other != id && p.distance(eye) < to_hammer(19.))
+                {
+                    g.focus = Some(*position);
+                    g.memory = 1.8;
                 }
             }
             if g.rest > 0. {
-                g.intent = Intent::Recover;
-                g.goal = None;
+                g.reposition = g.reposition.or(flank);
+                g.goal = g
+                    .reposition
+                    .filter(|p| e.pos.distance(*p) > to_hammer(0.35));
+                g.intent = if g.goal.is_some() {
+                    Intent::Reposition
+                } else {
+                    Intent::Recover
+                };
                 continue;
             }
+            g.reposition = None;
             if !g.visible {
                 g.burst = 0;
                 if g.memory > 0. {
@@ -283,9 +367,10 @@ impl Simulation {
             g.intent = Intent::Burst;
             g.next = 0.135;
             if g.burst >= 3 {
-                g.rest = 1.15;
+                let loading = g.shots.is_multiple_of(18);
+                g.rest = if loading { 2.55 } else { 1.15 };
                 g.burst = 0;
-                g.next = 1.55;
+                g.next = g.rest + 0.4;
             }
             if to_meters(aim - target).length() < 0.34 {
                 self.inventory.damage(&mut self.health, 6.);
@@ -302,6 +387,9 @@ impl Simulation {
                     0.24,
                     1.,
                 );
+            }
+            if self.combat.guards[&id].shots.is_multiple_of(18) {
+                self.field_sound(s, "weapons/smg1/smg1_reload", Some(origin), 0.45, 1.);
             }
             self.combat.flash(Some(id), origin, aim, seed, false);
             self.field_sound(

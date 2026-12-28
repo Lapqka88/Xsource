@@ -23,6 +23,7 @@ mod equipment;
 mod facial;
 mod gear;
 pub use equipment::HeldView;
+mod blood;
 pub mod combat;
 mod field_audio;
 mod locomotion;
@@ -80,6 +81,7 @@ pub struct PlayerInput {
     pub interact: bool,
     pub primary_action: bool,
     pub secondary_action: bool,
+    pub aim: bool,
     pub reload: bool,
     pub slot: u8,
     pub cycle: i8,
@@ -409,6 +411,9 @@ pub struct Simulation {
     pub inventory: Inventory,
     pub trial: Option<workshop::Trial>,
     pub combat: combat::Combat,
+    pub physical_animation: bool,
+    pub aim_fraction: f32,
+    spray: blood::Spray,
     field_audio: field_audio::Soundscape,
     avatar: Option<motion::Avatar>,
     pub third_person: bool,
@@ -781,6 +786,9 @@ impl Simulation {
             inventory: Inventory::default(),
             trial: None,
             combat: combat::Combat::new(scene),
+            physical_animation: true,
+            aim_fraction: 0.,
+            spray: blood::Spray::new(scene),
             field_audio: Default::default(),
             avatar: motion::Avatar::new(scene),
             third_person: false,
@@ -961,7 +969,7 @@ impl Simulation {
         let fov = if self.trial.as_ref().is_some_and(|t| t.zoom) {
             self.view_fov(fov) * 0.43
         } else {
-            self.view_fov(fov)
+            self.view_fov(fov) * (1. - 0.29 * self.aim_fraction)
         };
         if let Some(camera) = self.trial.as_ref().and_then(|t| t.camera(fov)) {
             return camera;
@@ -1017,6 +1025,17 @@ impl Simulation {
     }
 
     fn fixed_tick(&mut self, scene: &mut Scene, mut input: PlayerInput) {
+        let aiming = input.aim
+            && self.can_aim()
+            && !self.inventory.reloading()
+            && self.health > 0.
+            && !self.noclip;
+        let target = if aiming { 1. } else { 0. };
+        self.aim_fraction +=
+            (target - self.aim_fraction).clamp(-FIXED_STEP * 6.5, FIXED_STEP * 5.5);
+        if aiming {
+            input.sprint = false;
+        }
         let frozen = self.active_camera.as_ref().is_some_and(|c| c.freeze_player);
         if input.toggle_noclip {
             self.noclip = !self.noclip;
@@ -1041,6 +1060,10 @@ impl Simulation {
                 input.coast.grab = false;
                 input.coast.tap = false;
                 input.coast.press = false;
+                if self.can_aim() {
+                    input.coast.push = false;
+                    input.coast.scrape = false;
+                }
                 input.coast.spin = false;
                 input.coast.throw = false;
             }
@@ -1447,6 +1470,7 @@ impl Simulation {
         self.update_scripted_seqs(scene, dt);
         self.direct_actors();
         self.advance_guards(scene);
+        self.advance_spray(scene);
         self.walker_intents(scene);
         self.update_npcs(scene, dt);
         self.walker_targets(scene, dt);
@@ -3172,6 +3196,40 @@ impl Simulation {
                 a.begun_fired = true;
                 begun_events.push(a.entity);
             }
+            let clip_actor = self
+                .motions
+                .iter()
+                .any(|m| m.clip_state().is_some_and(|(id, _)| id == a.entity));
+            let guard = self.combat.guards.get(&a.entity);
+            if clip_actor {
+                let moving = self.npcs.agent(a.entity).map(|npc| npc.desired_anim);
+                let choices: &[&str] =
+                    if matches!(moving, Some(NpcAnimIntent::Run | NpcAnimIntent::Walk)) {
+                        &["Walk_all", "ACT_WALK", "walk", "run_all", "ACT_RUN"]
+                    } else if guard.is_some_and(|g| g.intent == combat::Intent::Burst) {
+                        &[
+                            "ACT_RANGE_ATTACK1",
+                            "shoot",
+                            "fire",
+                            "CombatIdle1",
+                            "ACT_IDLE_ANGRY",
+                            "Idle1",
+                        ]
+                    } else if guard.is_some_and(|g| g.focus.is_some()) {
+                        &[
+                            "CombatIdle1",
+                            "ACT_IDLE_ANGRY",
+                            "idle_alert",
+                            "Idle1",
+                            "ACT_IDLE",
+                        ]
+                    } else {
+                        &["Idle1", "idle01", "ACT_IDLE", "idle_all_01", "idle"]
+                    };
+                if let Some(seq) = choices.iter().find_map(|name| skel.find_sequence(name)) {
+                    a.player.set_sequence(seq, true, 0.14);
+                }
+            }
             let finished = a.player.advance(dt, &skel);
             if !self.cinematic.seeking {
                 a.pose = a.player.sample_layers(&skel, &a.layers);
@@ -3182,6 +3240,35 @@ impl Simulation {
                         &skel,
                         &mut a.pose,
                     );
+                }
+                if clip_actor && let Some(i) = guard.and_then(|g| g.weapon) {
+                    let body = &scene.entities[a.entity];
+                    let grip = skel
+                        .bones
+                        .iter()
+                        .enumerate()
+                        .find(|(_, b)| b.name.to_lowercase().ends_with("r_hand"))
+                        .and_then(|(j, b)| {
+                            a.pose.get(j).map(|m| {
+                                (*m * b.inverse_bind.inverse()).transform_point3(Vec3::ZERO)
+                            })
+                        })
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(Vec3::new(9., -4., 47.));
+                    let position = body.transform().transform_point3(grip);
+                    let mut angles = body.angles;
+                    if let Some(target) = guard.and_then(|g| g.focus) {
+                        angles.x = -(target - position)
+                            .normalize_or_zero()
+                            .z
+                            .clamp(-1., 1.)
+                            .asin()
+                            .to_degrees();
+                    } else {
+                        angles.x = 44.;
+                    }
+                    scene.entities[i].pos = position;
+                    scene.entities[i].angles = angles;
                 }
                 let mesh = Arc::make_mut(mesh_arc);
                 let face = skel.face.as_ref().filter(|_| {

@@ -47,6 +47,8 @@ struct Args {
     third_person: bool,
     ambush: bool,
     fire_frame: bool,
+    aim: bool,
+    clips: bool,
     coast: bool,
     camp: bool,
     game: Option<xsource::sim::BeachGame>,
@@ -62,6 +64,7 @@ struct Args {
     defaults: bool,
     telemetry: bool,
     rtx_relight: bool,
+    path_tracing: bool,
     upscale: Option<UpscaleMode>,
     controls: Vec<(xsource_renderer::Dial, f32)>,
     ui_capture: Option<PathBuf>,
@@ -83,6 +86,8 @@ impl Default for Args {
             third_person: false,
             ambush: false,
             fire_frame: false,
+            aim: false,
+            clips: false,
             coast: false,
             camp: false,
             game: None,
@@ -98,6 +103,7 @@ impl Default for Args {
             defaults: false,
             telemetry: false,
             rtx_relight: false,
+            path_tracing: false,
             upscale: None,
             controls: vec![],
             ui_capture: None,
@@ -128,6 +134,8 @@ fn parse_args() -> Result<Args> {
             "--third-person" => a.third_person = true,
             "--ambush" => a.ambush = true,
             "--fire-frame" => a.fire_frame = true,
+            "--aim" => a.aim = true,
+            "--clips" => a.clips = true,
             "--workshop" => a.workshop = Some(value()?.into()),
             "--definitions" => a.definitions = Some(value()?.into()),
             "--actors" => a.actors = Some(value()?.into()),
@@ -151,6 +159,11 @@ fn parse_args() -> Result<Args> {
             "--defaults" => a.defaults = true,
             "--stats" => a.telemetry = true,
             "--rtx" => a.rtx = true,
+            "--path-tracing" => {
+                a.rtx = true;
+                a.path_tracing = true;
+                a.rtx_relight = true;
+            }
             "--rtx-relight" => {
                 a.rtx = true;
                 a.rtx_relight = true;
@@ -186,7 +199,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -559,6 +572,7 @@ impl PlayerApp {
             rtx_reflections: rtx_on,
             rtx_gi: rtx_on,
             rtx_relight: rtx_on && args.rtx_relight,
+            path_tracing: rtx_on && args.path_tracing,
             upscale,
             ..Default::default()
         };
@@ -573,6 +587,7 @@ impl PlayerApp {
                 options.rtx_gi = rtx_on;
                 options.rtx_reflections = rtx_on;
                 options.rtx_relight = rtx_on && args.rtx_relight;
+                options.path_tracing = rtx_on && args.path_tracing;
             }
         }
         for &(id, value) in &args.controls {
@@ -581,6 +596,7 @@ impl PlayerApp {
 
         let original = scene.clone();
         let mut sim = prepare(&mut scene, &settings, None);
+        sim.physical_animation = !args.clips;
         if let Some(game) = args.game {
             sim.beach_game(&scene, game, false);
         }
@@ -605,9 +621,24 @@ impl PlayerApp {
                 sim.seek_preview(&mut scene, t);
             }
         }
+        if args.aim && args.capture_time.is_some() {
+            for _ in 0..14 {
+                sim.step(
+                    &mut scene,
+                    PlayerInput {
+                        aim: true,
+                        pitch: sim.pitch,
+                        yaw: sim.yaw,
+                        ..Default::default()
+                    },
+                    xsource::sim::FIXED_STEP,
+                );
+            }
+        }
         if args.fire_frame {
             let cmd = xsource::sim::PlayerInput {
                 primary_action: true,
+                aim: args.aim,
                 pitch: sim.pitch,
                 yaw: sim.yaw,
                 ..Default::default()
@@ -619,6 +650,12 @@ impl PlayerApp {
         }
         renderer.resize_scaled([800, 600], options.upscale);
         if args.rtx || args.ambush {
+            eprintln!(
+                "Клипы NPC {} • прицел {:.2} • пути {}",
+                sim.clip_count(),
+                sim.aim_fraction,
+                options.path_tracing
+            );
             eprintln!(
                 "Гибридная трассировка мешей {} • адаптер {} • противников {} • звуков {} • очереди {:?} • ОЗ {}",
                 rtx_on,
@@ -755,7 +792,9 @@ impl PlayerApp {
         self.checkpoint = None;
         self.entry = transfer;
         self.scene = scene;
+        let physical_animation = self.sim.physical_animation;
         self.sim = sim;
+        self.sim.physical_animation = physical_animation;
         self.notice = Some((format!("Загружено — {}", self.scene.name), Instant::now()));
         ctx.send_viewport_cmd(ViewportCommand::Title(format!(
             "{title} — {}",
@@ -982,8 +1021,9 @@ impl eframe::App for PlayerApp {
             ctx.input(|i| {
                 let delta = i.pointer.motion().unwrap_or(i.pointer.delta());
                 if !self.skip_motion && delta.length_sq() > 0.0 && self.ui_capture.is_none() {
-                    yaw -= delta.x * self.sensitivity;
-                    pitch = (pitch + delta.y * self.sensitivity).clamp(-89.0, 89.0);
+                    let sensitivity = self.sensitivity * (1. - self.sim.aim_fraction * 0.36);
+                    yaw -= delta.x * sensitivity;
+                    pitch = (pitch + delta.y * sensitivity).clamp(-89.0, 89.0);
                 }
                 if i.key_down(Key::W) || i.key_down(Key::ArrowUp) {
                     input.forward += 1.0;
@@ -1002,8 +1042,14 @@ impl eframe::App for PlayerApp {
                 input.crouch = i.modifiers.ctrl;
                 input.interact = i.key_pressed(Key::E);
                 play_hud::read_actions(i, &mut input);
-                input.secondary_action =
-                    i.pointer.secondary_pressed() || i.pointer.secondary_down();
+                let secondary = i.pointer.secondary_pressed() || i.pointer.secondary_down();
+                if self.sim.can_aim() {
+                    input.aim = secondary;
+                    input.secondary_action =
+                        i.key_down(Key::X) || i.pointer.button_down(egui::PointerButton::Middle);
+                } else {
+                    input.secondary_action = secondary;
+                }
                 play_hud::walk_controls(i, &self.scene, &mut self.sim);
                 input.toggle_noclip = i.key_pressed(Key::V);
             });

@@ -27,13 +27,17 @@ fn ao_depth(depth: texture_depth_2d, p: vec2i, max_p: vec2i) -> f32 {
     let z = textureLoad(depth, clamp(p, vec2i(0), max_p), 0);
     return 1. / max(1e-6, frame.inv_vp[3].w + z * frame.inv_vp[2].w);
 }
-fn contact_occlusion(depth: texture_depth_2d, p: vec2i, max_p: vec2i) -> f32 {
+// Opaque equipment writes an exactly representable layer tag. The private
+// depth surface is valid only where the current frame carries this tag.
+fn equipment_pixel(alpha:f32)->bool {return abs(alpha-1.4375)<0.002;}
+fn contact_occlusion(depth: texture_depth_2d, p: vec2i, max_p: vec2i, held:bool) -> f32 {
     let z = ao_depth(depth, p, max_p);
     // Once a subpixel depth step is comparable to the contact bias, an
     // unbounded kernel produces contour lines on hills and distant crowns.
     let visibility = 1. - smoothstep(980., 2150., z);
     if visibility <= 0. {return 1.;}
-    let rad = clamp(16. * frame.screen.y / z, 3., 46.);
+    let radius = select(clamp(0.075*z,5.,24.),2.4,held);
+    let rad = clamp(radius * frame.screen.y / z, 3., 48.);
     var sum = 0.;
     let rotation = hash(vec2f(p)) * 6.283;
     for (var i = 0; i < 12; i++) {
@@ -42,11 +46,17 @@ fn contact_occlusion(depth: texture_depth_2d, p: vec2i, max_p: vec2i) -> f32 {
         let offset = vec2i(round(vec2f(cos(a), sin(a)) * rad * t));
         let diff = z - ao_depth(depth, p + offset, max_p);
         let reverse = z - ao_depth(depth, p - offset, max_p);
-        let bias = 0.02 + t * 0.45;
+        // Subtract local plane slope before estimating concavity. Reject
+        // unrelated foreground silhouettes and the sky behind small props.
+        let bias = radius*(0.002 + t*0.018);
+        let curvature=diff+reverse;
+        let paired=abs(diff)<radius && abs(reverse)<radius;
+        let horizon=select(0.18,smoothstep(bias,4.*bias,curvature),paired);
+        let falloff=radius*select(0.78,1.3,held);
         let v = max(0., diff - bias);
         let r = max(0., reverse - bias);
-        let pair = select(0.12, 1., diff + reverse > bias && min(diff, reverse) > -8.);
-        sum += pair * (v / (v + 1.) * (1. - smoothstep(4., 42., v)) + r / (r + 1.) * (1. - smoothstep(4., 42., r)));
+        let span=max(0.02,radius*0.058);
+        sum += horizon * (v/(v+span)*(1.-smoothstep(0.18*radius,falloff,v)) + r/(r+span)*(1.-smoothstep(0.18*radius,falloff,r)));
     }
     return 1. - visibility * min(0.88,frame.grade[1].w*min(0.55, sum / 19.));
 }

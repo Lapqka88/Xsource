@@ -480,6 +480,18 @@ impl PlayerApp {
                 .text("Чувствительность"),
         );
         ui.checkbox(&mut self.options.flashlight, "Фонарь   F");
+        ui.checkbox(
+            &mut self.sim.physical_animation,
+            "Физическая анимация NPC · Euphoria",
+        );
+        hint(
+            ui,
+            "При отключении живые NPC используют клипы модели. При отсутствии подходящей анимации сохраняется физический скелет.",
+        );
+        hint(
+            ui,
+            "ПКМ — прицеливание. X или средняя кнопка — второй режим оружия.",
+        );
         if ui
             .checkbox(&mut self.sim.allow_cameras, "Камеры карты")
             .changed()

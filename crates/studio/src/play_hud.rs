@@ -209,8 +209,14 @@ fn wild_hud(p: &Painter, view: Rect, sim: &Simulation, w: &xsource::sim::Wildern
     } else {
         Color32::from_white_alpha(187)
     };
-    p.circle_filled(c, 2.1, Color32::from_black_alpha(88));
-    p.circle_stroke(c, 2.1, Stroke::new(0.95, icon));
+    if sim.aim_fraction > 0.85 && !sim.third_person {
+        p.circle_filled(c, 3.8, Color32::from_rgba_unmultiplied(255, 45, 20, 45));
+        p.circle_filled(c, 1.55, Color32::from_rgb(255, 68, 34));
+        p.circle_filled(c, 0.65, Color32::from_rgb(255, 230, 180));
+    } else {
+        p.circle_filled(c, 2.1, Color32::from_black_alpha(88));
+        p.circle_stroke(c, 2.1, Stroke::new(0.95, icon));
+    }
     if w.swing > 0. {
         let d = egui::vec2(4., 4.) * (1. + w.swing);
         p.line_segment([c - d, c + d], Stroke::new(w.swing * 1.6, icon));
@@ -578,7 +584,11 @@ pub fn draw_play_hud(
     let in_cutscene = sim.is_some_and(Simulation::in_cutscene_camera);
     let interactive = sim.is_some_and(|s| s.prompt.is_some() || s.held_prop.is_some());
     if !in_cutscene && !paused && sim.is_none_or(|s| s.health > 0.) {
-        draw_crosshair(painter, c, interactive);
+        if sim.is_some_and(|s| s.aim_fraction > 0.85 && !s.third_person) {
+            painter.circle_filled(c, 1.8, Color32::from_rgb(255, 66, 34));
+        } else {
+            draw_crosshair(painter, c, interactive);
+        }
     }
 
     let Some(sim) = sim else {

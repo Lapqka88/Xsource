@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const MAX_ARCHIVE: u64 = 256 << 20;
+pub use super::gma_index::MAX_ARCHIVE;
 
 /// Only the requested directory and numbered item subdirectories. Ignore links.
 pub fn archives(root: &Path) -> Result<Vec<PathBuf>> {
@@ -45,11 +45,11 @@ pub fn archives(root: &Path) -> Result<Vec<PathBuf>> {
                     .is_some_and(|e| e.eq_ignore_ascii_case("gma"))
             {
                 let len = entry.metadata()?.len();
-                ensure!(len <= MAX_ARCHIVE, "Архив превышает 256 МиБ");
+                ensure!(len <= MAX_ARCHIVE, "Архив превышает 8 ГиБ");
                 bytes += len;
                 ensure!(
-                    list.len() < 512 && bytes <= 1024 << 20,
-                    "Выберите до 512 архивов общим размером до 1 ГиБ"
+                    list.len() < 512 && bytes <= 32 << 30,
+                    "Выберите до 512 архивов общим размером до 32 ГиБ"
                 );
                 list.push(path);
             }

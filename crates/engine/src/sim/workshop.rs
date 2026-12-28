@@ -419,7 +419,14 @@ impl Kit {
                 ];
                 if hostile(path) {
                     e.properties.push(("xsource_raider".into(), "1".into()));
-                    if let Ok(model) = fs.preview_model("models/weapons/w_smg1.mdl") {
+                    let rifle = if path.starts_with("models/hlvr/")
+                        && fs.exists("models/hlvr/weapons/irifle/w_irifle.mdl")
+                    {
+                        "models/hlvr/weapons/irifle/w_irifle.mdl"
+                    } else {
+                        "models/weapons/w_smg1.mdl"
+                    };
+                    if let Ok(model) = fs.preview_model(rifle) {
                         let weapon = place(&mut s, model)?;
                         let gun = &mut s.entities[weapon];
                         gun.hidden = false;
@@ -432,19 +439,26 @@ impl Kit {
                     }
                 }
             } else {
+                // A dropped prop is a rigid snapshot. Keep the mesh and the
+                // collider in the same centered frame even for offset MDL roots.
+                let mesh = Arc::make_mut(&mut s.meshes[e.mesh.context("Нет геометрии предмета")?]);
+                mesh.skeleton = None;
+                mesh.recenter();
                 e.solid = true;
                 e.properties
                     .push(("classname".into(), "prop_physics".into()));
                 e.properties.push(("xsource_drop".into(), "1".into()));
             }
         }
+        super::blood::attach(&mut s);
         s.validate()?;
         Ok(s)
     }
 }
 
 pub fn hostile(path: &str) -> bool {
-    path.ends_with("/scientist.mdl")
+    (path.starts_with("models/hlvr/characters/") && path.ends_with("_hlvr_npc.mdl"))
+        || path.ends_with("/scientist.mdl")
         || matches!(
             path,
             "models/combine_soldier.mdl"
@@ -763,7 +777,7 @@ impl Trial {
         }
         let secondary = input.secondary_action && !self.secondary;
         self.secondary = input.secondary_action;
-        self.zoom = self.tool == "crossbow" && input.secondary_action;
+        self.zoom = self.tool == "crossbow" && (input.secondary_action || input.aim);
         if secondary
             && matches!(self.tool.as_str(), "smg1" | "ar2")
             && self.alternate_ammo > 0
@@ -869,7 +883,7 @@ impl Trial {
                 let angle = i as f32 * 2.4 + seed as f32 * 1.35;
                 let ray = (dir
                     + (right * angle.cos() + right.cross(dir) * angle.sin())
-                        * 0.022
+                        * (0.022 - 0.003 * sim.aim_fraction)
                         * (i as f32).sqrt())
                 .normalize_or_zero();
                 let hit = trace(sim, s, eye, ray, range);
@@ -965,6 +979,12 @@ impl Trial {
         let targets = sim
             .motion_states()
             .filter_map(|m| m.npc.map(|id| (id, m.center_m)))
+            .chain(
+                sim.motions
+                    .iter()
+                    .filter_map(|a| a.clip_state())
+                    .map(|(id, _)| (id, to_meters(s.entities[id].pos) + Vec3::Z)),
+            )
             .collect::<Vec<_>>();
         for (id, center) in targets {
             let delta = center - to_meters(pos);
@@ -988,13 +1008,25 @@ impl Trial {
                 (damage * 1.6).clamp(26., 165.)
             };
             if let Some(g) = sim.combat.guards.get_mut(&id) {
+                if g.hp > 0. && self.kind != "gravity" {
+                    sim.spray.emit(
+                        if blast { to_hammer(center) } else { pos },
+                        axis,
+                        damage * factor,
+                    );
+                }
                 g.wounded(damage * factor);
             }
-            if sim.apply_impulse_at(
-                id,
-                axis * factor * strength,
-                if blast { to_hammer(center) } else { pos },
-            ) {
+            if sim
+                .motions
+                .iter()
+                .any(|a| a.clip_state().is_some_and(|(target, _)| target == id))
+                || sim.apply_impulse_at(
+                    id,
+                    axis * factor * strength,
+                    if blast { to_hammer(center) } else { pos },
+                )
+            {
                 self.hits += 1;
                 self.points += damage * factor;
                 sim.inventory.hit_feedback = 0.16;

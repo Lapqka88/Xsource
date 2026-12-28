@@ -4,6 +4,7 @@ mod assets;
 mod bsp;
 mod compiled;
 mod content;
+pub mod gma_index;
 mod lightmap;
 mod linked;
 mod normal;

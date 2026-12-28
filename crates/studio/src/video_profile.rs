@@ -48,6 +48,7 @@ fn encode(o: &Options) -> String {
         ("rt-shadows", o.rtx_shadows),
         ("rt-reflections", o.rtx_reflections),
         ("rt-gi", o.rtx_gi),
+        ("path-tracing", o.path_tracing),
         ("rt-relight", o.rtx_relight),
     ] {
         text.push_str(&format!("{name}={b}\n"));
@@ -78,6 +79,7 @@ fn decode(text: &str, o: &mut Options) -> Result<()> {
             "rt-shadows" => out.rtx_shadows = value.parse()?,
             "rt-reflections" => out.rtx_reflections = value.parse()?,
             "rt-gi" => out.rtx_gi = value.parse()?,
+            "path-tracing" => out.path_tracing = value.parse()?,
             "rt-relight" => out.rtx_relight = value.parse()?,
             _ => {
                 if let Some(c) = CONTROLS.iter().find(|c| c.key == key) {
@@ -149,6 +151,7 @@ mod tests {
                 upscale: mode,
                 shadows: false,
                 rtx_gi: true,
+                path_tracing: true,
                 aa: false,
                 normal_maps: false,
                 ..Default::default()

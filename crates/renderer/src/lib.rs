@@ -78,6 +78,7 @@ pub struct Options {
     pub rtx_reflections: bool,
     pub rtx_gi: bool,
     pub rtx_relight: bool,
+    pub path_tracing: bool,
     pub upscale: UpscaleMode,
 }
 
@@ -102,6 +103,7 @@ impl Default for Options {
             rtx_reflections: false,
             rtx_gi: false,
             rtx_relight: false,
+            path_tracing: false,
             upscale: UpscaleMode::Off,
         }
     }
@@ -109,7 +111,11 @@ impl Default for Options {
 
 impl Options {
     pub fn rtx_enabled(&self) -> bool {
-        self.rtx_shadows || self.rtx_reflections || self.rtx_gi || self.rtx_relight
+        self.rtx_shadows
+            || self.rtx_reflections
+            || self.rtx_gi
+            || self.rtx_relight
+            || self.path_tracing
     }
 }
 
@@ -202,7 +208,7 @@ struct Targets {
     internal_size: [u32; 2],
     hdr: TextureView,
     depth: TextureView,
-    equipment_depth: Option<TextureView>,
+    equipment_depth: TextureView,
     motion: TextureView,
     history: [TextureView; 2],
     history_idx: usize,
@@ -262,7 +268,7 @@ pub struct Renderer {
     scene: Option<World>,
     prev_vp: Mat4,
     history_valid: bool,
-    last_rt: [bool; 4],
+    last_rt: [bool; 5],
     frame_index: u32,
 }
 
@@ -323,6 +329,8 @@ impl Targets {
             .create_view(&Default::default());
         let depth = target(d, DEPTH, internal_size, wgpu::TextureUsages::empty())
             .create_view(&Default::default());
+        let equipment_depth = target(d, DEPTH, internal_size, wgpu::TextureUsages::empty())
+            .create_view(&Default::default());
         let motion = target(d, MOTION, internal_size, wgpu::TextureUsages::empty())
             .create_view(&Default::default());
         let hist0 = target(d, HDR, output_size, wgpu::TextureUsages::empty())
@@ -340,6 +348,7 @@ impl Targets {
                 Res::TextureView(&depth),
                 Res::Sampler(sampler),
                 Res::TextureView(sky),
+                Res::TextureView(&equipment_depth),
             ],
         );
         let taau_groups = [
@@ -354,6 +363,7 @@ impl Targets {
                     Res::TextureView(&hist1),
                     Res::Sampler(sampler),
                     Res::TextureView(sky),
+                    Res::TextureView(&equipment_depth),
                 ],
             ),
             make_group(
@@ -367,6 +377,7 @@ impl Targets {
                     Res::TextureView(&hist0),
                     Res::Sampler(sampler),
                     Res::TextureView(sky),
+                    Res::TextureView(&equipment_depth),
                 ],
             ),
         ];
@@ -375,7 +386,7 @@ impl Targets {
             internal_size,
             hdr,
             depth,
-            equipment_depth: None,
+            equipment_depth,
             motion,
             history: [hist0, hist1],
             history_idx: 0,
@@ -622,7 +633,7 @@ impl Renderer {
             scene: None,
             prev_vp: Mat4::IDENTITY,
             history_valid: false,
-            last_rt: [false; 4],
+            last_rt: [false; 5],
             frame_index: 0,
         }
     }
@@ -914,7 +925,13 @@ impl Renderer {
             camera.matrix(out_w / out_h)
         };
         if !backdrop {
-            let mode = [o.rtx_shadows, o.rtx_reflections, o.rtx_gi, o.rtx_relight];
+            let mode = [
+                o.rtx_shadows,
+                o.rtx_reflections,
+                o.rtx_gi,
+                o.rtx_relight,
+                o.path_tracing,
+            ];
             if self.last_rt != mode {
                 // A raster history cannot reproject ray-query lighting or
                 // the reverse. Restart the stochastic sample sequence too.
@@ -1002,7 +1019,7 @@ impl Renderer {
                 [
                     o.rtx_shadows as u32,
                     o.rtx_reflections as u32,
-                    o.rtx_gi as u32,
+                    if o.path_tracing { 2 } else { o.rtx_gi as u32 },
                     o.rtx_relight as u32,
                 ]
             } else {
@@ -1166,11 +1183,7 @@ impl Renderer {
                 // Keep true scene depth for SSAO and motion reprojection. The
                 // view model's private depth prevents clipping through scenery.
                 let z = if held {
-                    let size = self.targets.internal_size;
-                    self.targets.equipment_depth.get_or_insert_with(|| {
-                        target(d, DEPTH, size, wgpu::TextureUsages::empty())
-                            .create_view(&Default::default())
-                    })
+                    &self.targets.equipment_depth
                 } else {
                     &self.targets.depth
                 };
@@ -1207,8 +1220,9 @@ impl Renderer {
                     }),
                     ..Default::default()
                 });
+                // The weapon receives illumination from the scene. Its private
+                // camera model is deliberately absent from the TLAS.
                 if !sky
-                    && !held
                     && use_rt
                     && let (Some(rt_pipe), Some(rt_group)) = (&self.world_rt, &world.rt_group)
                 {

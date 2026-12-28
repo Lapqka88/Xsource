@@ -679,8 +679,11 @@ pub(super) fn trainer(scene: &mut Scene, view: bool) -> usize {
         plate(c.orange, -35., side * 35., 70., 13., 3., 16.);
     }
     plate(c.graphite, 13., 0., 141., 23., 26., 6.);
-    plate(c.lens, 12., 0., 116., 4., 18., 17.);
-    plate(c.glow, 7., 0., 116., 1., 3., 3.);
+    // Leave the sight aperture open in first person.
+    if !view {
+        plate(c.lens, 12., 0., 116., 4., 18., 17.);
+        plate(c.glow, 7., 0., 116., 1., 3., 3.);
+    }
     for i in 0..8 {
         plate(c.sole, 55. + i as f32 * 12., 0., 99., 4., 22., 4.);
     }

@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use vformats::{
-    Limits, gma, keyvalues,
+    Limits, keyvalues,
     vpk::{self, VpkLocation},
 };
 
@@ -418,28 +418,27 @@ impl Content {
         Ok(())
     }
     fn gma(&mut self, path: &Path) -> Result<()> {
-        let limits = Limits::default();
-        let bytes = read_limited(path, 256 << 20)?;
-        let archive = gma::parse(&bytes, &limits)?;
-        let mut remaining = 256u64 << 20;
-        for (i, entry) in archive.entries().iter().enumerate() {
-            if entry.path_is_unsafe() {
-                continue;
-            }
-            let Some(key) = clean(&entry.path) else {
-                continue;
-            };
-            if !accepted(&key) || entry.size > remaining || entry.size > 128 << 20 {
-                continue;
-            }
-            let Ok(data) = archive.entry_bytes(i) else {
-                continue;
-            };
-            remaining -= data.len() as u64;
-            self.entries
-                .entry(key)
-                .or_insert_with(|| Entry::Embedded(data.to_vec()));
+        if self.mounted_packs.contains(path) {
+            return Ok(());
         }
+        let index = super::gma_index::index(path)?;
+        ensure!(
+            self.entries.len() + index.records.len() <= 2_000_000,
+            "Слишком много ресурсов"
+        );
+        for rec in index.records {
+            if accepted(&rec.name) {
+                self.entries
+                    .entry(rec.name)
+                    .or_insert_with(|| Entry::Packed {
+                        path: path.to_owned(),
+                        offset: rec.offset,
+                        len: rec.size,
+                        prefix: vec![],
+                    });
+            }
+        }
+        self.mounted_packs.insert(path.to_owned());
         self.archives += 1;
         Ok(())
     }
@@ -520,7 +519,7 @@ impl Content {
                         fs::File::open(path).with_context(|| path.display().to_string())?;
                     ensure!(
                         offset.saturating_add(*len) <= file.metadata()?.len(),
-                        "Truncated VPK for {k}"
+                        "Truncated archive for {k}"
                     );
                     file.seek(SeekFrom::Start(*offset))?;
                     out.resize(prefix.len() + *len as usize, 0);

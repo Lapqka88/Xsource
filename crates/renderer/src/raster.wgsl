@@ -5,3 +5,4 @@ fn rt_sun_shadow(origin: vec3f, normal: vec3f, pixel: vec2f) -> f32 { return sha
 fn rt_shade_hit(origin: vec3f, dir: vec3f, tmax: f32) -> vec4f {
     return vec4f(sky(dir, sky_tex, linear_sampler),0.);
 }
+fn path_light(start:vec3f, first_dir:vec3f, pixel:vec2f, sample_id:u32)->vec3f {return vec3f(0.);}

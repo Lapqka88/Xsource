@@ -3,6 +3,7 @@
 @group(0) @binding(3) var lin:sampler;
 @group(0) @binding(4) var sky_tex:texture_2d_array<f32>;
 
+@group(0) @binding(5) var gear_depth:texture_depth_2d;
 @vertex fn quad(@builtin(vertex_index) id:u32)->@builtin(position) vec4f{
     return vec4f(f32((id<<1u)&2u)*2.-1.,f32(id&2u)*2.-1.,0.,1.);
 }
@@ -34,7 +35,8 @@ fn luminance(c:vec3f)->f32{return dot(c,vec3f(0.299,0.587,0.114));}
             }
         }
         c=acutance(c,0.25*(n.rgb+s.rgb+e.rgb+w.rgb));
-        if frame.flags.z!=0u&&frame.flags.x==0u{c*=contact_occlusion(depth,p,vec2i(frame.screen.xy)-1);}
+        if frame.flags.z!=0u&&frame.flags.x==0u{if equipment_pixel(raw.a) {c*=contact_occlusion(gear_depth,p,vec2i(frame.screen.xy)-1,true);}
+            else {c*=contact_occlusion(depth,p,vec2i(frame.screen.xy)-1,false);}}
         if sel {c=mix(c,vec3f(1.,0.47,0.12),0.08);}
     }
     if frame.flags.x==0u||frame.flags.x==3u{

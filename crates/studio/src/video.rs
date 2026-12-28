@@ -247,6 +247,7 @@ pub(crate) fn graphics(ui: &mut Ui, renderer: &xsource_renderer::Renderer, o: &m
             if ui.checkbox(&mut on, "Аппаратная трассировка").changed() {
                 o.rtx_shadows = on;
                 o.rtx_gi = on;
+                o.path_tracing=false;
                 o.rtx_reflections = on;
                 o.rtx_relight = false;
                 if on {
@@ -262,7 +263,11 @@ pub(crate) fn graphics(ui: &mut Ui, renderer: &xsource_renderer::Renderer, o: &m
                         o.shadows = true;
                     }
                     ui.checkbox(&mut o.rtx_reflections, "Отражения");
-                    ui.checkbox(&mut o.rtx_gi, "Непрямой свет");
+                    ui.add_enabled(!o.path_tracing,egui::Checkbox::new(&mut o.rtx_gi, "Непрямой свет"));
+                    if ui.checkbox(&mut o.path_tracing,"Path tracing · 3 отскока").on_hover_text("Рассеянный свет на мешах. Для накопления выберите TAAU или DLSS. Рельеф и листва долины остаются в растровом проходе.").changed() && o.path_tracing {
+                        o.rtx_relight=true;
+                        if !o.upscale.is_temporal(){o.upscale=UpscaleMode::TaauNative;}
+                    }
                 });
                 ui.checkbox(&mut o.rtx_relight, "Заменить запечённый свет");
             }

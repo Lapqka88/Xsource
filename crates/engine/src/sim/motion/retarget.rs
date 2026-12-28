@@ -172,6 +172,29 @@ impl Rig {
         })
     }
 
+    // Keep locomotion and torso motion. Match hands and gaze to the
+    // selected weapon even when the clip was authored for another prop.
+    pub(super) fn grip(&self, skeleton: &SkeletonData, pose: &mut [Mat4], pitch: f32) {
+        let mut segments =
+            std::array::from_fn(|i| Mat4::from_translation(to_hammer(link(i).center)));
+        super::walker::grip_pose(&mut segments, 1., pitch);
+        let mut aligned = pose.to_vec();
+        self.apply(skeleton, &mut aligned, &segments);
+        let head = self.bone[HEAD];
+        let anchor = pose[head].transform_point3(self.pivot[HEAD]);
+        let orient = Mat4::from_quat(Quat::from_rotation_y(pitch * 0.68) * self.align[HEAD]);
+        let look = Mat4::from_translation(anchor - orient.transform_point3(self.pivot[HEAD]))
+            * orient
+            * pose[head].inverse();
+        for (i, d) in self.driver.iter().enumerate() {
+            if *d == Some(HEAD) && look.is_finite() {
+                pose[i] = look * pose[i];
+            } else if matches!(d, Some(3..=5 | 9..=11)) {
+                pose[i] = aligned[i];
+            }
+        }
+    }
+
     pub(super) fn apply(
         &self,
         skeleton: &SkeletonData,

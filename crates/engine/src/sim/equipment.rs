@@ -196,6 +196,11 @@ impl ViewState {
     }
 }
 impl Simulation {
+    pub fn can_aim(&self) -> bool {
+        self.trial
+            .as_ref()
+            .is_some_and(|t| t.kind == "gun" || t.kind == "bow")
+    }
     pub fn muzzle(&self, camera: &Camera) -> Option<Vec3> {
         let view = self.held_view(camera)?;
         Some(
@@ -215,7 +220,12 @@ impl Simulation {
         let v = &self.equipment;
         let entity = v.entity?;
         let speed = (self.player_vel.truncate().length() / 240.).clamp(0., 1.);
-        let sway = if self.grounded { speed } else { 0. };
+        let aim = self.aim_fraction * self.aim_fraction * (3. - 2. * self.aim_fraction);
+        let sway = if self.grounded {
+            speed * (1. - 0.85 * aim)
+        } else {
+            0.
+        };
         let offset = Vec3::new(
             -v.recoil * 1.4,
             (self.time * 8.).sin() * 0.20 * sway,
@@ -225,6 +235,20 @@ impl Simulation {
         // Use the authored local axes. Compensation keeps the item legible
         // across camera zoom settings without changing the player's aim.
         let scale = (camera.fov.to_radians() * 0.5).tan() / 0.47;
+        // Align the barrel in view space even with a non-default vertical FOV.
+        let barrel = v.muzzle.unwrap_or(Vec3::new(25., -5., -4.));
+        let sight = Vec3::new(
+            -1.3,
+            -barrel.y.clamp(-14., 14.),
+            (-barrel.z
+                - if self.trial.as_ref().is_some_and(|t| t.tool == "smg1") {
+                    2.40
+                } else {
+                    2.25
+                })
+            .clamp(-9., 10.),
+        );
+        let offset = offset + aim * sight * Vec3::new(1., scale, scale);
         let transform = Mat4::from_scale_rotation_translation(
             Vec3::new(1., scale, scale),
             rot,

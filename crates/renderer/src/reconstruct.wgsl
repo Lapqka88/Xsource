@@ -5,7 +5,8 @@
 @group(0) @binding(3) var movement:texture_2d<f32>;
 @group(0) @binding(4) var sky_array:texture_2d_array<f32>;
 @group(0) @binding(5) var linear_s:sampler;
-@group(0) @binding(6) var full:texture_2d<f32>;
+@group(0) @binding(6) var gear_depth:texture_depth_2d;
+@group(0) @binding(7) var full:texture_2d<f32>;
 @vertex fn quad(@builtin(vertex_index) id:u32)->@builtin(position) vec4f{
     return vec4f(f32((id<<1u)&2u)*2.-1.,f32(id&2u)*2.-1.,0.,1.);
 }
@@ -20,7 +21,9 @@ struct Prepared {
     let sample=textureLoad(source,q,0);
     var motion=textureLoad(movement,q,0).xy;
     var c=sample.rgb;
-    let z=textureLoad(scene_depth,q,0);
+    let held=equipment_pixel(sample.a);
+    var z=textureLoad(scene_depth,q,0);
+    if held {z=textureLoad(gear_depth,q,0);}
     if sample.a<1. || z>=0.9999999 {
         let r=frame.inv_vp*vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),0.95,1.);
         let dir=normalize(r.xyz/r.w-frame.eye.xyz);
@@ -29,7 +32,8 @@ struct Prepared {
         let old_uv=prev.xy/max(1e-6,prev.w)*vec2f(0.5,-0.5)+0.5;
         motion=old_uv-(uv-frame.output_jitter.zw/frame.screen.xy);
     }else if frame.flags.z!=0u && frame.flags.x==0u {
-        c*=contact_occlusion(scene_depth,q,vec2i(frame.screen.xy)-1);
+        if held {c*=contact_occlusion(gear_depth,q,vec2i(frame.screen.xy)-1,true);}
+        else {c*=contact_occlusion(scene_depth,q,vec2i(frame.screen.xy)-1,false);}
     }
     return Prepared(vec4f(clamp(c,vec3f(0.),vec3f(512.)),1.),z,clamp(motion,vec2f(-2.),vec2f(2.)));
 }

@@ -19,6 +19,34 @@ fn main() -> Result<()> {
     let mut items = definitions(&json, &keys)?;
     content.mount(&game)?;
     xsource::import::workshop::arsenal(&content, &mut items);
+    if std::env::args_os().any(|a| a == "--catalog") {
+        let mut valid = 0;
+        for key in &keys {
+            match content.preview_model(key) {
+                Ok(s) => {
+                    valid += 1;
+                    if key.ends_with("_hlvr_npc.mdl")
+                        && let Some(sk) = s.meshes.iter().find_map(|m| m.skeleton.as_ref())
+                    {
+                        println!(
+                            "{key} • bones {} clips {} {:?}",
+                            sk.bones.len(),
+                            sk.sequences.len(),
+                            sk.sequences
+                                .iter()
+                                .take(6)
+                                .map(|c| &c.name)
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
+                Err(e) => println!("ERR {key} {e}"),
+            }
+        }
+        println!("Геометрия {valid} из {}", keys.len());
+        ensure!(valid == keys.len(), "Ошибки при загрузке каталога");
+        return Ok(());
+    }
     let mut failed = 0;
     for (key, d) in &items {
         let mut scene = match workshop::room(&mut content, key, d) {
@@ -204,6 +232,64 @@ fn main() -> Result<()> {
         sim.set_third_person(&mut field, true);
         ensure!(sim.third_person && sim.held_view(&sim.camera(53.)).is_none());
         sim.set_third_person(&mut field, false);
+        kit.props.clear();
+        // Validate both animation modes for every installed armed addon.
+        for key in keys.iter().filter(|k| k.ends_with("_hlvr_npc.mdl")) {
+            kit.props.clear();
+            kit.props
+                .push((key.clone(), to_hammer(npc.with_z(floor + 0.05)), 180., true));
+            if let Some(prop) = keys.iter().find(|k| k.ends_with("chair_swivel_02.mdl")) {
+                kit.props.push((
+                    prop.clone(),
+                    spawn.pos + to_hammer(Vec3::new(1.5, 1.5, 1.)),
+                    0.,
+                    false,
+                ));
+            }
+            let mut field = kit.assemble(&mut content, &items, base.clone())?;
+            let mut sim = Simulation::start(&field);
+            let id = *sim.combat.guards.keys().next().context("Нет бойца")?;
+            if let Some(i) = field
+                .entities
+                .iter()
+                .position(|e| e.property("xsource_drop").is_some())
+            {
+                ensure!(sim.body_state(i).is_some(), "Нет коллайдера кресла");
+            }
+            for i in 0..159 {
+                sim.physical_animation = !(20..104).contains(&i);
+                let mut cam = sim.camera(53.);
+                cam.look_at(field.entities[id].pos + Vec3::Z * 49.);
+                sim.step(
+                    &mut field,
+                    PlayerInput {
+                        pitch: cam.pitch,
+                        yaw: cam.yaw,
+                        aim: true,
+                        primary_action: i == 83,
+                        ..Default::default()
+                    },
+                    FIXED_STEP,
+                );
+                if i == 90 {
+                    println!(
+                        "{key} • клипы {} • выстрелы {} • капли {}",
+                        sim.clip_count(),
+                        sim.combat.guards[&id].shots,
+                        sim.blood_count()
+                    );
+                    ensure!(
+                        sim.clip_count() == 1
+                            && sim.aim_fraction > 0.95
+                            && sim.blood_count() > 0
+                            && sim.combat.guards[&id].shots > 0,
+                        "Нет клипа, огня или попадания"
+                    );
+                }
+            }
+            ensure!(sim.motion_states().any(|m| m.npc == Some(id)) && sim.clip_count() == 0);
+            field.validate()?;
+        }
         kit.props.clear();
         kit.tool = items
             .iter()

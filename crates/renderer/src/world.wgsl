@@ -56,7 +56,7 @@ struct Varyings {
     @location(2) uv: vec2f,
     @location(3) lm: vec2f,
     @location(4) @interpolate(flat) mat: u32,
-    @location(5) tint: vec4f,
+    @location(5) @interpolate(flat) tint: vec4f,
     @location(6) coord: vec2f,
     @location(7) curr_clip: vec4f,
     @location(8) prev_clip: vec4f,
@@ -325,10 +325,14 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
             let cos_t = sqrt(max(0., 1. - u1));
             let phi = u2 * 6.283185;
             let hemi = normalize(b_n * vec3f(cos(phi) * sin_t, sin(phi) * sin_t, cos_t));
+            if frame.rt_flags.z==2u {
+                gi+=path_light(ray_origin,hemi,i.clip.xy,s);
+                continue;
+            }
             let hit_gi = rt_shade_hit(ray_origin, hemi, 1600.);
             gi += select(hit_gi.rgb * 0.62, hit_gi.rgb * 0.92, hit_gi.a > 0.5);
         }
-        ambient = mix(ambient,gi * 0.5,0.72);
+        ambient = select(mix(ambient,gi * 0.5,0.72),gi*0.5,frame.rt_flags.z==2u);
     }
 
     let refl = reflect(-v, n);

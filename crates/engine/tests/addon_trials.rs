@@ -235,3 +235,31 @@ fn alternate_shots_consume_the_right_ammo_and_obey_edges() {
         assert_eq!(sim.camera(60.).fov < before, tool == "crossbow");
     }
 }
+
+#[test]
+fn held_aim_is_continuous_across_fixed_ticks_and_releases() {
+    let mut scene = motion::duel_scene();
+    let mut sim = Simulation::start(&scene);
+    let initial = sim.camera(55.).fov;
+    for _ in 0..36 {
+        sim.step(
+            &mut scene,
+            PlayerInput {
+                aim: true,
+                ..Default::default()
+            },
+            FIXED_STEP / 2.,
+        );
+    }
+    assert!(sim.aim_fraction > 0.99 && sim.camera(55.).fov < initial * 0.8);
+    assert!(
+        sim.held_view(&sim.camera(55.))
+            .unwrap()
+            .transform
+            .is_finite()
+    );
+    for _ in 0..15 {
+        sim.step(&mut scene, PlayerInput::default(), FIXED_STEP);
+    }
+    assert_eq!(sim.aim_fraction, 0.);
+}

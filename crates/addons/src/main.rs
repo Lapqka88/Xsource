@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use mlua::{HookTriggers, Lua, LuaOptions, StdLib, Table, VmState, chunk::ChunkMode};
 use std::{cell::Cell, collections::BTreeMap, fs, path::Path};
-use vformats::{Limits, gma};
+use xsource::import::gma_index;
 use xsource::import::{
     clean,
     workshop::{self, Item, Items},
@@ -270,31 +270,27 @@ fn main() -> Result<()> {
     let mut sounds = BTreeMap::new();
     let (mut ran, mut failed) = (0, 0);
     for path in workshop::archives(Path::new(&args[1]))? {
-        let bytes = xsource::import::read_limited(&path, workshop::MAX_ARCHIVE)?;
-        let archive = gma::parse(&bytes, &Limits::default())?;
+        let archive = gma_index::index(&path)?;
+        let mut file = std::fs::File::open(&path)?;
         let assets: Vec<_> = archive
-            .entries()
+            .records
             .iter()
-            .filter_map(|e| clean(&e.path))
-            .filter(|n| n.starts_with("sound/"))
+            .filter(|e| e.name.starts_with("sound/"))
+            .map(|e| e.name.clone())
             .collect();
         let before = defs.len();
         let start = ran;
-        for (i, e) in archive.entries().iter().enumerate() {
-            let Some(name) =
-                clean(&e.path).filter(|s| s.starts_with("lua/") && s.ends_with(".lua"))
-            else {
+        for e in &archive.records {
+            let name = &e.name;
+            if !name.starts_with("lua/") || !name.ends_with(".lua") {
                 continue;
-            };
+            }
             ensure!(ran + failed < 2048, "Лимит числа сценариев");
             let result = (|| -> Result<()> {
-                ensure!(
-                    !e.path_is_unsafe() && e.size <= 256 << 10,
-                    "Границы скрипта"
-                );
-                let src = std::str::from_utf8(archive.entry_bytes(i)?)?;
+                let bytes = e.script(&mut file)?;
+                let src = std::str::from_utf8(&bytes)?;
                 let (_lua, env) = execute(src, &assets)?;
-                extract(&env, &name, &mut defs, &mut sounds)
+                extract(&env, name, &mut defs, &mut sounds)
             })();
             match result {
                 Ok(()) => ran += 1,
@@ -309,7 +305,7 @@ fn main() -> Result<()> {
         }
         println!(
             "{} • запусков {} • записей {}",
-            archive.metadata.name,
+            archive.title,
             ran - start,
             defs.len() - before
         );

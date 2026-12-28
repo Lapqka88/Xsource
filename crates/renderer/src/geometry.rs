@@ -652,7 +652,9 @@ impl Geometry {
                 prev_model: prev.to_cols_array_2d(),
                 tint: e
                     .tint
-                    .extend(if Some(id) == o.selected {
+                    .extend(if held.is_some() {
+                        0.4375
+                    } else if Some(id) == o.selected {
                         1.
                     } else if o.secondary.is_some() && !backdrop && s.meshes[i].skeleton.is_some() {
                         0.25

@@ -262,3 +262,22 @@ fn actor_catalog_combines_a_local_gma_with_game_data_and_excludes_lua() {
     assert_eq!(fs.read("models/example.mdl").unwrap(), b"synthetic model");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn streamed_gma_rejects_bad_extents_and_rechecks_after_mount() {
+    let root = temp_dir("gma_bounds");
+    fs::create_dir_all(&root).unwrap();
+    let file = root.join("bounds.gma");
+    let mut corrupt = build_synthetic_gma("models/a.mdl", b"data");
+    corrupt.pop();
+    fs::write(&file, &corrupt).unwrap();
+    let mut content = Content::default();
+    assert!(content.mount(&file).is_err());
+    assert!(!content.exists("models/a.mdl"));
+    fs::write(&file, build_synthetic_gma("models/a.mdl", b"data")).unwrap();
+    content.mount(&file).unwrap();
+    assert_eq!(content.read("models/a.mdl").unwrap(), b"data");
+    fs::write(&file, &corrupt).unwrap();
+    assert!(content.read("models/a.mdl").is_err());
+    fs::remove_dir_all(root).unwrap();
+}

@@ -5,6 +5,7 @@
 @group(0) @binding(5) var lin: sampler;
 @group(0) @binding(6) var sky_tex: texture_2d_array<f32>;
 
+@group(0) @binding(7) var gear_depth:texture_depth_2d;
 struct TaauOut {
     @location(0) history: vec4f,
     @location(1) color: vec4f,
@@ -53,18 +54,23 @@ fn fetch_hdr(p: vec2i, max_p: vec2i) -> vec4f {
     }
 
     // Closest-depth dilation for motion vector in 3x3 neighborhood.
+    let held=equipment_pixel(raw.a);
     var best_z = 1e9;
     var best_p = p_in;
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
             let q = clamp(p_in + vec2i(dx, dy), vec2i(0), max_in);
-            let z = textureLoad(depth, q, 0);
+            if equipment_pixel(fetch_hdr(q,max_in).a)!=held {continue;}
+            var z=textureLoad(depth,q,0);
+            if held {z=textureLoad(gear_depth,q,0);}
             if z < best_z {
                 best_z = z;
                 best_p = q;
             }
         }
     }
+    // Negative history depth rejects reprojection across a weapon edge.
+    if held {best_z=-best_z;}
     let mv = textureLoad(motion, best_p, 0).xy;
     let prev_uv = uv + mv;
 
@@ -97,7 +103,7 @@ fn fetch_hdr(p: vec2i, max_p: vec2i) -> vec4f {
         let clamped = ycocg_to_rgb(hist_ycocg);
         let base_alpha = select(0.14, 0.08, any_rt);
         let alpha = clamp(base_alpha + speed * 0.02, base_alpha, 0.45);
-        let disoccluded = abs(history.a - best_z) > max(0.0005, 0.18 * (1. - best_z));
+        let disoccluded = abs(history.a - best_z) > max(0.0005, 0.18 * (1. - abs(best_z)));
         accum = mix(clamped, curr_rgb, select(alpha, 1., disoccluded));
     }
 
@@ -105,7 +111,8 @@ fn fetch_hdr(p: vec2i, max_p: vec2i) -> vec4f {
     var c = acutance(accum,cross_avg);
     let hist_out = vec4f(accum, best_z);
     if frame.flags.z != 0u && frame.flags.x == 0u {
-        c *= contact_occlusion(depth,p_in,max_in);
+        if held {c*=contact_occlusion(gear_depth,p_in,max_in,true);}
+        else {c*=contact_occlusion(depth,p_in,max_in,false);}
     }
     if sel { c = mix(c, vec3f(1., 0.47, 0.12), 0.08); }
     if frame.flags.x == 0u || frame.flags.x == 3u {
