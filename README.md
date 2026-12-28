@@ -110,6 +110,8 @@ cargo run --release --locked --bin xsource-player -- "$game" --level d1_trainsta
 
 ## Дневник разработки
 
+[18 · Земляные работы](docs/devlog/18-earth.md) — в долине можно подкопать берег, перенести грунт на луг и сохранить изменения на диск. Запустите `cargo run --release --locked --bin xsource-player -- --forest --start beach --earthwork`. **U** копает, **O** высыпает, **P** трамбует. [Как сохранить рельеф](docs/guide.md#земляные-работы).
+
 [17 · Workshop 3](docs/devlog/17-workshop.md) — дуэль, прицеливание, противники, переключение анимации и проверка SSAO. Запустите `cargo run --release --locked --bin xsource-player -- --walk --ambush` для дуэли без игровых файлов. Для леса см. [снаряжение и противники](docs/guide.md#снаряжение-и-противники).
 
 [16 · Ходьба NPC](docs/devlog/16-walk.md) — выбор модели, шаг по рельефу и возвращение на маршрут после падения.

@@ -1,5 +1,9 @@
 # Как проверять физику
 
+## Грунт в долине
+
+Выполните `cargo test --release --locked -p xsource --lib excavation_tests -- --nocapture` для проверки пустот, опоры, фильтрации, трамбовки и переноса. Тест `cargo test --release --locked -p xsource --test wild_play inland_shovel -- --nocapture` проверяет копание на лугу, перенос между наборами снаряжения, загрузку в новой симуляции и повреждение данных. [Условия съёмки опыта](../devlog/18-earth.md).
+
 [Диагностика проекта](../testing.md) · [Числа для сравнения](benchmarks.md) · [Берег](coast.md)
 
 ## Без графического адаптера
