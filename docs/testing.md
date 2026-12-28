@@ -166,6 +166,14 @@ cargo build --release --locked -p xsource-studio
 
 ## Долина
 
+Для повторения [трёх кадров Wilds 6](devlog/19-glades.md) установите [материалы мира](world-materials.md) и выберите 4K. В следующей команде заменяйте `forest` после `--start` на `meadow` и `ridge`, каждый раз указывая новое имя выходного файла.
+
+```sh
+cargo run --release --locked --bin xsource-player -- --size 1920x1080 --defaults --upscale native --forest --seed 731 --span 4096 --sun 54 --start forest --at 0.4 --ui-capture .local/grove.png
+```
+
+В движении проверьте переход от отдельных листьев к целым побегам, тени под кронами и край дальнего леса с перевала. При подходе к стволу проверьте, что прицел по-прежнему находит дерево в упор. Тест `trunk_blocks_the_player_falls_by_gravity_and_persists_across_streaming` в `wild_play` проверяет контакт, рубку и возврат после выгрузки.
+
 ```sh
 cargo build --release --locked -p xsource-studio --bins
 cargo test --release --locked -p xsource --test wild --test wild_play --test wild_legacy

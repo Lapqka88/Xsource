@@ -37,6 +37,10 @@ cargo run --release --locked --bin xsource
 
 `cargo run --release --locked --bin xsource-world` открывает [интерактивную карту](docs/guide.md#карта-мира) с выбором рельефа, густоты деревьев и номера мира. Пример `cargo run --release --locked -p xsource --example forest -- --seed 731 --span 4096` выводит статистику без окна. [Материалы 4K для ландшафта](docs/world-materials.md).
 
+### Wilds 6
+
+[Кадры из рощи, с луга и с перевала](docs/devlog/19-glades.md) сняты в одной долине. В Player клавиша **1** ведёт под кроны, **3** на луг, **5** на перевал. Запустите `cargo run --release --locked --bin xsource-player -- --forest --seed 731 --span 4096 --start forest --sun 54`. Для подробной коры и листьев установите [пакеты материалов](docs/world-materials.md). Генератор новых карт использует `valley5`. Ранее сохранённые карты сохраняют свою расстановку. На дальних склонах остаются упрощённые кроны.
+
 ### Wilds 5
 
 В [роще и у тропы](docs/devlog/14-woodland.md) появились просветы, группы молодых деревьев и кусты на опушках. На ближних ветках видны отдельные изогнутые листья. Если уже установлены материалы Wilds 4, [добавьте `canopy.xmat`](docs/world-materials.md#кора-грунт-и-листва-долины) из прежнего кэша. В Player нажмите **1**, подойдите к стволу и удерживайте **ПКМ** до падения.
@@ -109,6 +113,8 @@ cargo run --release --locked --bin xsource-player -- "$game" --level d1_trainsta
 ![Меню паузы Xsource Player на встроенной сцене «Док 07»](docs/images/player.png)
 
 ## Дневник разработки
+
+[19 · Лесные просветы](docs/devlog/19-glades.md) — свет под кронами, молодые деревья по краям прогалин и опад на земле.
 
 [18 · Земляные работы](docs/devlog/18-earth.md) — в долине можно подкопать берег, перенести грунт на луг и сохранить изменения на диск. Запустите `cargo run --release --locked --bin xsource-player -- --forest --start beach --earthwork`. **U** копает, **O** высыпает, **P** трамбует. [Как сохранить рельеф](docs/guide.md#земляные-работы).
 
