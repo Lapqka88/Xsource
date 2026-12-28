@@ -25,6 +25,10 @@ cargo run --release --locked --bin xsource
 | «Док 07» с меню паузы | `cargo run --release --locked --bin xsource-player -- --paused` |
 | Отчёт по VMF без окна и GPU | `cargo run --release --locked -p xsource --example inspect -- examples/test_chamber.vmf` |
 
+## Испытательный зал с NPC
+
+Запустите `cargo run --release --locked --bin xsource-player -- --walk`, чтобы проверить ходьбу без файлов игры. В [каталоге персонажей](docs/guide.md#выбор-персонажа) можно открыть локальную модель, остановить NPC и толкнуть его во время шага. Для этого запустите Player с `--actors "ПАПКА_ИГРЫ"`, где лежит `gameinfo.txt`. **F2** открывает выбор, **Home** возвращает манекен. [Какие скелеты поддерживаются](docs/simulation/known_issues.md#ходьба-npc).
+
 ## Активный манекен
 
 Для [испытания равновесия и падения](docs/devlog/15-motion.md) запустите `cargo run --release --locked --bin xsource-player -- --motion`. Наведите прицел на часть тела и нажмите **E** или **Shift+E**. **R** возвращает стенд в начальное состояние. [Стенд в Studio](docs/guide.md#активный-манекен) и [добавление персонажа в сцену](docs/simulation/architecture.md#активный-манекен) используют тот же контроллер.
@@ -105,6 +109,8 @@ cargo run --release --locked --bin xsource-player -- "$game" --level d1_trainsta
 ![Меню паузы Xsource Player на встроенной сцене «Док 07»](docs/images/player.png)
 
 ## Дневник разработки
+
+[16 · Ходьба NPC](docs/devlog/16-walk.md) — выбор модели, шаг по рельефу и возвращение на маршрут после падения.
 
 [15 · Шаг, падение и подъём](docs/devlog/15-motion.md) — сравнили два импульса и измерили, когда кисть и голова коснулись пола.
 

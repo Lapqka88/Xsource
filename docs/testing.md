@@ -4,6 +4,25 @@
 
 Команды выполняются из корня Xsource. Для тестов движка достаточно Rust и системного компоновщика. Для проверки шейдеров в работающем приложении нужен GPU.
 
+## Проверить походку и каталог
+
+```powershell
+cargo test --release --locked -p xsource --test walk
+cargo run --release --locked -p xsource --example walk_probe
+cargo run --release --locked --bin xsource -- --walk --shove 185 --at 1.8 --render .local/impact.png --size 1440x810 --upscale native
+cargo run --release --locked --bin xsource -- --walk --shove 185 --duration 9 --record .local/recovery.mp4 --size 1440x810 --upscale native
+```
+
+[Показания по шагам](simulation/testing.md#ходьба-npc) можно сверить с [выпуском 16](devlog/16-walk.md). Для записи видео нужен FFmpeg. Для проверки на местных данных укажите свою папку с `gameinfo.txt`.
+
+```powershell
+cargo run --release --locked -p xsource --example actor_check -- "$game"
+cargo run --release --locked -p xsource --example walk_probe -- --map "$game/maps/d1_trainstation_01.bsp" "$game"
+cargo run --release --locked --bin xsource-player -- --actors "$game"
+```
+
+Первый пример перебирает три [группы персонажей](guide.md#выбор-персонажа), проверяет загрузку и конечность координат вершин. Для совместимого скелета он ждёт минимум два шага за 90 тактов. Для осмотра проверяет три такта. Второй пример считает подключённые скелеты при загрузке карты, активные через секунду и отдельно проверяет одну модель на маршруте. Оба опыта идут без GPU. Они не оценивают внешний вид каждой модели.
+
 ## Проверить активный манекен
 
 Выполните [тесты без окна](simulation/testing.md#активный-манекен). На стенде Studio параметр `--shove` задаёт неотрицательный импульс в центр груди в Н·с после 24 тактов. `--at` задаёт время от запуска сцены. Если начать запись после толчка, он не повторится. Для роликов установите FFmpeg или задайте переменную `XSOURCE_FFMPEG`, укажите свободное имя MP4.
