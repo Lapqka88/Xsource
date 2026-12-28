@@ -147,7 +147,7 @@ impl Simulation {
         if !self.started {
             self.init_runtime(scene);
             self.collect_items(scene);
-            self.equipment.advance(scene, &self.inventory, 0.);
+            self.equipment.advance(scene, &self.inventory, 0., false);
         }
         if self.health <= 0. {
             return;

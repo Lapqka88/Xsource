@@ -84,6 +84,7 @@ fn accepted(path: &str) -> bool {
                 | "vcd"
                 | "wav"
                 | "mp3"
+                | "ogg"
         ) || (ext == "txt" && (path.starts_with("scripts/") || path.starts_with("resource/")))
     })
 }
@@ -427,7 +428,9 @@ impl Content {
             "Слишком много ресурсов"
         );
         for rec in index.records {
-            if accepted(&rec.name) {
+            // A Source VVD header occupies 64 bytes. Some Workshop attachments
+            // are bone-only anchors with a header but no vertices to preview.
+            if accepted(&rec.name) && !(rec.name.ends_with(".vvd") && rec.size == 64) {
                 self.entries
                     .entry(rec.name)
                     .or_insert_with(|| Entry::Packed {

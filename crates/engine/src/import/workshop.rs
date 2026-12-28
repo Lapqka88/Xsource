@@ -9,6 +9,8 @@ use std::{
 };
 
 pub use super::gma_index::MAX_ARCHIVE;
+mod swep;
+pub use swep::read_loadout;
 
 /// Only the requested directory and numbered item subdirectories. Ignore links.
 pub fn archives(root: &Path) -> Result<Vec<PathBuf>> {
@@ -87,6 +89,12 @@ pub struct Item {
     pub heal: f32,
     pub regen: f32,
     pub delay: f32,
+    pub pellets: u8,
+    pub spread: f32,
+    pub heal_time: f32,
+    pub irons: Option<[f32; 3]>,
+    pub optic: f32,
+    pub recoil: f32,
 }
 pub type Items = BTreeMap<String, Item>;
 
@@ -112,9 +120,22 @@ pub fn definitions(path: &Path, keys: &[String]) -> Result<Items> {
             "Недопустимый класс предмета"
         );
         ensure!(
-            [d.damage, d.rpm, d.reach, d.heal, d.regen, d.delay]
-                .iter()
-                .all(|n| n.is_finite()),
+            [
+                d.damage,
+                d.rpm,
+                d.reach,
+                d.heal,
+                d.regen,
+                d.delay,
+                d.spread,
+                d.heal_time,
+                d.optic,
+                d.recoil
+            ]
+            .iter()
+            .all(|n| n.is_finite())
+                && d.irons
+                    .is_none_or(|v| v.iter().all(|x| x.is_finite() && x.abs() <= 24.)),
             "Неверные параметры предмета"
         );
     }

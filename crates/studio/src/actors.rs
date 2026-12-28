@@ -13,7 +13,7 @@ use xsource::{
 };
 
 pub struct Roster {
-    fs: Content,
+    pub(super) fs: Content,
     entries: Vec<Entry>,
     workshop: bool,
     pub field: Option<(Scene, xsource::sim::workshop::Kit)>,
@@ -93,6 +93,9 @@ impl Roster {
             .map(|file| xsource::import::workshop::definitions(file, &keys))
             .transpose()?
             .unwrap_or_default();
+        if let Some(dir) = workshop {
+            xsource::import::workshop::read_loadout(&fs, dir, &keys, &mut items)?;
+        }
         let plugins = keys.into_iter().collect::<std::collections::BTreeSet<_>>();
         for addon in addons {
             fs.mount(addon)
@@ -107,6 +110,8 @@ impl Roster {
                 let item = items.get(&path);
                 let section = match item.map(|i| i.kind.as_str()) {
                     Some(_) if path.starts_with("models/weapons/") && !plugins.contains(&path) => 7,
+                    Some("hands") if path.contains("/gunslinger mod/hands/") => 11,
+                    Some("supply") => 9,
                     Some("actor" | "hands") => 1,
                     Some("gun" | "bow") => 2,
                     Some("melee") => 3,
@@ -197,7 +202,12 @@ impl Roster {
                 .items
                 .get(path)
                 .context("Нет описания для запуска в лесу")?;
-            if item.kind == "actor" {
+            if item.class.starts_with("gunslinger_") {
+                kit.hands = Some(path.into());
+                if let Some(key) = self.items.keys().find(|k| k.ends_with("/w_iwp_ak103.mdl")) {
+                    kit.tool = key.clone();
+                }
+            } else if item.kind == "actor" {
                 kit.suit = path.into()
             } else {
                 kit.tool = path.into()
@@ -267,8 +277,16 @@ impl Roster {
             .map_or(0, |n| n + 2);
         if ambush && self.entries.iter().any(|e| e.section == 8) {
             self.section = 8;
-        } else if kit.tool.starts_with("models/weapons/") {
-            self.section = 7;
+        } else if let Some(e) = self
+            .selected
+            .checked_sub(2)
+            .and_then(|i| self.entries.get(i))
+        {
+            self.section = if kit.tool.starts_with("models/weapons/w_iwp_") {
+                10
+            } else {
+                e.section
+            };
         }
         if prop.is_some() {
             self.section = 9;
@@ -321,9 +339,22 @@ impl Roster {
                 let path = entry.path.clone();
                 let key = &path;
                 let kind = self.items.get(key).map_or("", |d| d.kind.as_str());
-                if !self.inspect && kind == "actor" {
+                if !self.inspect && entry.section == 11 {
+                    kit.hands = Some(key.clone());
+                    if !kit.tool.starts_with("models/weapons/w_iwp_")
+                        && !kit.tool.contains("/rust/")
+                    {
+                        if let Some(tool) =
+                            self.items.keys().find(|k| k.ends_with("/w_iwp_ak103.mdl"))
+                        {
+                            kit.tool = tool.clone();
+                        } else {
+                            kit.tool = key.clone();
+                        }
+                    }
+                } else if !self.inspect && kind == "actor" {
                     kit.suit = key.clone();
-                } else if !self.inspect && !kind.is_empty() {
+                } else if !self.inspect && !kind.is_empty() && kind != "supply" {
                     kit.tool = key.clone();
                 } else {
                     anyhow::ensure!(
@@ -432,6 +463,10 @@ impl Roster {
                             && match self.section {
                                 0 => e.section != 6 && e.section != 9,
                                 6 => true,
+                                10 => {
+                                    e.path.starts_with("models/weapons/w_iwp_")
+                                        && self.items.contains_key(&e.path)
+                                }
                                 n => e.section == n,
                             }
                     } else {
@@ -511,12 +546,21 @@ impl Roster {
                     t.height, t.speed
                 ),
                 "heal" => "ЛКМ    Лечение и восстановление здоровья".into(),
+                "use" => "ЛКМ    Показать применение препарата".into(),
+                "pda" => format!(
+                    "КПК    X {:.0} м    Y {:.0} м    Высота {:.1} м",
+                    xsource::sim::units::to_meters(sim.player_pos.x),
+                    xsource::sim::units::to_meters(sim.player_pos.y),
+                    xsource::sim::units::to_meters(sim.player_pos.z)
+                ),
                 _ => format!(
                     "{}     Попадания {}    Очки {:.0}",
                     match t.kind.as_str() {
                         "gravity" => "ЛКМ   Толкнуть    ПКМ   Взять / отпустить предмет",
                         "bait" => "ЛКМ   Бросить приманку",
-                        "melee" if matches!(t.tool.as_str(), "crowbar" | "stunstick") =>
+                        "melee"
+                            if t.tool.starts_with("iwp_")
+                                || matches!(t.tool.as_str(), "crowbar" | "stunstick") =>
                             "ЛКМ   Удар",
                         "melee" => "ЛКМ   Удар    ПКМ   Бросок",
                         "hands" => "ЛКМ   Удар",
@@ -701,6 +745,8 @@ impl Roster {
                             for (i, name) in [
                                 (0, "Все"),
                                 (7, "HL2"),
+                                (10, "IWP"),
+                                (11, "Руки"),
                                 (8, "Alyx · NPC"),
                                 (9, "Пропы"),
                                 (1, "Тело"),
@@ -710,7 +756,16 @@ impl Roster {
                                 (5, "Ещё"),
                                 (6, "Модели"),
                             ] {
-                                if i >= 7 && !self.entries.iter().any(|e| e.section == i) {
+                                if i >= 7
+                                    && !self.entries.iter().any(|e| {
+                                        if i == 10 {
+                                            e.path.starts_with("models/weapons/w_iwp_")
+                                                && self.items.contains_key(&e.path)
+                                        } else {
+                                            e.section == i
+                                        }
+                                    })
+                                {
                                     continue;
                                 }
                                 ui.selectable_value(&mut self.section, i, name);
@@ -785,6 +840,16 @@ impl Roster {
                                             .get(&e.path)
                                             .map(|d| match d.kind.as_str() {
                                                 "heal" => "Лечение   /   восстановление",
+                                                "supply" => {
+                                                    "Снабжение   /   в поле E пополняет запас"
+                                                }
+                                                "use" => "Препарат   /   демонстрация применения",
+                                                "pda" => "КПК   /   координаты",
+                                                "hands"
+                                                    if e.section == 11 && self.field.is_some() =>
+                                                {
+                                                    "Надеть с оружием IWP или Rust"
+                                                }
                                                 "actor" if d.class.contains("scientist") => {
                                                     "NPC   /   поиск и огонь очередями"
                                                 }
@@ -798,7 +863,10 @@ impl Roster {
                                                 "rotor" => "Миникоптер   /   полёт",
                                                 "gravity" => "Гравипушка   /   толчок и захват",
                                                 "bait" => "Приманка   /   отвлечь преследователя",
-                                                "melee" if e.section == 7 => {
+                                                "melee"
+                                                    if e.section == 7
+                                                        || d.class.starts_with("iwp_") =>
+                                                {
                                                     "Ближний бой   /   удар"
                                                 }
                                                 "melee" => "Ближний бой   /   бросок",

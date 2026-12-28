@@ -4,7 +4,7 @@ use super::{
     units::{to_hammer, to_meters},
 };
 use crate::{
-    Camera, Entity, Kind, Material, Scene, Vec3,
+    Camera, Entity, Kind, Mat4, Material, Scene, Vec3,
     import::{Content, workshop::Item},
     io::prop_f32,
     rotation,
@@ -98,22 +98,28 @@ fn merge_hands(s: &mut Scene, id: usize, mut hands: Scene) -> Result<()> {
     let mut skin = Vec::with_capacity(h.vertices.len());
     for (v, sv) in h.vertices.iter().zip(&hr.vertices) {
         let mut sv = *sv;
-        let mut pivot = None;
+        // Rebind the whole weighted skin. Choosing the strongest bone only
+        // splits elbows and cuffs along the 50/50 boundary between bones.
+        let mut transform = Mat4::ZERO;
+        let mut total = 0.;
         for i in 0..3 {
             if sv.weights[i] <= 0.00001 {
+                sv.weights[i] = 0.;
+                sv.bones[i] = 0;
                 continue;
             }
             let Some(&(idx, m)) = table.get(sv.bones[i] as usize).and_then(Option::as_ref) else {
                 sv.weights[i] = 0.;
+                sv.bones[i] = 0;
                 continue;
             };
             sv.bones[i] = idx;
-            if pivot.is_none_or(|(w, _)| w < sv.weights[i]) {
-                pivot = Some((sv.weights[i], m));
-            }
+            transform += m * sv.weights[i];
+            total += sv.weights[i];
         }
-        let m = if let Some((_, m)) = pivot {
-            m
+        let m = if total > 0.00001 {
+            sv.weights = sv.weights.map(|w| w / total);
+            transform * total.recip()
         } else {
             let target = if sv.bind_pos.x > 0. {
                 "_L_Forearm"
@@ -155,6 +161,9 @@ fn merge_hands(s: &mut Scene, id: usize, mut hands: Scene) -> Result<()> {
 
 pub fn room(fs: &mut Content, key: &str, d: &Item) -> Result<Scene> {
     let kind = d.kind.as_str();
+    if kind == "supply" {
+        return motion::model_room(fs.preview_model(key)?, true);
+    }
     if kind == "actor" {
         let mut s = motion::model_room(fs.preview_model(key)?, false)?;
         if d.class.contains("scientist")
@@ -171,7 +180,17 @@ pub fn room(fs: &mut Content, key: &str, d: &Item) -> Result<Scene> {
     ensure!(
         matches!(
             kind,
-            "rotor" | "gun" | "bow" | "blast" | "melee" | "hands" | "heal" | "gravity" | "bait"
+            "rotor"
+                | "gun"
+                | "bow"
+                | "blast"
+                | "melee"
+                | "hands"
+                | "heal"
+                | "gravity"
+                | "bait"
+                | "pda"
+                | "use"
         ),
         "Неизвестный тип опыта"
     );
@@ -180,14 +199,22 @@ pub fn room(fs: &mut Content, key: &str, d: &Item) -> Result<Scene> {
     } else {
         motion::walk_scene()
     };
-    let arms = fs
-        .keys()
-        .find(|k| k.ends_with("/c_arms_human.mdl"))
-        .map(str::to_string);
+    let arms = default_arms(fs, d).map(str::to_string);
     equip(fs, base, key, d, arms.as_deref())
+}
+fn default_arms<'a>(fs: &'a Content, d: &Item) -> Option<&'a str> {
+    let gloves = "models/arty/stalker/gunslinger mod/hands/hand_01.mdl";
+    if d.class.starts_with("iwp_") && fs.exists(gloves) {
+        Some(gloves)
+    } else {
+        fs.keys().find(|k| k.ends_with("/c_arms_human.mdl"))
+    }
 }
 fn equip(fs: &mut Content, mut s: Scene, key: &str, d: &Item, arms: Option<&str>) -> Result<Scene> {
     let kind = d.kind.as_str();
+    let iwp = d.class.starts_with("iwp_");
+    let launcher = d.class.contains("launcher") || iwp && kind == "blast";
+    let rocket = d.class.contains("rocket") || d.class == "iwp_rpg7";
     s.name = format!("Мастерская • {}", d.title);
     let field = crate::wild::Config::from_scene(&s).is_some();
     super::field_audio::prepare(&mut s, fs, field);
@@ -201,11 +228,16 @@ fn equip(fs: &mut Content, mut s: Scene, key: &str, d: &Item, arms: Option<&str>
         ("xsource_tool".into(), d.class.clone()),
         ("heal".into(), d.heal.to_string()),
         ("regen".into(), d.regen.to_string()),
+        ("heal_time".into(), d.heal_time.to_string()),
+        ("pellets".into(), d.pellets.to_string()),
+        ("optic".into(), d.optic.to_string()),
+        ("kick".into(), d.recoil.to_string()),
+        ("spread".into(), d.spread.to_string()),
         ("delay".into(), d.delay.to_string()),
         ("reach".into(), d.reach.to_string()),
         ("automatic".into(), d.automatic.to_string()),
-        ("launcher".into(), d.class.contains("launcher").to_string()),
-        ("rocket".into(), d.class.contains("rocket").to_string()),
+        ("launcher".into(), launcher.to_string()),
+        ("rocket".into(), rocket.to_string()),
         (
             "sticky".into(),
             (d.class.ends_with("_c4") || d.class.ends_with("_satchel") || d.class == "slam")
@@ -220,8 +252,9 @@ fn equip(fs: &mut Content, mut s: Scene, key: &str, d: &Item, arms: Option<&str>
         e.properties.push(("xsource_craft".into(), "1".into()));
         e.pos.z = -s.meshes[e.mesh.unwrap()].bounds.min.z;
     } else {
-        let native = key.starts_with("models/weapons/") && d.view.starts_with("models/weapons/v_");
-        let class = if !native && matches!(kind, "melee" | "hands" | "heal") {
+        let native =
+            !iwp && key.starts_with("models/weapons/") && d.view.starts_with("models/weapons/v_");
+        let class = if !native && matches!(kind, "melee" | "hands" | "heal" | "use" | "pda") {
             "weapon_melee".to_string()
         } else {
             format!("weapon_{}", d.class)
@@ -231,6 +264,16 @@ fn equip(fs: &mut Content, mut s: Scene, key: &str, d: &Item, arms: Option<&str>
         s.entities[id]
             .properties
             .push(("xsource_first_person".into(), class.clone()));
+        if iwp {
+            s.entities[id]
+                .properties
+                .push(("xsource_iwp".into(), kind.into()));
+            if let Some([x, y, z]) = d.irons {
+                s.entities[id]
+                    .properties
+                    .push(("xsource_irons".into(), format!("{y} {} {z}", -x)));
+            }
+        }
         if kind == "hands" {
             s.entities[id]
                 .properties
@@ -253,12 +296,12 @@ fn equip(fs: &mut Content, mut s: Scene, key: &str, d: &Item, arms: Option<&str>
             ),
             (
                 "xsource_fire_rate".into(),
-                (60. / d.rpm.clamp(40., 1000.)).to_string(),
+                (60. / d.rpm.clamp(if iwp { 15. } else { 40. }, 1000.)).to_string(),
             ),
             ("ammo".into(), "240".into()),
         ];
         let path = format!("sound/{}", d.sound.trim_start_matches("sound/"));
-        if (path.ends_with(".mp3") || path.ends_with(".wav"))
+        if (path.ends_with(".mp3") || path.ends_with(".wav") || path.ends_with(".ogg"))
             && let Ok(data) = fs.read(&path)
             && data.len() <= 8 << 20
             && let Ok(clip) = crate::audio::decode_audio(&path, &data)
@@ -268,7 +311,10 @@ fn equip(fs: &mut Content, mut s: Scene, key: &str, d: &Item, arms: Option<&str>
         }
         s.entities.push(weapon);
         let auxiliary = native && matches!(d.class.as_str(), "ar2" | "smg1");
-        if auxiliary || matches!(kind, "bow" | "blast" | "bait") || kind == "melee" && !native {
+        if auxiliary
+            || matches!(kind, "bow" | "blast" | "bait")
+            || kind == "melee" && !native && !iwp
+        {
             let projectile = if auxiliary {
                 Some("models/weapons/ar2_grenade.mdl".to_owned())
             } else if d.class == "rocket_launcher" && native {
@@ -278,6 +324,15 @@ fn equip(fs: &mut Content, mut s: Scene, key: &str, d: &Item, arms: Option<&str>
             } else if kind == "bow" {
                 key.rsplit_once('/')
                     .map(|(dir, _)| format!("{dir}/wood_arrow.mdl"))
+            } else if iwp && launcher {
+                Some(
+                    if rocket {
+                        "models/weapons/iwp/attachments/og7.mdl"
+                    } else {
+                        "models/weapons/sandswep/projectiles/40mm.mdl"
+                    }
+                    .to_owned(),
+                )
             } else if d.class.contains("launcher") {
                 key.rsplit_once('/').map(|(dir, _)| {
                     format!(
@@ -318,6 +373,7 @@ fn equip(fs: &mut Content, mut s: Scene, key: &str, d: &Item, arms: Option<&str>
 #[derive(Clone, Debug)]
 pub struct Kit {
     pub suit: String,
+    pub hands: Option<String>,
     pub tool: String,
     pub props: Vec<(String, Vec3, f32, bool)>,
 }
@@ -346,6 +402,7 @@ impl Kit {
         };
         Self {
             suit: find("/hazmat.mdl"),
+            hands: None,
             tool: if items.contains_key("models/weapons/w_smg1.mdl") {
                 "models/weapons/w_smg1.mdl".into()
             } else {
@@ -373,8 +430,18 @@ impl Kit {
         };
         let suit = items.get(&self.suit);
         if let Some(d) = items.get(&self.tool) {
-            let arms = suit.map(|a| a.view.as_str()).filter(|p| !p.is_empty());
-            s = equip(fs, s, &self.tool, d, arms)?;
+            let arms = self
+                .hands
+                .clone()
+                .or_else(|| {
+                    if d.class.starts_with("iwp_") {
+                        default_arms(fs, d).map(str::to_string)
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| suit.map(|a| a.view.clone()).filter(|p| !p.is_empty()));
+            s = equip(fs, s, &self.tool, d, arms.as_deref())?;
             if d.kind == "rotor" {
                 let craft = s
                     .entities
@@ -448,6 +515,17 @@ impl Kit {
                 e.properties
                     .push(("classname".into(), "prop_physics".into()));
                 e.properties.push(("xsource_drop".into(), "1".into()));
+                if let Some(d) = items.get(path).filter(|d| d.kind == "supply") {
+                    e.properties.push((
+                        "xsource_supply".into(),
+                        if d.class == "sandswep_ammo_box" {
+                            "1"
+                        } else {
+                            "3"
+                        }
+                        .into(),
+                    ));
+                }
             }
         }
         super::blood::attach(&mut s);
@@ -533,6 +611,12 @@ pub struct Trial {
     delay: f32,
     heal: f32,
     regen: f32,
+    heal_rate: f32,
+    pellets: u8,
+    pub optic: f32,
+    pub magnification: f32,
+    pub(super) kick: f32,
+    spread: f32,
     remaining: f32,
     automatic: bool,
     pressed: bool,
@@ -591,6 +675,20 @@ impl Trial {
             points: 0.,
             heal: num("heal").min(100.),
             regen: num("regen").min(100.),
+            heal_rate: if num("heal_time") > 0. {
+                num("regen").min(100.) / num("heal_time").max(0.1)
+            } else {
+                3.
+            },
+            pellets: num("pellets").clamp(1., 16.) as u8,
+            optic: num("optic").min(12.),
+            magnification: num("optic").min(12.),
+            kick: if num("kick") > 0. {
+                num("kick").clamp(0.3, 8.)
+            } else {
+                1.8
+            },
+            spread: num("spread").min(0.15),
             remaining: 0.,
             reach: num("reach"),
             delay: num("delay").min(6.),
@@ -686,6 +784,24 @@ impl Trial {
         self.cam = Some(cam);
     }
 
+    pub(super) fn resupply(&self, sim: &mut Simulation, s: &Scene) -> bool {
+        let eye = sim.player_pos + Vec3::Z * sim.eye_height;
+        let dir = rotation(Vec3::new(sim.pitch, sim.yaw, 0.)) * Vec3::X;
+        let Some(count) = trace(sim, s, eye, dir, to_hammer(3.))
+            .and_then(|hit| s.entities.get(hit.entity))
+            .and_then(|e| e.property("xsource_supply"))
+            .and_then(|value| value.parse::<u16>().ok())
+        else {
+            return false;
+        };
+        if let Some(w) = sim.inventory.active().filter(|w| w.capacity > 0) {
+            let rounds = w.capacity.saturating_mul(count.min(3));
+            let ammo = w.ammo.clone();
+            sim.inventory.add_ammo(&ammo, rounds);
+        }
+        true
+    }
+
     pub(super) fn update(&mut self, sim: &mut Simulation, s: &mut Scene, mut input: PlayerInput) {
         let dt = FIXED_STEP;
         if let Some(i) = self.craft {
@@ -694,7 +810,7 @@ impl Trial {
             }
             return;
         }
-        let hp = self.remaining.min(dt * 3.);
+        let hp = self.remaining.min(dt * self.heal_rate);
         sim.health = (sim.health + hp).min(100.);
         self.remaining -= hp;
         self.flash = (self.flash - dt).max(0.);
@@ -758,6 +874,10 @@ impl Trial {
             if (p - eye).dot(dir) > 0. {
                 dir = (p - eye).normalize_or_zero();
             }
+        }
+        if !sim.third_person && matches!(self.kind.as_str(), "gun" | "bow" | "blast") {
+            let cam = sim.camera(s.camera.fov);
+            dir = cam.forward();
         }
         if self.kind == "gravity" {
             if input.secondary_action && !self.secondary {
@@ -842,6 +962,9 @@ impl Trial {
             self.remaining = self.regen;
             return;
         }
+        if matches!(self.kind.as_str(), "use" | "pda") {
+            return;
+        }
         if self.kind == "blast"
             || self.kind == "bait"
             || self.kind == "bow"
@@ -875,7 +998,12 @@ impl Trial {
             } else if self.tool == "shotgun" {
                 7
             } else {
-                1
+                self.pellets
+            };
+            let cone = if self.spread > 0. {
+                self.spread / (count as f32).sqrt()
+            } else {
+                0.022
             };
             let seed = sim.inventory.shot;
             let right = dir.cross(Vec3::Z).normalize_or_zero();
@@ -883,7 +1011,7 @@ impl Trial {
                 let angle = i as f32 * 2.4 + seed as f32 * 1.35;
                 let ray = (dir
                     + (right * angle.cos() + right.cross(dir) * angle.sin())
-                        * (0.022 - 0.003 * sim.aim_fraction)
+                        * (cone * (1. - 0.136 * sim.aim_fraction))
                         * (i as f32).sqrt())
                 .normalize_or_zero();
                 if self.kind == "gun" && sim.wilderness.is_some() {

@@ -18,6 +18,28 @@ fn vtf_pixel(rgba: [u8; 4]) -> Vec<u8> {
 }
 
 #[test]
+fn exponent_and_specular_masks_keep_cutout_alpha_independent() {
+    for (key, alpha) in [("steel", "0"), ("fence", "1")] {
+        let mut fs = Content::default();
+        fs.add("materials/paint.vtf", vtf_pixel([94, 55, 42, 17]));
+        fs.add("materials/normal.vtf", vtf_pixel([128, 128, 255, 75]));
+        fs.add("materials/exp.vtf", vtf_pixel([96, 0, 0, 255]));
+        fs.add(&format!("materials/{key}.vmt"),format!(r#"VertexLitGeneric {{ "$phong" "1" "$basetexture" "paint" "$bumpmap" "normal" "$phongexponenttexture" "exp" "$alphatest" "{alpha}" }}"#).into_bytes());
+        let scene = crate::import::open(fs, &format!("materials/{key}.vmt")).unwrap();
+        let m = scene.materials.iter().find(|m| m.name == key).unwrap();
+        assert_eq!(m.detail.normal.as_ref().unwrap().pixels[3], 75);
+        let a = m.texture.as_ref().unwrap().pixels[3];
+        if alpha == "0" {
+            assert_eq!(m.style, crate::Material::PHONG_MASK);
+            assert!((95..=128).contains(&a));
+        } else {
+            assert_ne!(m.style, crate::Material::PHONG_MASK);
+            assert_eq!(a, 17);
+        }
+    }
+}
+
+#[test]
 fn vmt_contact_surface_survives_without_model_physics() {
     let mut fs = Content::default();
     fs.add("materials/plate.vtf", vtf_pixel([255; 4]));

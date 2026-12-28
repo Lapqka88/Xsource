@@ -354,12 +354,16 @@ pub fn decode_mp3_info(bytes: &[u8]) -> Result<AudioClip> {
 }
 
 pub fn decode_mp3(bytes: &[u8]) -> Result<AudioClip> {
+    decode_compressed(bytes, "mp3")
+}
+
+fn decode_compressed(bytes: &[u8], ext: &str) -> Result<AudioClip> {
     use anyhow::Context;
     use symphonia::core::{audio::SampleBuffer, errors::Error, io::MediaSourceStream, probe::Hint};
     use symphonia::default::{get_codecs, get_probe};
-    ensure!(bytes.len() <= MAX_AUDIO_BYTES, "Слишком большой MP3");
+    ensure!(bytes.len() <= MAX_AUDIO_BYTES, "Слишком большой файл {ext}");
     let mut hint = Hint::new();
-    hint.with_extension("mp3");
+    hint.with_extension(ext);
     let input = MediaSourceStream::new(
         Box::new(std::io::Cursor::new(bytes.to_vec())),
         Default::default(),
@@ -367,7 +371,7 @@ pub fn decode_mp3(bytes: &[u8]) -> Result<AudioClip> {
     let mut reader = get_probe()
         .format(&hint, input, &Default::default(), &Default::default())?
         .format;
-    let track = reader.default_track().context("Нет аудиодорожки MP3")?;
+    let track = reader.default_track().context("Нет аудиодорожки")?;
     let id = track.id;
     let mut decoder = get_codecs().make(&track.codec_params, &Default::default())?;
     let mut samples = Vec::new();
@@ -396,14 +400,14 @@ pub fn decode_mp3(bytes: &[u8]) -> Result<AudioClip> {
             (1..=2).contains(&channels)
                 && (8000..=96000).contains(&spec.rate)
                 && (sample_rate == 0 || sample_rate == spec.rate),
-            "Неверный формат MP3"
+            "Неверный формат {ext}"
         );
         sample_rate = spec.rate;
         let mut buffer = SampleBuffer::<f32>::new(frame.capacity() as u64, spec);
         buffer.copy_interleaved_ref(frame);
         ensure!(
             samples.len() + buffer.len() / channels <= MAX_AUDIO_BYTES / 4,
-            "Превышен лимит декодирования MP3"
+            "Превышен лимит декодирования {ext}"
         );
         samples.extend(
             buffer
@@ -412,7 +416,10 @@ pub fn decode_mp3(bytes: &[u8]) -> Result<AudioClip> {
                 .map(|chunk| (chunk.iter().sum::<f32>() / channels as f32).clamp(-1., 1.)),
         );
     }
-    ensure!(!samples.is_empty(), "Нет данных MP3");
+    ensure!(
+        !samples.is_empty() && samples.iter().all(|v| v.is_finite()),
+        "Повреждённый звук {ext}"
+    );
     Ok(AudioClip {
         duration: samples.len() as f32 / sample_rate as f32,
         samples,
@@ -426,6 +433,8 @@ pub fn decode_audio(path_hint: &str, bytes: &[u8]) -> Result<AudioClip> {
     let lower = path_hint.to_ascii_lowercase();
     if lower.ends_with(".mp3") {
         decode_mp3(bytes)
+    } else if lower.ends_with(".ogg") {
+        decode_compressed(bytes, "ogg")
     } else {
         decode_wav(bytes)
     }

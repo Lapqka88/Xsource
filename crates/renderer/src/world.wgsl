@@ -199,13 +199,16 @@ fn normal_vector(texel: vec3f) -> vec3f {
     return clamp((texel*255.-128.)/127.,vec3f(-1.),vec3f(1.));
 }
 
-fn normal_texel(m: Surface, uv: vec2f, ux: vec2f, uy: vec2f) -> vec3f {
+fn normal_sample(m: Surface, uv: vec2f, ux: vec2f, uy: vec2f) -> vec4f {
     let size = vec2f(textureDimensions(normal_atlas));
     let scale = m.normal_rect.zw / size;
     let origin = m.normal_rect.xy / size;
     let layer = i32(m.detail.x)-1;
     let p = origin + fract(uv)*scale;
-    return normal_vector(textureSampleGrad(normal_atlas,linear_sampler,p,layer,ux*scale,uy*scale).rgb);
+    return textureSampleGrad(normal_atlas,linear_sampler,p,layer,ux*scale,uy*scale);
+}
+fn normal_texel(m: Surface, uv: vec2f, ux: vec2f, uy: vec2f) -> vec3f {
+    return normal_vector(normal_sample(m,uv,ux,uy).rgb);
 }
 
 // The scalar patch and its three radiosity directions are adjacent. Flat
@@ -265,6 +268,8 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
     let water = m.flags.x == 8u;
     var ts_normal = vec3f(0.,0.,1.);
     let has_normal = m.detail.x > 0u && frame.shading.x != 0u;
+    let phong = m.flags.x == 13u && m.flags.w != 0u;
+    var spec_mask = 1.;
     if has_normal {
         if water {
             let drift = frame.eye.w * vec2f(0.026,0.017);
@@ -272,7 +277,9 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
             let wave_b = normal_texel(m,i.uv*1.71-drift.yx,duv_x*1.71,duv_y*1.71);
             ts_normal = normalize(vec3f(wave_a.xy+0.56*wave_b.xy, max(wave_a.z,0.33)));
         } else {
-            ts_normal = normal_texel(m,i.uv,duv_x,duv_y);
+            let packed = normal_sample(m,i.uv,duv_x,duv_y);
+            ts_normal = normal_vector(packed.rgb);
+            if phong { spec_mask = packed.a; }
         }
         n = perturb(geometric,dp_x,dp_y,duv_x,duv_y,ts_normal);
     } else if water && abs(geometric.z) > 0.8 && m.detail.x == 0u {
@@ -288,7 +295,7 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
     let nv = max(dot(n, v), 0.01);
     let nh = max(dot(n, h), 0.);
     let vh = max(dot(v, h), 0.);
-    let rough = clamp(m.physical.x, 0.13, 1.);
+    let rough = clamp(select(m.physical.x, alpha, phong), 0.13, 1.);
     let reflect_mask = select(1., 1. - alpha, m.detail.w != 0u);
     let metallic = m.physical.y;
     let a = rough * rough;
@@ -396,7 +403,12 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
             glossy += fresnel * pow(nv, 16.) * power * (1. - rough);
         }
     }
-    var color = albedo * (1. - metallic * 0.65) * irradiance + glossy + albedo * m.color_emission.a * alpha;
+    // The first-person pass has no baked probe at the weapon. Use a soft
+    // fill from the upper hemisphere without increasing specular energy.
+    if phong && i.tint.w == 0.4375 {
+        irradiance += vec3f(0.15,0.16,0.17) * (0.8+0.2*n.z);
+    }
+    var color = albedo * (1. - metallic * 0.65) * irradiance + glossy * spec_mask + albedo * m.color_emission.a * alpha;
     if m.detail.z != 0u { color = albedo; }
     if water {
         let deep = vec3f(0.025, 0.104, 0.103) * (0.5 + max(0., n.z) * 0.33);

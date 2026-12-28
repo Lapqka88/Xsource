@@ -118,7 +118,7 @@ impl Inventory {
     pub fn reloading(&self) -> bool {
         self.reload > 0.
     }
-    fn add_ammo(&mut self, kind: &str, count: u16) -> bool {
+    pub(super) fn add_ammo(&mut self, kind: &str, count: u16) -> bool {
         let n = self.reserve.entry(kind.into()).or_default();
         let before = *n;
         *n = n.saturating_add(count).min(500);

@@ -70,6 +70,9 @@ pub struct Material {
 impl Material {
     pub const ADDITIVE: u32 = 11;
     pub const EYE: u32 = 12;
+    /// Opaque VertexLitGeneric. Albedo alpha stores perceptual roughness,
+    /// normal alpha stores the local specular mask.
+    pub const PHONG_MASK: u32 = 13;
 
     pub fn new(name: &str, rgb: u32) -> Self {
         Self {

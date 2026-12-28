@@ -418,6 +418,7 @@ pub struct Simulation {
     pub structures: structures::Structures,
     pub physical_animation: bool,
     pub aim_fraction: f32,
+    pub camera_motion: f32,
     spray: blood::Spray,
     field_audio: field_audio::Soundscape,
     avatar: Option<motion::Avatar>,
@@ -796,6 +797,7 @@ impl Simulation {
             structures: structures::Structures::new(scene, &props),
             physical_animation: true,
             aim_fraction: 0.,
+            camera_motion: 1.,
             spray: blood::Spray::new(scene),
             field_audio: Default::default(),
             avatar: motion::Avatar::new(scene),
@@ -974,7 +976,11 @@ impl Simulation {
         self.trial.as_ref().is_some_and(|t| t.kind == "rotor")
     }
     pub fn camera(&self, fov: f32) -> Camera {
-        let fov = if self.trial.as_ref().is_some_and(|t| t.zoom) {
+        let fov = if let Some(zoom) = self.optic_zoom() {
+            let t = self.aim_fraction;
+            let mag = 1. + (zoom - 1.) * t * t * (3. - 2. * t);
+            (2. * ((self.view_fov(fov).to_radians() * 0.5).tan() / mag).atan()).to_degrees()
+        } else if self.trial.as_ref().is_some_and(|t| t.zoom) {
             self.view_fov(fov) * 0.43
         } else {
             self.view_fov(fov) * (1. - 0.29 * self.aim_fraction)
@@ -1001,6 +1007,15 @@ impl Simulation {
                 let p = units::to_meters(cam.pos.truncate());
                 cam.pos.z = cam.pos.z.max(units::to_hammer(world.surface(p).h + 0.4));
             }
+        }
+        if self.view_cam.is_none()
+            && !self.third_person
+            && !self.noclip
+            && !self.field_tools
+            && self.ordnance.selected.is_none()
+        {
+            self.equipment
+                .move_camera(&mut cam, self.aim_fraction, self.camera_motion);
         }
         if let Some(sh) = &self.shake {
             let dist_falloff = if sh.global || sh.radius <= 0.0 {
@@ -1059,6 +1074,9 @@ impl Simulation {
                     gear.primary_action = false;
                     gear.secondary_action = false;
                     gear.aim = false;
+                }
+                if !holstered && input.interact && trial.resupply(self, scene) {
+                    input.interact = false;
                 }
                 trial.update(self, scene, gear);
                 if trial.kind == "rotor" {
@@ -1136,7 +1154,24 @@ impl Simulation {
         if (target_eye - self.eye_height).abs() < 0.05 {
             self.eye_height = target_eye;
         }
-        self.equipment.advance(scene, &self.inventory, FIXED_STEP);
+        let impulse = self
+            .trial
+            .as_ref()
+            .filter(|t| matches!(t.kind.as_str(), "gun" | "blast" | "bow"))
+            .map_or(0., |t| t.kick);
+        let gait = if self.grounded && !self.noclip && self.trial.is_some() {
+            self.player_vel.truncate().length() / 285.
+        } else {
+            0.
+        };
+        self.equipment.motion(
+            self.inventory.shot,
+            impulse * (1. - 0.4 * self.aim_fraction),
+            gait,
+            FIXED_STEP,
+        );
+        self.equipment
+            .advance(scene, &self.inventory, FIXED_STEP, self.aim_fraction > 0.5);
         self.update_avatar(scene, FIXED_STEP);
         if self.trial.is_some() {
             self.field_ambience(scene);

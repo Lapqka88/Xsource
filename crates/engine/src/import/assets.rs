@@ -322,7 +322,37 @@ fn load_material(fs: &Content, key: &str, limit: u32) -> Result<LoadedMaterial> 
     let raw = fs
         .read(&format!("materials/{base}.vtf"))
         .or_else(|_| fs.read(&format!("{base}.vtf")))?;
-    let (tex, size) = decode_texture(&raw, limit)?;
+    let (mut tex, size) = decode_texture(&raw, limit)?;
+    // Source keeps the exponent in the red channel of a separate linear
+    // texture. Reuse alpha only on opaque surfaces with no other use for it.
+    let exponent = name(get("$phongexponenttexture"));
+    if get("shader") == "vertexlitgeneric"
+        && enabled("$phong")
+        && !exponent.is_empty()
+        && !mat.alpha_test
+        && !mat.detail.translucent
+        && mat.emission == 0.
+        && !mat.detail.env_mask_alpha
+        && !enabled("$basemapalphaphongmask")
+        && mat.detail.normal.is_some()
+        && mat.style == 0
+        && let Ok(raw) = fs.read(&format!("materials/{exponent}.vtf"))
+        && let Ok((mask, _)) = decode_texture(&raw, limit.min(1024))
+    {
+        mat.style = Material::PHONG_MASK;
+        // $color2 is a linear multiplier. The world shader expands Material.color.
+        mat.color = mat.color.max(Vec3::ZERO).powf(1. / 2.2);
+        let mut total = 0u64;
+        for (i, p) in tex.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = (i % tex.width as usize) * mask.width as usize / tex.width as usize;
+            let y = (i / tex.width as usize) * mask.height as usize / tex.height as usize;
+            let exponent = 1. + mask.pixels[4 * (x + y * mask.width as usize)] as f32 * 0.58;
+            let rough = (2. / (exponent + 2.)).sqrt().sqrt().clamp(0.38, 0.9);
+            p[3] = (rough * 255.).round() as u8;
+            total += u64::from(p[3]);
+        }
+        mat.roughness = total as f32 / (255. * tex.width as f32 * tex.height as f32);
+    }
     mat.texture = Some(Arc::new(tex));
     Ok(LoadedMaterial {
         material: mat,

@@ -26,6 +26,33 @@ fn fire_test(s: &mut xsource::Scene) {
     s.entities.push(gun);
 }
 #[test]
+fn kick_recovers_and_scope_uses_angular_magnification() {
+    let mut scene = motion::walk_scene();
+    fire_test(&mut scene);
+    let mut sim = Simulation::start(&scene);
+    let mut input = PlayerInput::default();
+    sim.step(&mut scene, input, FIXED_STEP);
+    let pitch = sim.camera(52.).pitch;
+    input.primary_action = true;
+    sim.step(&mut scene, input, FIXED_STEP);
+    assert!(sim.camera(52.).pitch < pitch - 0.1);
+    assert_eq!(sim.pitch, pitch);
+    input.primary_action = false;
+    input.aim = true;
+    sim.cycle_optic();
+    sim.cycle_optic();
+    for _ in 0..90 {
+        sim.step(&mut scene, input, FIXED_STEP);
+    }
+    assert!(sim.scope_active());
+    let cam = sim.camera(52.);
+    assert!((cam.pitch - pitch).abs() < 0.001);
+    assert!((26f32.to_radians().tan() / (cam.fov * 0.5).to_radians().tan() - 4.).abs() < 0.001);
+    sim.cycle_optic();
+    assert!(!sim.scope_active());
+}
+
+#[test]
 fn semi_auto_requires_release_and_reloads() {
     let mut scene = motion::walk_scene();
     fire_test(&mut scene);

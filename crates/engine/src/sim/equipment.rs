@@ -24,11 +24,36 @@ pub(super) struct ViewState {
     time_left: f32,
     raise: f32,
     recoil: f32,
+    kick: crate::Vec2,
+    kick_velocity: crate::Vec2,
+    walk_phase: f32,
+    gait: f32,
     fists: bool,
+    irons: Option<Vec3>,
     muzzle: Option<Vec3>,
 }
 
 impl ViewState {
+    pub(super) fn motion(&mut self, shot: u32, strength: f32, speed: f32, dt: f32) {
+        if shot != self.shot && strength > 0. {
+            let horizontal = (shot as f32 * 2.39).sin();
+            self.kick_velocity += crate::Vec2::new(-1., horizontal * 0.44) * strength * 14.;
+        }
+        self.kick_velocity -= self.kick * 175. * dt;
+        self.kick_velocity *= (-17. * dt).exp();
+        self.kick = (self.kick + self.kick_velocity * dt).clamp_length_max(8.);
+        self.gait += (speed.clamp(0., 1.) - self.gait) * (1. - (-12. * dt).exp());
+        self.walk_phase =
+            (self.walk_phase + dt * (6. + speed.min(1.6) * 4.)).rem_euclid(std::f32::consts::TAU);
+    }
+    pub(super) fn move_camera(&self, cam: &mut Camera, aim: f32, amount: f32) {
+        let gait = self.gait * amount * (1. - aim * 0.95);
+        let side = self.walk_phase.sin() * gait;
+        let rise = (2. * self.walk_phase).cos() * gait;
+        cam.pos += cam.right() * (side * 0.68) + Vec3::Z * (rise * 0.76);
+        cam.pitch = (cam.pitch + self.kick.x + rise * 0.13).clamp(-89.5, 89.5);
+        cam.yaw += self.kick.y + side * 0.15;
+    }
     pub(super) fn register(&mut self, scene: &mut Scene, id: usize) -> bool {
         let e = &scene.entities[id];
         let Some(class) = e
@@ -56,7 +81,13 @@ impl ViewState {
         }
         true
     }
-    pub(super) fn advance(&mut self, scene: &mut Scene, inventory: &Inventory, dt: f32) {
+    pub(super) fn advance(
+        &mut self,
+        scene: &mut Scene,
+        inventory: &Inventory,
+        dt: f32,
+        aimed: bool,
+    ) {
         let active = inventory
             .active()
             .and_then(|w| self.models.get(&w.class).copied());
@@ -70,7 +101,12 @@ impl ViewState {
         let Some(mesh_id) = scene.entities.get(id).and_then(|e| e.mesh) else {
             return;
         };
+        let iwp = scene.entities[id].property("xsource_iwp");
         if switched {
+            self.irons = scene.entities[id]
+                .property("xsource_irons")
+                .and_then(super::parse_vec3)
+                .filter(|v| v.abs().max_element() <= 24.);
             self.muzzle = (scene.entities[id].property("xsource_first_person")
                 == Some("weapon_trainer"))
             .then(|| super::units::to_hammer(Vec3::new(0.682, -0.137, -0.086)));
@@ -80,7 +116,7 @@ impl ViewState {
             self.recoil = 0.;
         }
         self.raise = (self.raise - dt * 4.5).max(0.);
-        self.recoil = if fired {
+        self.recoil = if fired && !matches!(iwp, Some("heal" | "use" | "pda")) {
             1.
         } else {
             (self.recoil - dt * 7.).max(0.)
@@ -92,6 +128,19 @@ impl ViewState {
             return;
         };
         let find = |candidates: &[&str]| candidates.iter().find_map(|n| rig.find_sequence(n));
+        let empty = inventory
+            .active()
+            .is_some_and(|w| w.clip == 0 && w.capacity > 0);
+        let idle = || {
+            find(&[
+                if empty {
+                    "base_idle_empty"
+                } else {
+                    "base_idle"
+                },
+                "idle",
+            ])
+        };
         if switched || self.player.is_none() {
             self.idle = find(&[
                 "ACT_VM_IDLE",
@@ -102,12 +151,45 @@ impl ViewState {
                 "draw",
             ])
             .unwrap_or(0);
+            if iwp.is_some() {
+                self.idle = idle().unwrap_or(self.idle);
+            }
             self.player = Some(AnimPlayer::new(self.idle, true));
             self.time_left = 0.;
         }
         let p = self.player.as_mut().unwrap();
         self.time_left = (self.time_left - dt).max(0.);
-        let action = if fired {
+        if iwp.is_some() && (fired || reload || !self.reloading && self.time_left <= dt) {
+            self.idle = idle().unwrap_or(self.idle);
+            if !aimed && self.gait > 0.88 && !fired && !reload {
+                self.idle = find(&["base_sprint", "sprint"]).unwrap_or(self.idle);
+            }
+        }
+        let action = if iwp.is_some() && fired {
+            let shot = match (aimed, empty) {
+                (true, true) => "iron_fire_last",
+                (true, false) => "iron_fire_1",
+                (false, true) => "base_fire_last",
+                _ => "base_fire_1",
+            };
+            find(&[shot, "base_fire_1", "light", "use", "aim_click"])
+                .map(|seq| (seq, AnimPlayer::sequence_duration(&rig, seq).clamp(0.1, 5.)))
+        } else if iwp.is_some() && reload {
+            find(&[
+                if empty {
+                    "base_reloadempty"
+                } else {
+                    "base_reload"
+                },
+                "base_reload",
+                "base_insert",
+                "reload",
+            ])
+            .map(|seq| (seq, 1.05))
+        } else if iwp.is_some() && switched {
+            find(&["base_draw", "draw"])
+                .map(|seq| (seq, AnimPlayer::sequence_duration(&rig, seq).clamp(0.1, 2.)))
+        } else if fired {
             find(&[
                 "ACT_VM_PRIMARYATTACK",
                 "fire",
@@ -196,6 +278,33 @@ impl ViewState {
     }
 }
 impl Simulation {
+    /// A reassembled kit must not replay the last shot or refill the magazine.
+    pub fn restore_equipped_inventory(&mut self, inventory: Inventory) {
+        self.equipment.shot = inventory.shot;
+        self.inventory = inventory;
+    }
+    pub fn optic_zoom(&self) -> Option<f32> {
+        let t = self.trial.as_ref()?;
+        (self.can_aim() && !self.third_person && t.magnification > 1.).then_some(t.magnification)
+    }
+    pub fn scope_active(&self) -> bool {
+        self.aim_fraction > 0.81 && self.optic_zoom().is_some()
+    }
+    pub fn cycle_optic(&mut self) {
+        if !self.can_aim() {
+            return;
+        }
+        if let Some(t) = self.trial.as_mut() {
+            let max = if t.optic > 1. { t.optic } else { 4. };
+            t.magnification = if t.magnification < 1.1 {
+                max.min(2.)
+            } else if t.magnification >= max - 0.01 {
+                0.
+            } else {
+                (2. * t.magnification).min(max)
+            };
+        }
+    }
     pub fn can_aim(&self) -> bool {
         !self.field_tools
             && self.ordnance.selected.is_none()
@@ -224,7 +333,7 @@ impl Simulation {
         }
         let v = &self.equipment;
         let entity = v.entity?;
-        let speed = (self.player_vel.truncate().length() / 240.).clamp(0., 1.);
+        let speed = v.gait * self.camera_motion;
         let aim = self.aim_fraction * self.aim_fraction * (3. - 2. * self.aim_fraction);
         let sway = if self.grounded {
             speed * (1. - 0.85 * aim)
@@ -233,13 +342,18 @@ impl Simulation {
         };
         let offset = Vec3::new(
             -v.recoil * 1.4,
-            (self.time * 8.).sin() * 0.20 * sway,
-            (self.time * 16.).sin() * 0.13 * sway - v.raise * 6.,
+            v.walk_phase.sin() * 0.29 * sway,
+            (v.walk_phase * 2.).cos() * 0.21 * sway - v.raise * 6.,
         );
         let rot = rotation(Vec3::new(camera.pitch - v.recoil * 1.75, camera.yaw, 0.));
         // Use the authored local axes. Compensation keeps the item legible
         // across camera zoom settings without changing the player's aim.
-        let scale = (camera.fov.to_radians() * 0.5).tan() / 0.47;
+        let scale = (camera.fov.to_radians() * 0.5).tan()
+            / if v.irons.is_some() {
+                0.55 - 0.08 * aim
+            } else {
+                0.47
+            };
         // Align the barrel in view space even with a non-default vertical FOV.
         let barrel = v.muzzle.unwrap_or(Vec3::new(25., -5., -4.));
         let sight = Vec3::new(
@@ -253,7 +367,7 @@ impl Simulation {
                 })
             .clamp(-9., 10.),
         );
-        let offset = offset + aim * sight * Vec3::new(1., scale, scale);
+        let offset = offset + aim * v.irons.unwrap_or(sight) * Vec3::new(1., scale, scale);
         let transform = Mat4::from_scale_rotation_translation(
             Vec3::new(1., scale, scale),
             rot,

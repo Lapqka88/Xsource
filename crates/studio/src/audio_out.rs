@@ -1,5 +1,6 @@
 //! Non-blocking double-buffered stereo PCM audio output (Windows winmm backend, no-op elsewhere).
 use xsource::{Camera, Scene, sim::Simulation};
+type Clips = std::collections::BTreeMap<String, std::sync::Arc<xsource::audio::AudioClip>>;
 
 #[cfg(target_os = "windows")]
 mod imp {
@@ -120,11 +121,14 @@ mod imp {
         }
 
         pub fn pump(&mut self, sim: &mut Simulation, scene: &Scene, cam: &Camera) {
+            self.mix(&mut sim.audio, &scene.audio_clips, cam);
+        }
+        pub fn mix(&mut self, audio: &mut xsource::audio::AudioMixer, clips: &Clips, cam: &Camera) {
             if self.handle.is_null() {
-                sim.audio.external_pull = false;
+                audio.external_pull = false;
                 return;
             }
-            sim.audio.external_pull = true;
+            audio.external_pull = true;
             let right = cam.right();
             for slot in &mut self.slots {
                 if !slot.prepared {
@@ -135,13 +139,7 @@ mod imp {
                     continue;
                 }
                 slot.pcm.fill(0);
-                sim.audio.mix_stereo_i16(
-                    &scene.audio_clips,
-                    cam.pos,
-                    right,
-                    SAMPLE_RATE,
-                    &mut slot.pcm,
-                );
+                audio.mix_stereo_i16(clips, cam.pos, right, SAMPLE_RATE, &mut slot.pcm);
                 slot.hdr.dw_flags &= !WHDR_DONE;
                 // SAFETY: slot.hdr was prepared for this handle and slot.pcm remains live and pinned.
                 let rc = unsafe {
@@ -189,6 +187,13 @@ mod imp {
 
         pub fn pump(&mut self, sim: &mut Simulation, _scene: &Scene, _cam: &Camera) {
             sim.audio.external_pull = false;
+        }
+        pub fn mix(
+            &mut self,
+            _audio: &mut xsource::audio::AudioMixer,
+            _clips: &Clips,
+            _cam: &Camera,
+        ) {
         }
     }
 }

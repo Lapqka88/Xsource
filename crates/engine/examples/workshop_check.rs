@@ -17,6 +17,33 @@ fn main() -> Result<()> {
     let mut content = Content::default();
     let keys = mount(&mut content, &root)?;
     let mut items = definitions(&json, &keys)?;
+    xsource::import::workshop::read_loadout(&content, &root, &keys, &mut items)?;
+    let hands = items
+        .values()
+        .filter(|d| d.class.starts_with("gunslinger_"))
+        .count();
+    let pack = items
+        .values()
+        .filter(|d| d.class.starts_with("iwp_"))
+        .collect::<Vec<_>>();
+    println!(
+        "IWP {} • руки {} • звуки {} • прицелы {}",
+        pack.len(),
+        hands,
+        pack.iter().filter(|d| !d.sound.is_empty()).count(),
+        pack.iter().filter(|d| d.irons.is_some()).count()
+    );
+    if std::env::args_os().any(|a| a == "--profiles") {
+        for (key, d) in &items {
+            if d.class.starts_with("iwp_") {
+                println!(
+                    "{key} {} {} {} {} {}",
+                    d.kind, d.clip, d.damage, d.rpm, d.sound
+                );
+            }
+        }
+        return Ok(());
+    }
     content.mount(&game)?;
     xsource::import::workshop::arsenal(&content, &mut items);
     if std::env::args_os().any(|a| a == "--catalog") {
@@ -25,6 +52,34 @@ fn main() -> Result<()> {
             match content.preview_model(key) {
                 Ok(s) => {
                     valid += 1;
+                    if key.contains("iwp_") || key.contains("gunslinger mod/") {
+                        let mut missing = std::collections::BTreeSet::new();
+                        for v in s.meshes.iter().skip(2).flat_map(|m| &m.vertices) {
+                            let mat = &s.materials[v.material as usize];
+                            if mat.texture.is_none() {
+                                missing.insert(&mat.name);
+                            }
+                        }
+                        if !missing.is_empty() {
+                            println!("VMT {key} {missing:?}");
+                        }
+                        if key.ends_with("v_iwp_ak103.mdl") || key.ends_with("hand_01.mdl") {
+                            for m in s.meshes.iter().skip(2) {
+                                if let Some(rig) = &m.skeleton {
+                                    println!(
+                                        "RIG {key} {} {} {:?}",
+                                        m.vertices.len(),
+                                        rig.bones.len(),
+                                        rig.sequences
+                                            .iter()
+                                            .take(26)
+                                            .map(|s| &s.name)
+                                            .collect::<Vec<_>>()
+                                    );
+                                }
+                            }
+                        }
+                    }
                     if key.ends_with("_hlvr_npc.mdl")
                         && let Some(sk) = s.meshes.iter().find_map(|m| m.skeleton.as_ref())
                     {
@@ -58,6 +113,17 @@ fn main() -> Result<()> {
             }
         };
         let mut sim = Simulation::start(&scene);
+        if d.class.starts_with("iwp_") && !d.sound.is_empty() {
+            ensure!(
+                scene
+                    .audio_clips
+                    .get(&format!("sound/{}", d.sound))
+                    .is_some_and(|clip| !clip.samples.is_empty()
+                        && clip.samples.iter().all(|s| s.is_finite())),
+                "Отсутствует звук {}",
+                d.class
+            );
+        }
         let mut input = PlayerInput {
             yaw: sim.yaw,
             pitch: sim.pitch,
@@ -101,6 +167,8 @@ fn main() -> Result<()> {
             "actor" => steps >= 2,
             "rotor" => state.is_some_and(|t| t.height > 1. && t.speed > 1.),
             "heal" => held && sim.health > 35.,
+            "pda" | "use" => held && hits == 0 && sim.trial.is_some(),
+            "supply" => !held,
             "gun" => held && hits > 0 && peak > 0.,
             "melee" if key.starts_with("models/weapons/") => held && sim.trial.is_some(),
             "gravity" => held && hits > 0,

@@ -358,7 +358,7 @@ fn wild_hud(p: &Painter, view: Rect, sim: &Simulation, w: &xsource::sim::Wildern
                 BORDER_HUD,
             );
         }
-    } else if sim.time < 6. {
+    } else if sim.time < 6. && sim.trial.is_none() {
         draw_badge_centered(
             p,
             position,

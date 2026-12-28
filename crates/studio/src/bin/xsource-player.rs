@@ -13,6 +13,8 @@ mod motion_lab;
 mod pause;
 #[path = "../play_hud.rs"]
 mod play_hud;
+#[path = "../player_ui.rs"]
+mod player_ui;
 #[path = "../video.rs"]
 mod video;
 
@@ -38,6 +40,8 @@ use xsource_renderer::{Options, Renderer, Stats, UpscaleMode};
 mod terrain_args;
 #[derive(Clone)]
 struct Args {
+    console: bool,
+    main_menu: bool,
     terrain: terrain_args::TerrainArgs,
     motion: motion_lab::MotionArgs,
     actors: Option<PathBuf>,
@@ -88,6 +92,8 @@ impl Default for Args {
             actors: None,
             actor: None,
             workshop: None,
+            console: false,
+            main_menu: false,
             definitions: None,
             third_person: false,
             ambush: false,
@@ -147,6 +153,14 @@ fn parse_args() -> Result<Args> {
             "--ambush" => a.ambush = true,
             "--fire-frame" => a.fire_frame = true,
             "--check-sandbox" => a.check_sandbox = true,
+            "--console" => {
+                a.console = true;
+                a.start_paused = true;
+            }
+            "--menu" => {
+                a.main_menu = true;
+                a.start_paused = true;
+            }
             "--earthwork" => a.earthwork = true,
             "--aim" => a.aim = true,
             "--clips" => a.clips = true,
@@ -229,7 +243,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--sandbox [--check-sandbox]] [--swell] [--range shell|tracer|flare] [--barricade] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--sandbox [--check-sandbox]] [--swell] [--range shell|tracer|flare] [--barricade] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --menu    Меню Player   --console    Консоль (Ё или F3)   O    Кратность оптики\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -495,6 +509,7 @@ struct ParkedWorld {
     checkpoint: Option<(Scene, Simulation)>,
 }
 struct PlayerApp {
+    shell: player_ui::PlayerUi,
     sandbox: bool,
     parked: Option<Box<ParkedWorld>>,
     roster: Option<actors::Roster>,
@@ -577,6 +592,11 @@ impl PlayerApp {
             r.opened = args.start_paused;
         } else if let (Some(r), Some(path)) = (&mut roster, &args.actor) {
             scene = r.select_path(path)?;
+        }
+        if (args.main_menu || args.console)
+            && let Some(r) = &mut roster
+        {
+            r.opened = false;
         }
         cc.egui_ctx.set_visuals(glass::visuals());
 
@@ -853,6 +873,7 @@ impl PlayerApp {
         cc.egui_ctx.send_viewport_cmd(ViewportCommand::Title(title));
 
         Ok(Self {
+            shell: player_ui::PlayerUi::new(roster.as_ref(), args.console),
             sandbox: args.sandbox,
             parked: None,
             roster,
@@ -864,7 +885,7 @@ impl PlayerApp {
             mounts: args.mounts.clone(),
             mounted_maps,
             map_search: String::new(),
-            tab: pause::Tab::Play,
+            tab: pause::Tab::Home,
             sensitivity: 0.16,
             show_controls: false,
             skip_motion: true,
@@ -898,9 +919,14 @@ impl PlayerApp {
     }
 
     fn set_paused(&mut self, ctx: &egui::Context, paused: bool) {
+        if self.paused != paused {
+            self.shell.cue(if paused { 1 } else { 2 });
+        }
+        self.shell.hover = None;
+        self.shell.menu_index = 0;
         self.paused = paused;
         self.skip_motion = true;
-        self.tab = pause::Tab::Play;
+        self.tab = pause::Tab::Home;
         self.last_frame = Instant::now();
         if self.ui_capture.is_some() {
             return;
@@ -935,6 +961,7 @@ impl PlayerApp {
             return;
         }
         next.sim.audio.master_volume = self.sim.audio.master_volume;
+        next.sim.camera_motion = self.sim.camera_motion;
         next.sim.physical_animation = self.sim.physical_animation;
         std::mem::swap(&mut self.scene, &mut next.scene);
         std::mem::swap(&mut self.original, &mut next.original);
@@ -975,6 +1002,7 @@ impl PlayerApp {
             }
         };
         sim.audio.master_volume = self.sim.audio.master_volume;
+        sim.camera_motion = self.sim.camera_motion;
         if let Some(i) = idx {
             self.level_idx = i;
         }
@@ -1015,6 +1043,7 @@ impl PlayerApp {
         let old_field = roster.field.as_ref().map(|(_, kit)| kit.clone());
         let third = self.sim.third_person;
         let old_health = self.sim.health;
+        let old_inventory = self.sim.inventory.clone();
         let result = if field {
             roster.field_scene(index, &self.sim, &self.scene)
         } else {
@@ -1042,6 +1071,13 @@ impl PlayerApp {
             self.skip_motion = true;
             if field {
                 self.sim.health = old_health.max(1.);
+                if old_field
+                    .as_ref()
+                    .zip(roster.field.as_ref())
+                    .is_some_and(|(old, (_, new))| old.tool == new.tool)
+                {
+                    self.sim.restore_equipped_inventory(old_inventory);
+                }
                 self.sim.ordnance.selected = None;
                 self.sim.set_third_person(&mut self.scene, third);
             }
@@ -1209,81 +1245,91 @@ impl eframe::App for PlayerApp {
             self.fps = 1000.0 / self.frame_ms.max(0.01);
         }
 
-        // Draw both worlds through the regular F12 path in the capture probe.
-        let visit = self.check_sandbox && matches!(self.frame_count, 1 | 3);
-        if self.sandbox && !self.paused && (visit || ctx.input(|i| i.key_pressed(Key::F12))) {
-            self.switch_camp(&ctx);
-            if visit {
-                assert_eq!(self.sim.coast.is_some(), self.frame_count == 1);
-                assert_eq!(self.sim.wilderness.is_some(), self.frame_count == 3);
-                eprintln!(
-                    "F12 • {} • оторвано {} • следов {} • каталог {}",
-                    self.scene.name,
-                    self.sim.structures.released,
-                    self.sim.ordnance.decals.len(),
-                    self.roster.is_some()
-                );
-                self.notice = None;
+        let console_frame = self.console_keys(&ctx);
+        if !console_frame {
+            // Draw both worlds through the regular F12 path in the capture probe.
+            let visit = self.check_sandbox && matches!(self.frame_count, 1 | 3);
+            if self.sandbox && !self.paused && (visit || ctx.input(|i| i.key_pressed(Key::F12))) {
+                self.switch_camp(&ctx);
+                if visit {
+                    assert_eq!(self.sim.coast.is_some(), self.frame_count == 1);
+                    assert_eq!(self.sim.wilderness.is_some(), self.frame_count == 3);
+                    eprintln!(
+                        "F12 • {} • оторвано {} • следов {} • каталог {}",
+                        self.scene.name,
+                        self.sim.structures.released,
+                        self.sim.ordnance.decals.len(),
+                        self.roster.is_some()
+                    );
+                    self.notice = None;
+                }
             }
-        }
-        let opened = self.roster.as_ref().is_some_and(|r| r.opened);
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            if let Some(r) = &mut self.roster {
-                r.opened = false;
+            let opened = self.roster.as_ref().is_some_and(|r| r.opened);
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                if let Some(r) = &mut self.roster {
+                    r.opened = false;
+                }
+                if self.paused && self.tab != pause::Tab::Home && !opened {
+                    self.tab = pause::Tab::Home;
+                } else {
+                    self.set_paused(&ctx, !self.paused);
+                }
+            } else if let Some(roster) = &mut self.roster
+                && (ctx.input(|i| i.key_pressed(Key::F2))
+                    || (!self.sim.field_tools
+                        && !ctx.egui_wants_keyboard_input()
+                        && ctx.input(|i| i.key_pressed(Key::Q))))
+            {
+                roster.opened = !opened;
+                self.set_paused(&ctx, !opened);
+            } else if let Some(roster) = &self.roster
+                && !self.paused
+                && let Some(index) = ctx.input(|i| roster.hotkey(i))
+            {
+                self.select_actor(&ctx, index);
             }
-            self.set_paused(&ctx, !self.paused);
-        } else if let Some(roster) = &mut self.roster
-            && (ctx.input(|i| i.key_pressed(Key::F2))
-                || (!self.sim.field_tools
-                    && !ctx.egui_wants_keyboard_input()
-                    && ctx.input(|i| i.key_pressed(Key::Q))))
-        {
-            roster.opened = !opened;
-            self.set_paused(&ctx, !opened);
-        } else if let Some(roster) = &self.roster
-            && !self.paused
-            && let Some(index) = ctx.input(|i| roster.hotkey(i))
-        {
-            self.select_actor(&ctx, index);
-        }
 
-        if !self.paused && ctx.input(|i| i.key_pressed(Key::F4)) {
-            self.sim
-                .set_third_person(&mut self.scene, !self.sim.third_person);
+            if !self.paused && ctx.input(|i| i.key_pressed(Key::F4)) {
+                self.sim
+                    .set_third_person(&mut self.scene, !self.sim.third_person);
+            }
+            if ctx.input(|i| i.key_pressed(Key::F1)) {
+                self.telemetry = !self.telemetry;
+            }
+            if ctx.input(|i| i.key_pressed(Key::F11)) {
+                let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
+            }
+            if !self.paused
+                && self.ui_capture.is_none()
+                && !ctx.input(|i| i.focused)
+                && self.frame_count > 5
+            {
+                self.set_paused(&ctx, true);
+            }
+            if !opened
+                && self.sim.wilderness.is_some()
+                && ctx.input(|i| i.key_pressed(Key::F6) || i.key_pressed(Key::F10))
+            {
+                let save = ctx.input(|i| i.key_pressed(Key::F6));
+                let message = match self.soil_slot(save) {
+                    Ok(s) => s.to_string(),
+                    Err(e) => format!("Грунт — {e}"),
+                };
+                self.last_frame = Instant::now();
+                self.notice = Some((message, Instant::now()));
+            }
+            if !opened && ctx.input(|i| i.key_pressed(Key::F5)) {
+                self.quick_save();
+            }
+            if !opened && ctx.input(|i| i.key_pressed(Key::F9)) {
+                self.quick_load();
+            }
         }
-        if ctx.input(|i| i.key_pressed(Key::F1)) {
-            self.telemetry = !self.telemetry;
-        }
-        if ctx.input(|i| i.key_pressed(Key::F11)) {
-            let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
-        }
-        if !self.paused
-            && self.ui_capture.is_none()
-            && !ctx.input(|i| i.focused)
-            && self.frame_count > 5
-        {
-            self.set_paused(&ctx, true);
-        }
-        if !opened
-            && self.sim.wilderness.is_some()
-            && ctx.input(|i| i.key_pressed(Key::F6) || i.key_pressed(Key::F10))
-        {
-            let save = ctx.input(|i| i.key_pressed(Key::F6));
-            let message = match self.soil_slot(save) {
-                Ok(s) => s.to_string(),
-                Err(e) => format!("Грунт — {e}"),
-            };
-            self.last_frame = Instant::now();
-            self.notice = Some((message, Instant::now()));
-        }
-        if !opened && ctx.input(|i| i.key_pressed(Key::F5)) {
-            self.quick_save();
-        }
-        if !opened && ctx.input(|i| i.key_pressed(Key::F9)) {
-            self.quick_load();
-        }
-        if !self.paused {
+        if !self.paused && !console_frame {
+            if ctx.input(|i| i.key_pressed(Key::O)) {
+                self.sim.cycle_optic();
+            }
             if (self.sim.health <= 0. && ctx.input(|i| i.key_pressed(Key::Enter)))
                 || (ctx.input(|i| i.key_pressed(Key::R))
                     && (self.sim.trial.is_none() || ctx.input(|i| i.modifiers.shift))
@@ -1300,7 +1346,9 @@ impl eframe::App for PlayerApp {
             ctx.input(|i| {
                 let delta = i.pointer.motion().unwrap_or(i.pointer.delta());
                 if !self.skip_motion && delta.length_sq() > 0.0 && self.ui_capture.is_none() {
-                    let sensitivity = self.sensitivity * (1. - self.sim.aim_fraction * 0.36);
+                    let base = (self.settings.fov.to_radians() * 0.5).tan();
+                    let zoom = (self.sim.camera(self.settings.fov).fov.to_radians() * 0.5).tan();
+                    let sensitivity = self.sensitivity * (zoom / base.max(0.1)).clamp(0.05, 1.);
                     yaw -= delta.x * sensitivity;
                     pitch = (pitch + delta.y * sensitivity).clamp(-89.0, 89.0);
                 }
@@ -1410,7 +1458,11 @@ impl eframe::App for PlayerApp {
                 self.sim.render_camera(self.settings.fov)
             };
             self.options.time = self.sim.time;
-            self.options.held = self.sim.held_view(&cam);
+            self.options.held = if self.sim.scope_active() {
+                None
+            } else {
+                self.sim.held_view(&cam)
+            };
             self.options.secondary = self.sim.secondary_view(&self.scene, self.settings.fov);
             self.stats = self.renderer.draw_interpolated(
                 &self.scene,
@@ -1434,6 +1486,20 @@ impl eframe::App for PlayerApp {
             if self.paused {
                 return;
             }
+            if self.sim.scope_active()
+                && let Some(zoom) = self.sim.optic_zoom()
+            {
+                player_ui::scope(&painter, rect, zoom);
+                return;
+            }
+            if self.shell.hide_hud {
+                return;
+            }
+            let field_hud = self.sim.wilderness.is_some()
+                && self.sim.trial.is_some()
+                && !self.sim.field_tools
+                && !self.sim.piloting()
+                && self.sim.ordnance.selected.is_none();
             if !self.sim.piloting() {
                 play_hud::draw_play_hud(
                     &painter,
@@ -1456,7 +1522,10 @@ impl eframe::App for PlayerApp {
                 );
             }
 
-            if self.sandbox && !self.paused {
+            if field_hud {
+                player_ui::field_hud(&painter, rect, &self.sim);
+            }
+            if self.sandbox && !field_hud {
                 let label = if self.sim.coast.is_some() {
                     "F12    Вернуться в долину"
                 } else if self.sim.piloting() {
@@ -1468,7 +1537,7 @@ impl eframe::App for PlayerApp {
                 };
                 glass::telemetry(&painter, rect.left_bottom() + egui::vec2(16., -33.), label);
             }
-            if let Some(roster) = &self.roster {
+            if !field_hud && let Some(roster) = &self.roster {
                 roster.hint(
                     &painter,
                     rect,
@@ -1511,7 +1580,9 @@ impl eframe::App for PlayerApp {
             }
         });
 
-        if self.paused {
+        if self.shell.console {
+            self.console_panel(&ctx);
+        } else if self.paused {
             if let Some(r) = &mut self.roster
                 && r.opened
             {
@@ -1523,6 +1594,7 @@ impl eframe::App for PlayerApp {
             }
         }
 
+        self.ui_audio(&ctx);
         self.frame_count = self.frame_count.saturating_add(1);
         let capture_wait = if self.check_sandbox
             || self.options.upscale.is_temporal()

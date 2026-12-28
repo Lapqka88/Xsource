@@ -4,10 +4,12 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Rect, RichText, Stroke, Ui, ViewportCommand, pos2, vec2,
 };
 
-use crate::glass::{self, ACCENT, BORDER, HOVER, INK, MUTED, ROW, TEXT};
+use crate::glass::{self, BORDER, HOVER, INK, MUTED, ROW, TEXT};
+use crate::player_ui::AMBER as ACCENT;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Tab {
+    Home,
     Play,
     Maps,
     Video,
@@ -169,6 +171,180 @@ fn pause_pane(p: &egui::Painter, image: egui::TextureId, screen: Rect, frame: Re
 }
 
 impl PlayerApp {
+    fn home_page(&mut self, ui: &mut Ui, screen: Rect) -> Option<Action> {
+        let ctx = ui.ctx().clone();
+        let w = screen.width();
+        let h = screen.height();
+        let k = (h / 770.).min(w / 1050.).clamp(0.5, 1.5);
+        let x = screen.left() + w * 0.078;
+        let top = screen.top() + h * 0.15;
+        let p = ui.painter_at(screen);
+        let mut shade = egui::Mesh::default();
+        for (u, a) in [(0., 220), (0.29, 181), (0.7, 38), (1., 14)] {
+            for y in [screen.top(), screen.bottom()] {
+                shade.colored_vertex(
+                    pos2(screen.left() + u * w, y),
+                    Color32::from_rgba_unmultiplied(8, 11, 10, a),
+                );
+            }
+        }
+        for i in [0, 2, 4] {
+            shade.add_triangle(i, i + 1, i + 2);
+            shade.add_triangle(i + 1, i + 2, i + 3);
+        }
+        p.add(shade);
+        let white = Color32::from_rgb(242, 240, 224);
+        p.text(
+            pos2(x, top),
+            Align2::LEFT_TOP,
+            "X S O U R C E",
+            FontId::proportional(48. * k),
+            white,
+        );
+        p.rect_filled(
+            Rect::from_min_size(pos2(x + 2. * k, top + 73. * k), vec2(31., 3.) * k),
+            0.,
+            ACCENT,
+        );
+        p.text(
+            pos2(x + 46. * k, top + 74. * k),
+            Align2::LEFT_CENTER,
+            "P L A Y E R",
+            FontId::monospace(14. * k),
+            ACCENT,
+        );
+        let mut rows = vec![
+            (
+                if self.sim.health > 0. {
+                    "Продолжить"
+                } else {
+                    "Начать заново"
+                },
+                "Esc",
+                0,
+            ),
+            ("Новая игра", "", 1),
+            ("Сохранить игру", "F5", 2),
+            ("Загрузить игру", "F9", 3),
+        ];
+        if self.roster.is_some() {
+            rows.push(("Мастерская", "F2", 4));
+        }
+        if self.project.is_some() || !self.mounted_maps.is_empty() {
+            rows.push(("Выбрать карту", "", 5));
+        }
+        rows.extend([
+            ("Настройки", "", 6),
+            ("Управление и звук", "", 7),
+            ("Консоль", "F3", 8),
+            ("Выйти", "", 9),
+        ]);
+        let n = rows.len();
+        let index = &mut self.shell.menu_index;
+        *index = (*index).min(n - 1);
+        let mut choice = None;
+        if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            *index = (*index + 1) % n;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            *index = (*index + n - 1) % n;
+        }
+        let keys = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        let mut over = None;
+        let row = ((h * 0.72 - 130. * k) / n as f32).clamp(24., 39. * k.max(0.7));
+        for (i, (label, key, action)) in rows.iter().enumerate() {
+            let y = top + 127. * k + row * i as f32;
+            let r = Rect::from_min_size(pos2(x - 12. * k, y), vec2(310. * k, row));
+            let response = ui.interact(r, ui.scope_id().with(("home", i)), egui::Sense::click());
+            if response.hovered() {
+                over = Some(i);
+                if ctx.input(|i| i.pointer.delta().length_sq() > 0.) {
+                    *index = i;
+                }
+            }
+            let enabled = match action {
+                2 => self.sim.health > 0.,
+                3 => self.checkpoint.is_some(),
+                _ => true,
+            };
+            let selected = *index == i;
+            let tint = if !enabled {
+                Color32::from_gray(142)
+            } else if selected {
+                ACCENT
+            } else {
+                white
+            };
+            if selected {
+                p.rect_filled(
+                    Rect::from_min_size(
+                        pos2(r.left() - 6. * k, y + row * 0.22),
+                        vec2(3. * k, row * 0.56),
+                    ),
+                    0.,
+                    tint,
+                );
+            }
+            p.text(
+                pos2(x, r.center().y),
+                Align2::LEFT_CENTER,
+                *label,
+                FontId::proportional(21. * k),
+                tint,
+            );
+            if selected || !enabled {
+                p.text(
+                    r.right_center(),
+                    Align2::RIGHT_CENTER,
+                    *key,
+                    FontId::monospace(13. * k),
+                    tint,
+                );
+            }
+            if enabled
+                && (response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                    || keys && selected)
+            {
+                choice = Some(*action);
+            }
+        }
+        if over.is_some() && self.shell.hover != over {
+            self.shell.cue(0);
+        }
+        self.shell.hover = over;
+        p.text(
+            pos2(x, screen.bottom() - h * 0.065),
+            Align2::LEFT_BOTTOM,
+            format!(
+                "{}    /    {:02}  {:02}",
+                self.scene.name,
+                self.sim.time as u32 / 60,
+                self.sim.time as u32 % 60
+            ),
+            FontId::monospace(13. * k),
+            Color32::from_gray(206),
+        );
+        match choice? {
+            0 if self.sim.health > 0. => return Some(Action::Resume),
+            0 | 1 => return Some(Action::Restart),
+            2 => return Some(Action::Mark),
+            3 => return Some(Action::Restore),
+            4 => {
+                if let Some(r) = self.roster.as_mut() {
+                    r.opened = true;
+                }
+            }
+            5 => self.tab = Tab::Maps,
+            6 => self.tab = Tab::Video,
+            7 => self.tab = Tab::Input,
+            8 => self.toggle_console(&ctx),
+            _ => return Some(Action::Quit),
+        }
+        None
+    }
+
     pub(super) fn pause_menu(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let screen = ctx.content_rect();
@@ -180,96 +356,110 @@ impl PlayerApp {
         let origin = screen.left_center() + vec2(margin, -h * 0.5);
         let frame = Rect::from_min_size(origin, vec2(w, h));
         let backdrop = ui.painter_at(screen);
-        backdrop.rect_filled(screen, 0., Color32::from_rgba_unmultiplied(4, 12, 26, 70));
-        let mut action = None;
-        egui::Area::new(egui::Id::unique("xsource.pause"))
-            .fixed_pos(origin)
-            .fade_in(self.ui_capture.is_none())
-            .order(egui::Order::Foreground)
-            .movable(false)
-            .show(&ctx, |ui| {
-                ui.set_min_size(frame.size());
-                ui.set_max_size(frame.size());
-                pause_pane(ui.painter(), self.tex_id, screen, frame);
-                ui.scope_builder(egui::UiBuilder::new().max_rect(frame.shrink(23.)), |ui| {
-                    ui.spacing_mut().item_spacing = vec2(7., 7.);
-                    ui.spacing_mut().interact_size.y = 24.;
-                    ui.spacing_mut().slider_width = 137.;
-                    brand(ui);
-                    let level = self
-                        .project
-                        .as_ref()
-                        .and_then(|(project, _)| project.levels.get(self.level_idx))
-                        .map_or(&self.scene.name, |lvl| &lvl.title);
-                    ui.add(egui::Label::new(RichText::new(level).color(TEXT).size(20.)).truncate());
-                    let tabs = [
-                        (Tab::Play, "Игра"),
-                        (Tab::Maps, "Карты"),
-                        (Tab::Video, "Графика"),
-                        (Tab::Input, "Ввод и звук"),
-                    ];
-                    let (r, _) = ui
-                        .allocate_exact_size(vec2(ui.available_width(), 38.), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(r, 19., Color32::from_black_alpha(62));
-                    let mut x = r.left();
-                    for (tab, title) in tabs {
-                        let tw = r.width()
-                            * match tab {
-                                Tab::Play => 0.17,
-                                Tab::Maps => 0.22,
-                                Tab::Video => 0.27,
-                                Tab::Input => 0.34,
-                            };
-                        let t = Rect::from_min_size(pos2(x, r.top()), vec2(tw, r.height()));
-                        let res = ui
-                            .interact(t, ui.scope_id().with(tab as u8), egui::Sense::click())
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if res.clicked() {
-                            self.tab = tab;
-                        }
-                        let selected = self.tab == tab;
-                        if selected || res.hovered() {
-                            glass::surface(
-                                ui.painter(),
-                                t.shrink(2.),
-                                17.,
-                                if selected { HOVER } else { ROW },
+        let mut action;
+        if self.tab == Tab::Home {
+            action = self.home_page(ui, screen);
+        } else {
+            backdrop.rect_filled(screen, 0., Color32::from_rgba_unmultiplied(12, 14, 12, 100));
+            action = None;
+            egui::Area::new(egui::Id::unique("xsource.pause"))
+                .fixed_pos(origin)
+                .fade_in(self.ui_capture.is_none())
+                .order(egui::Order::Foreground)
+                .movable(false)
+                .show(&ctx, |ui| {
+                    ui.set_min_size(frame.size());
+                    ui.set_max_size(frame.size());
+                    pause_pane(ui.painter(), self.tex_id, screen, frame);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(frame.shrink(23.)), |ui| {
+                        ui.spacing_mut().item_spacing = vec2(7., 7.);
+                        ui.spacing_mut().interact_size.y = 24.;
+                        ui.spacing_mut().slider_width = 137.;
+                        ui.horizontal(|ui| {
+                            if ui.button("‹   Назад").clicked() {
+                                self.tab = Tab::Home;
+                            }
+                            brand(ui);
+                        });
+                        let level = self
+                            .project
+                            .as_ref()
+                            .and_then(|(project, _)| project.levels.get(self.level_idx))
+                            .map_or(&self.scene.name, |lvl| &lvl.title);
+                        ui.add(
+                            egui::Label::new(RichText::new(level).color(TEXT).size(20.)).truncate(),
+                        );
+                        let tabs = [
+                            (Tab::Play, "Игра"),
+                            (Tab::Maps, "Карты"),
+                            (Tab::Video, "Графика"),
+                            (Tab::Input, "Ввод и звук"),
+                        ];
+                        let (r, _) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), 38.),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter()
+                            .rect_filled(r, 19., Color32::from_black_alpha(62));
+                        let mut x = r.left();
+                        for (tab, title) in tabs {
+                            let tw = r.width()
+                                * match tab {
+                                    Tab::Home | Tab::Play => 0.17,
+                                    Tab::Maps => 0.22,
+                                    Tab::Video => 0.27,
+                                    Tab::Input => 0.34,
+                                };
+                            let t = Rect::from_min_size(pos2(x, r.top()), vec2(tw, r.height()));
+                            let res = ui
+                                .interact(t, ui.scope_id().with(tab as u8), egui::Sense::click())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if res.clicked() {
+                                self.tab = tab;
+                            }
+                            let selected = self.tab == tab;
+                            if selected || res.hovered() {
+                                glass::surface(
+                                    ui.painter(),
+                                    t.shrink(2.),
+                                    17.,
+                                    if selected { HOVER } else { ROW },
+                                    if selected {
+                                        ACCENT.gamma_multiply(0.58)
+                                    } else {
+                                        BORDER
+                                    },
+                                );
+                            }
+                            ui.painter().text(
+                                t.center(),
+                                Align2::CENTER_CENTER,
+                                title,
+                                FontId::proportional(14.),
                                 if selected {
-                                    ACCENT.gamma_multiply(0.58)
+                                    ACCENT
+                                } else if res.hovered() {
+                                    TEXT
                                 } else {
-                                    BORDER
+                                    MUTED
                                 },
                             );
+                            x += tw;
                         }
-                        ui.painter().text(
-                            t.center(),
-                            Align2::CENTER_CENTER,
-                            title,
-                            FontId::proportional(14.),
-                            if selected {
-                                ACCENT
-                            } else if res.hovered() {
-                                TEXT
-                            } else {
-                                MUTED
-                            },
-                        );
-                        x += tw;
-                    }
-                    ui.add_space(4.);
-                    egui::ScrollArea::vertical()
-                        .id_salt(("page", self.tab as u8))
-                        .auto_shrink([false, false])
-                        .max_height(ui.available_height())
-                        .show(ui, |ui| match self.tab {
-                            Tab::Play => action = self.game_page(ui),
-                            Tab::Maps => action = self.maps_page(ui),
-                            Tab::Video => self.graphics_page(ui),
-                            Tab::Input => self.controls_page(ui),
-                        });
+                        ui.add_space(4.);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("page", self.tab as u8))
+                            .auto_shrink([false, false])
+                            .max_height(ui.available_height())
+                            .show(ui, |ui| match self.tab {
+                                Tab::Home | Tab::Play => action = self.game_page(ui),
+                                Tab::Maps => action = self.maps_page(ui),
+                                Tab::Video => self.graphics_page(ui),
+                                Tab::Input => self.controls_page(ui),
+                            });
+                    });
                 });
-            });
+        }
         if let Some((text, when)) = &self.notice
             && when.elapsed().as_secs_f32() < 3.0
         {
@@ -480,6 +670,14 @@ impl PlayerApp {
                 .text("Чувствительность"),
         );
         ui.checkbox(&mut self.options.flashlight, "Фонарь   F");
+        ui.add(
+            egui::Slider::new(&mut self.sim.camera_motion, 0.0..=1.0).text("Покачивание камеры"),
+        );
+        ui.checkbox(&mut self.shell.hide_hud, "Скрыть интерфейс в игре");
+        hint(
+            ui,
+            "O — сменить кратность, ПКМ — прицелиться, F3 или Ё — консоль.",
+        );
         ui.checkbox(
             &mut self.sim.physical_animation,
             "Физическая анимация NPC · Euphoria",
