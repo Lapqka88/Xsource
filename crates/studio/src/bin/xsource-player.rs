@@ -1,4 +1,6 @@
 //! Standalone Xsource game runtime with a local content browser.
+#[path = "../actors.rs"]
+mod actors;
 #[path = "../audio_out.rs"]
 mod audio_out;
 #[path = "../glass.rs"]
@@ -38,6 +40,7 @@ mod terrain_args;
 struct Args {
     terrain: terrain_args::TerrainArgs,
     motion: motion_lab::MotionArgs,
+    actors: Option<PathBuf>,
     coast: bool,
     camp: bool,
     game: Option<xsource::sim::BeachGame>,
@@ -67,6 +70,7 @@ impl Default for Args {
         Self {
             terrain: Default::default(),
             motion: Default::default(),
+            actors: None,
             coast: false,
             camp: false,
             game: None,
@@ -109,6 +113,7 @@ fn parse_args() -> Result<Args> {
             continue;
         }
         match arg.as_str() {
+            "--actors" => a.actors = Some(value()?.into()),
             "--coast" => a.coast = true,
             "--camp" => {
                 a.coast = true;
@@ -163,7 +168,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --walk    Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk    Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -171,6 +176,14 @@ fn parse_args() -> Result<Args> {
             _ if !arg.starts_with('-') && a.target.is_none() => a.target = Some(arg.into()),
             _ => bail!("Неизвестный аргумент: {arg}"),
         }
+    }
+    if a.actors.is_some() {
+        ensure!(
+            a.motion.lab.is_none() && a.motion.shove.is_none() && a.mounts.is_empty(),
+            "С --actors укажите только папку игры и параметры вывода"
+        );
+        a.motion.lab = Some(motion_lab::Lab::Mannequin);
+        a.start_paused = true;
     }
     if let Some(target) = a.target.clone() {
         if let Some(root) = import::map_root(&target) {
@@ -361,6 +374,7 @@ fn prepare(
 }
 
 struct PlayerApp {
+    roster: Option<actors::Roster>,
     render_state: egui_wgpu::RenderState,
     renderer: Renderer,
     tex_id: egui::TextureId,
@@ -535,6 +549,11 @@ impl PlayerApp {
         cc.egui_ctx.send_viewport_cmd(ViewportCommand::Title(title));
 
         Ok(Self {
+            roster: args
+                .actors
+                .as_deref()
+                .map(actors::Roster::open)
+                .transpose()?,
             render_state,
             renderer,
             tex_id,
@@ -641,6 +660,34 @@ impl PlayerApp {
             self.set_paused(ctx, false);
         }
         self.last_frame = Instant::now();
+    }
+
+    fn select_actor(&mut self, ctx: &egui::Context, index: usize) {
+        let Some(roster) = &mut self.roster else {
+            return;
+        };
+        let scene = match roster.room(index) {
+            Ok(scene) => scene,
+            Err(e) => {
+                roster.error = Some(format!("Не удалось открыть модель — {e}"));
+                roster.opened = true;
+                self.set_paused(ctx, true);
+                return;
+            }
+        };
+        self.set_paused(ctx, true);
+        self.replace_level(ctx, Ok(scene), None, None);
+        let roster = self.roster.as_mut().unwrap();
+        if self.paused {
+            roster.opened = true;
+            roster.error = self.notice.take().map(|(s, _)| s);
+        } else {
+            self.skip_motion = true;
+            roster.selected = index;
+            roster.opened = false;
+            roster.error = None;
+            self.notice = None;
+        }
     }
 
     fn load_level_index(
@@ -754,8 +801,22 @@ impl eframe::App for PlayerApp {
             self.fps = 1000.0 / self.frame_ms.max(0.01);
         }
 
+        let opened = self.roster.as_ref().is_some_and(|r| r.opened);
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if let Some(r) = &mut self.roster {
+                r.opened = false;
+            }
             self.set_paused(&ctx, !self.paused);
+        } else if let Some(roster) = &mut self.roster
+            && ctx.input(|i| i.key_pressed(Key::F2))
+        {
+            roster.opened = !opened;
+            self.set_paused(&ctx, !opened);
+        } else if let Some(roster) = &self.roster
+            && !self.paused
+            && let Some(index) = ctx.input(|i| roster.hotkey(i))
+        {
+            self.select_actor(&ctx, index);
         }
 
         if ctx.input(|i| i.key_pressed(Key::F1)) {
@@ -772,10 +833,10 @@ impl eframe::App for PlayerApp {
         {
             self.set_paused(&ctx, true);
         }
-        if ctx.input(|i| i.key_pressed(Key::F5)) {
+        if !opened && ctx.input(|i| i.key_pressed(Key::F5)) {
             self.quick_save();
         }
-        if ctx.input(|i| i.key_pressed(Key::F9)) {
+        if !opened && ctx.input(|i| i.key_pressed(Key::F9)) {
             self.quick_load();
         }
         if !self.paused {
@@ -901,6 +962,14 @@ impl eframe::App for PlayerApp {
                 self.show_subtitles,
             );
 
+            if let Some(roster) = &self.roster {
+                roster.hint(
+                    &painter,
+                    rect,
+                    self.sim.motion_states().next().is_some(),
+                    self.telemetry,
+                );
+            }
             // Top-left telemetry badge
             let rtx_tag = if self.options.rtx_enabled() && self.renderer.capabilities().ray_tracing
             {
@@ -936,7 +1005,15 @@ impl eframe::App for PlayerApp {
         });
 
         if self.paused {
-            self.pause_menu(ui);
+            if let Some(r) = &mut self.roster
+                && r.opened
+            {
+                if let Some(index) = r.menu(ui) {
+                    self.select_actor(&ctx, index);
+                }
+            } else {
+                self.pause_menu(ui);
+            }
         }
 
         self.frame_count = self.frame_count.saturating_add(1);

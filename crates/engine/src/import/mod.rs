@@ -1,4 +1,5 @@
 //! Import Source data without mounting or executing game binaries.
+pub mod actors;
 mod assets;
 mod bsp;
 mod compiled;
@@ -451,6 +452,20 @@ impl Builder {
             s.camera = c;
         }
     }
+    fn place_model(&mut self, key: &str, label: &str) -> Result<()> {
+        let mesh = self.model(key, 0, 0)?;
+        let mut e = Entity::new(label, Kind::Prop, Vec3::ZERO);
+        e.properties.push(("model".into(), key.into()));
+        e.mesh = Some(mesh);
+        let bounds = self.scene.bounds(&e);
+        let size = bounds.size().length().max(4.);
+        let c = &mut self.scene.camera;
+        c.pos = bounds.center() + Vec3::new(0.85, -0.78, 0.37) * size;
+        c.look_at(bounds.center());
+        self.scene.entities.push(e);
+        Ok(())
+    }
+
     fn finish(mut self, pixel_uvs: bool) -> Result<Scene> {
         self.resolve(pixel_uvs);
         self.resolve_stage5_assets();
@@ -465,6 +480,33 @@ impl Builder {
         self.scene.notes.extend(self.fs.warnings);
         self.scene.validate()?;
         Ok(self.scene)
+    }
+}
+
+impl Content {
+    /// Load one local model, keeping the mounted VPK index for the next selection.
+    pub fn preview_model(&mut self, path: &str) -> Result<Scene> {
+        let key = clean(path)
+            .filter(|k| k.starts_with("models/") && k.ends_with(".mdl"))
+            .context("Ожидается модель MDL из каталога models")?;
+        let label = key.rsplit('/').next().unwrap_or(&key);
+        let mut b = Builder {
+            fs: std::mem::take(self),
+            scene: Scene::new(label),
+            materials: HashMap::new(),
+            models: HashMap::new(),
+            phy_info: HashMap::new(),
+        };
+        let result = b.place_model(&key, label);
+        if result.is_ok() {
+            b.resolve(false);
+            b.resolve_stage5_assets();
+            b.link_animations();
+        }
+        *self = b.fs;
+        result?;
+        b.scene.validate()?;
+        Ok(b.scene)
     }
 }
 
@@ -572,18 +614,7 @@ pub fn open_with_inventory(
             b.start();
             b.load_view_models(inventory);
         }
-        "mdl" => {
-            let mesh = b.model(&key, 0, 0)?;
-            let mut e = Entity::new(label, Kind::Prop, Vec3::ZERO);
-            e.properties.push(("model".into(), key.clone()));
-            e.mesh = Some(mesh);
-            let bounds = b.scene.bounds(&e);
-            let size = bounds.size().length().max(4.);
-            let c = &mut b.scene.camera;
-            c.pos = bounds.center() + Vec3::new(0.85, -0.78, 0.37) * size;
-            c.look_at(bounds.center());
-            b.scene.entities.push(e);
-        }
+        "mdl" => b.place_model(&key, label)?,
         "vtf" | "vmt" => {
             let mat = b.material(&key);
             let mut plate = Entity::block(label, Vec3::ZERO, Vec3::new(2., 192., 192.), mat);

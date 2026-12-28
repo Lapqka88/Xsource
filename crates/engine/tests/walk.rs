@@ -258,3 +258,35 @@ fn the_lab_crosshair_selects_a_live_limb_and_shoves_it() {
     );
     assert_eq!(state(&sim).phase, Phase::Bracing);
 }
+
+#[test]
+fn gallery_keeps_the_skin_and_remaps_materials_but_ignores_map_entities() {
+    let (mut source, _, id) = lab();
+    source.entities.swap(0, id);
+    let mesh = source.entities[0].mesh.unwrap();
+    let first = source.meshes[mesh].vertices[0];
+    let material = &source.materials[first.material as usize].name;
+    source.entities[0]
+        .properties
+        .push(("OnPlayerUse".into(), "ignored".into()));
+    let mut room = motion::model_room(source.clone(), false).unwrap();
+    let mut sim = Simulation::start(&room);
+    let actor = state(&sim).npc.unwrap();
+    let m = &room.meshes[room.entities[actor].mesh.unwrap()];
+    assert_eq!(
+        &room.materials[m.vertices[0].material as usize].name,
+        material
+    );
+    assert!(room.entities[actor].property("OnPlayerUse").is_none());
+    for _ in 0..90 {
+        tick(&mut sim, &mut room);
+    }
+    assert!(state(&sim).steps >= 3);
+
+    let view = motion::model_room(source.clone(), true).unwrap();
+    assert_eq!(Simulation::start(&view).motion_states().count(), 0);
+    let bounds = view.bounds(view.entities.last().unwrap());
+    assert!(bounds.min.z.abs() < 0.01 && bounds.center().truncate().length() < 0.01);
+    source.entities[0].mesh = Some(usize::MAX);
+    assert!(motion::model_room(source, false).is_err());
+}

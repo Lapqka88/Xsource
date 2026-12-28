@@ -61,6 +61,78 @@ pub fn walk_scene() -> Scene {
     scene
 }
 
+/// Put only the selected MDL mesh and its materials in the lab. Map entities,
+/// scripts, sounds and game logic never follow the model into this room.
+/// Without a suitable humanoid skeleton this is a fitted inspection view.
+pub fn model_room(mut source: Scene, inspect: bool) -> anyhow::Result<Scene> {
+    use anyhow::{Context, ensure};
+    let slot = source
+        .entities
+        .first()
+        .and_then(|e| e.mesh)
+        .context("Не найдена модель")?;
+    ensure!(slot < source.meshes.len(), "Неверный индекс модели");
+    let mut model = source.meshes.swap_remove(slot);
+    ensure!(
+        !model.vertices.is_empty() && !model.indices.is_empty(),
+        "В этой модели нет видимой геометрии"
+    );
+    let active = !inspect
+        && model
+            .skeleton
+            .as_ref()
+            .is_some_and(|s| s.vertices.len() == model.vertices.len() && Rig::bind(s).is_some());
+    let mut room = walk_scene();
+    let id = room
+        .entities
+        .iter()
+        .position(|e| e.property("xsource_walk_route").is_some())
+        .unwrap();
+    let mesh = room.entities[id].mesh.unwrap();
+    let base = u32::try_from(room.materials.len())?;
+    for v in &mut std::sync::Arc::make_mut(&mut model).vertices {
+        ensure!(
+            (v.material as usize) < source.materials.len(),
+            "Неверный материал модели"
+        );
+        v.material = v
+            .material
+            .checked_add(base)
+            .context("Слишком много материалов")?;
+    }
+    room.materials.append(&mut source.materials);
+    let bounds = model.bounds;
+    room.meshes[mesh] = model;
+    let actor = &mut room.entities[id];
+    actor.name = source.name.clone();
+    room.name = format!("Зал 02 • {}", source.name);
+    if active {
+        actor.properties.retain(|(k, _)| k != "displayname");
+    } else {
+        actor.properties = vec![("DefaultAnim".into(), "idle".into())];
+        actor.angles.y = -90.;
+        let size = bounds.size().max_element();
+        ensure!(size.is_finite() && size > 0.001, "Пустые габариты модели");
+        let scale = to_hammer(2.15) / size;
+        actor.scale = Vec3::splat(scale);
+        actor.pos = -(Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)
+            * bounds.center().with_z(bounds.min.z))
+            * scale;
+        let spawn = room
+            .entities
+            .iter_mut()
+            .find(|e| e.kind == Kind::Spawn)
+            .unwrap();
+        spawn.pos = to_hammer(Vec3::new(0., -3.55, 0.03));
+        let mut cam = room.camera;
+        cam.pos = spawn.pos + Vec3::Z * STAND_EYE;
+        cam.look_at(Vec3::Z * (bounds.size().z * 0.5 * scale).max(to_hammer(0.25)));
+        spawn.angles = Vec3::new(cam.pitch, cam.yaw, 0.);
+    }
+    room.validate()?;
+    Ok(room)
+}
+
 pub(in crate::sim) fn candidates(scene: &Scene, npcs: &NpcWorld) -> BTreeMap<usize, Rig> {
     npcs.agents
         .iter()

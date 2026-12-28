@@ -28,9 +28,13 @@ fn part(name: &str) -> Option<usize> {
     // Match whole names. For instance, L_Hand must not pick up a hand helper.
     let mut key = name.rsplit([':', '|']).next()?.to_ascii_lowercase();
     key.retain(|c| c.is_ascii_alphanumeric());
-    // ValveBiped wrists are twist helpers on the forearm. The same
-    // skeleton already has separate Hand joints, often much earlier.
-    if key.starts_with("valvebiped") && key.ends_with("wrist") {
+    // ValveBiped uses separate twist helpers in addition to Hand,
+    // Calf and Foot, occasionally much later in the hierarchy.
+    if key.starts_with("valvebiped")
+        && ["wrist", "shin", "ankle"]
+            .iter()
+            .any(|suffix| key.ends_with(suffix))
+    {
         return None;
     }
     let mut stem = key.as_str();
@@ -94,7 +98,18 @@ impl Rig {
                     // ValveBiped has several spine bones above the waist.
                     // Keep the first as driver and retain animation higher up.
                 } else {
-                    if bone[i] != usize::MAX || (i != PELVIS && parent != Some(link(i).parent)) {
+                    // Some older rigs parent the first spine and pelvis
+                    // to the same neutral Bip01 root.
+                    let sibling_spine = i == CHEST
+                        && b.parent >= 0
+                        && bone[PELVIS] != usize::MAX
+                        && b.parent == skeleton.bones[bone[PELVIS]].parent
+                        && skeleton.bones[b.parent as usize]
+                            .name
+                            .eq_ignore_ascii_case("ValveBiped.Bip01");
+                    if bone[i] != usize::MAX
+                        || (i != PELVIS && !sibling_spine && parent != Some(link(i).parent))
+                    {
                         return None;
                     }
                     bone[i] = index;
@@ -247,6 +262,11 @@ mod tests {
         let mut wrist = skel.bones[5].clone();
         wrist.name = "ValveBiped.Bip01_L_Wrist".into();
         skel.bones.push(wrist);
+        for name in ["ValveBiped.Bip01_L_Shin", "ValveBiped.Bip01_L_Ankle"] {
+            let mut helper = skel.bones[8].clone();
+            helper.name = name.into();
+            skel.bones.push(helper);
+        }
         let rig = Rig::bind(&skel).unwrap();
         assert_eq!(rig.bone[5], 5);
         assert_eq!(rig.driver[SEGMENTS], Some(4));
