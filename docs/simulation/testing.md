@@ -1,5 +1,15 @@
 # Как проверять физику
 
+## Полигон и дальняя вода
+
+```sh
+cargo test --release --locked -p xsource --test ordnance -- --nocapture
+cargo test --release --locked -p xsource --lib sim::wild::waves -- --nocapture
+cargo test --release --locked -p xsource --test wild_play a_distant_swell -- --ignored --nocapture
+```
+
+Первая команда проверяет полёт, повторное нажатие, задержку воздействия, стену между взрывом и ящиком, вращение, выемку и восстановление грунта, разные типы снарядов, грозу и подводный импульс. Вторая сравнивает две глубины, преграду и сгенерированный берег. Последняя ведёт два прогона с одинаковой камерой и меняет только наличие удалённого импульса. [Кадры](../devlog/20-range.md).
+
 ## Грунт в долине
 
 Выполните `cargo test --release --locked -p xsource --lib excavation_tests -- --nocapture` для проверки пустот, опоры, фильтрации, трамбовки и переноса. Тест `cargo test --release --locked -p xsource --test wild_play inland_shovel -- --nocapture` проверяет копание на лугу, перенос между наборами снаряжения, загрузку в новой симуляции и повреждение данных. [Условия съёмки опыта](../devlog/18-earth.md).

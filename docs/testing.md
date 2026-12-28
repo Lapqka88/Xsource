@@ -1,5 +1,9 @@
 # Проверка сборки и диагностика
 
+## Проверить полигон
+
+Запустите `cargo test --release --locked -p xsource --test ordnance -- --nocapture`. Для проверки графики используйте `--forest --seed 731 --span 1024 --start meadow --range shell --fire-frame --at 0.5 --ui-capture shot.png` в Player. С ключом `--range` выстрел происходит в начале прогона. У обычной проверки оружия через `--actors` или `--ambush` сохраняется выстрел непосредственно перед захватом. [Кадры и условия](devlog/20-range.md).
+
 ## Копание в долине
 
 Запуск `cargo run --release --locked --bin xsource-player -- --forest --start beach --earthwork --at 5.2 --ui-capture pit.png` повторяет ввод игрока и снимает результат. Для сравнения с прибоем замените `beach` на `surf`. Диагностика выводит число изменённых разрезов, нависающих интервалов, массу остатка и невязку объёма грунта. [Отдельные проверки физики](simulation/testing.md).
