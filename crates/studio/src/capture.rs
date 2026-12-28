@@ -10,6 +10,10 @@ pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
         xsource::coast::is_beach(scene) || xsource::wild::Config::from_scene(scene).is_some();
     let simulation = if args.motion.lab.is_some() || outdoor {
         let mut sim = Simulation::start(scene);
+        if args.weir {
+            let volume = sim.build_weir()?;
+            println!("Насыпь • перенесено {volume:.3} м³ грунта");
+        }
         if let Some(c) = sim.coast.as_mut() {
             c.take = args.take;
         }
@@ -25,7 +29,7 @@ pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
             }
         }
         args.motion.seek(scene, &mut sim, args.at)?;
-        if args.take.is_some() && args.camera.is_none() {
+        if (args.take.is_some() || args.weir) && args.camera.is_none() {
             scene.camera = sim.camera(scene.camera.fov);
         }
         Some(sim)

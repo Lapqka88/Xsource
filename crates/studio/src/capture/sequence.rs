@@ -147,12 +147,27 @@ pub(super) fn run(
         status?;
         timings.sort_by(f64::total_cmp);
         let n = f64::from(frames);
+        let [w, h] = renderer.internal_size();
         println!(
-            "Live offscreen: {frames} frames in {elapsed:.3} s | {:.2} FPS | mean={:.3} ms | CPU simulation={:.3} ms | submit p95={:.3} ms | warmup=30",
+            "Рендер {w}×{h} · {} · NGX {}",
+            renderer.active_upscale().title(),
+            if renderer.capabilities().dlss.active {
+                "включён"
+            } else {
+                "выключен"
+            }
+        );
+        if let Some(issue) = renderer.upscale_problem() {
+            eprintln!("Реконструкция • {issue}");
+        }
+        let percentile = |p: usize| timings[(timings.len() * p).div_ceil(100) - 1];
+        println!(
+            "Live offscreen: {frames} frames in {elapsed:.3} s | {:.2} FPS | mean={:.3} ms | CPU simulation={:.3} ms | submit p95={:.3} ms | submit p99={:.3} ms | warmup=30",
             n / elapsed,
             elapsed * 1000. / n,
             simulation_ms / n,
-            timings[(0.95 * (n - 1.)) as usize]
+            percentile(95),
+            percentile(99)
         );
     }
     Ok(())

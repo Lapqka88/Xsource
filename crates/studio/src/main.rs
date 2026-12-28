@@ -50,6 +50,7 @@ pub(crate) struct Args {
     pub at: f32,
     pub sun: Option<f32>,
     pub surge: bool,
+    pub weir: bool,
 }
 
 fn finite_value(text: &str) -> Result<f32> {
@@ -94,6 +95,7 @@ fn main() -> Result<()> {
             "--at" => a.at = finite_value(&value()?)?.clamp(0., 900.),
             "--sun" => a.sun = Some(finite_value(&value()?)?),
             "--surge" => a.surge = true,
+            "--weir" => a.weir = true,
             "--render" => a.render = Some(value()?.into()),
             "--record" => a.record = Some(value()?.into()),
             "--duration" => a.duration = Some(finite_value(&value()?)?),
@@ -155,7 +157,7 @@ fn main() -> Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --walk    Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  [--shove Н·с] [--at СЕКУНДЫ]  Стенд манекена, толчок в грудь через 0,4 с\n    --render КАДР.png или --record КЛИП.mp4 [--duration СЕКУНДЫ]\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --record КЛИП.mp4 [--duration СЕКУНДЫ]  --live-bench КАДРЫ\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --sharpness ЧИСЛО  --contrast ЧИСЛО  --saturation ЧИСЛО\n  --temperature ЧИСЛО  --tint ЧИСЛО  --gamma ЧИСЛО  --lift ЧИСЛО  --highlights ЧИСЛО\n  --grain ЧИСЛО  --vignette ЧИСЛО  --occlusion ЧИСЛО  --bloom-threshold ЧИСЛО\n  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs map|hierarchy|palette,object|io|materials|scene|graphics,project|content|profiler|console  --defaults\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
+                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --walk    Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  [--shove Н·с] [--at СЕКУНДЫ]  Стенд манекена, толчок в грудь через 0,4 с\n    --render КАДР.png или --record КЛИП.mp4 [--duration СЕКУНДЫ]\n  --forest [--weir] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --record КЛИП.mp4 [--duration СЕКУНДЫ]  --live-bench КАДРЫ\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --sharpness ЧИСЛО  --contrast ЧИСЛО  --saturation ЧИСЛО\n  --temperature ЧИСЛО  --tint ЧИСЛО  --gamma ЧИСЛО  --lift ЧИСЛО  --highlights ЧИСЛО\n  --grain ЧИСЛО  --vignette ЧИСЛО  --occlusion ЧИСЛО  --bloom-threshold ЧИСЛО\n  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs map|hierarchy|palette,object|io|materials|scene|graphics,project|content|profiler|console  --defaults\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
@@ -225,6 +227,10 @@ fn main() -> Result<()> {
     let valley = xsource::wild::Config::from_scene(&scene).is_some();
     let animation = a.record.is_some() || a.live_frames > 0;
     let offscreen = animation || a.render.is_some() || a.frames > 0;
+    ensure!(
+        !a.weir || (valley && offscreen && !a.surge),
+        "Для --weir укажите долину и режим --live-bench, --bench, --render или --record без --surge"
+    );
     if animation {
         ensure!(
             a.frames == 0
