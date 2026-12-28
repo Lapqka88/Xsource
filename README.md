@@ -41,7 +41,9 @@ cargo run --release --locked --bin xsource
 
 Откройте поляну с меню через `cargo run --release --locked --bin xsource-player -- --sandbox --start meadow --menu`. **Esc** возвращает в игру. Для стрельбы без внешних ресурсов нажмите **F7**. С подключённым [Workshop](docs/guide.md#sandbox-14) откройте **F2**, выберите оружие, удерживайте **ПКМ** и меняйте кратность клавишей **O**. **Ё** или **F3** открывает консоль.
 
-Для [опыта с насыпью](docs/devlog/22-player.md#насыпь-в-русле) запустите Player с `--forest --start river --span 2048 --seed 731 --weir`. **F6** записывает грунт и воду активных участков, **F10** читает их из файла.
+#### Sandbox 1.4.1
+
+Запустите Player с `--forest --start river --span 2048 --seed 731 --weir`. Уровень выше насыпи растёт, вода переливается через гребень и [прорезает в нём проход](docs/devlog/23-river.md). **F6** записывает грунт и воду активных участков, **F10** читает их из файла. [Методика проверки](docs/simulation/testing.md#насыпь-и-течение) позволяет повторить опыт без видеокарты.
 
 ### Общая песочница и Range 2
 
@@ -131,6 +133,8 @@ cargo run --release --locked --bin xsource-player -- "$game" --level d1_trainsta
 ![Меню паузы Xsource Player на встроенной сцене «Док 07»](docs/images/player.png)
 
 ## Дневник разработки
+
+[23 · Промоина в насыпи](docs/devlog/23-river.md) — размыв грунта, перенос воды в порах и замеры на RTX 3080.
 
 [22 · Sandbox 1.4](docs/devlog/22-player.md) — главное меню, консоль, отдача, прицелы и течение вдали от игрока.
 
