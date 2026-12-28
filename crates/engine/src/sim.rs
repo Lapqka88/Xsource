@@ -733,11 +733,14 @@ impl Simulation {
         } else {
             settings.gravity
         };
+        let npcs = NpcWorld::with_collision(scene, Arc::clone(&collision));
+        let rigs = motion::candidates(scene, &npcs);
         let mut rigids = rigid::RigidWorld::new(
             scene,
             &collision,
-            !prop_ids.is_empty() || valley.is_some(),
+            !prop_ids.is_empty() || valley.is_some() || !rigs.is_empty(),
             gravity,
+            |id| rigs.contains_key(&id),
         );
         let coast = beach.map(|id| Box::new(Coast::new(id, scene, &mut rigids)));
         let wilderness = valley.and_then(|config| {
@@ -753,7 +756,8 @@ impl Simulation {
             .into_iter()
             .filter_map(|id| rigids.spawn(scene, id))
             .collect::<Vec<_>>();
-        let motions = motion::bind(scene, &props, &mut rigids.world);
+        let mut motions = motion::bind(scene, &props, &mut rigids.world);
+        motion::spawn_walkers(scene, rigs, &mut motions, &mut rigids.world);
         let mut sim = Self {
             clock: Default::default(),
             player_pos,
@@ -785,7 +789,7 @@ impl Simulation {
             next_level: None,
             change_landmark: None,
             arrival: false,
-            npcs: NpcWorld::with_collision(scene, collision),
+            npcs,
             active_goal: None,
             allow_cameras: !scene.has_staged_intro() || !scene.vcd_scenes.is_empty(),
             io: IoQueue::from_scene(scene),
@@ -1373,8 +1377,12 @@ impl Simulation {
         self.update_choreos(scene, dt);
         self.update_scripted_seqs(scene, dt);
         self.direct_actors();
+        self.walker_intents(scene);
         self.update_npcs(scene, dt);
-        self.update_anims(scene, dt);
+        self.walker_targets(scene, dt);
+        if !self.has_walkers() {
+            self.update_anims(scene, dt);
+        }
         self.update_audio_world(scene, dt);
         self.update_effects(dt);
 
@@ -3097,6 +3105,14 @@ impl Simulation {
             let finished = a.player.advance(dt, &skel);
             if !self.cinematic.seeking {
                 a.pose = a.player.sample_layers(&skel, &a.layers);
+                if let Some(actor) = self.motions.iter().find(|m| m.npc_id() == Some(a.entity)) {
+                    actor.skin(
+                        &self.rigids.world,
+                        &scene.entities[a.entity],
+                        &skel,
+                        &mut a.pose,
+                    );
+                }
                 let mesh = Arc::make_mut(mesh_arc);
                 let face = skel.face.as_ref().filter(|_| {
                     scene.entities.get(a.entity).is_some_and(|e| {

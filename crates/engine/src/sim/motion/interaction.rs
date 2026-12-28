@@ -64,21 +64,26 @@ impl Simulation {
         let parent = world.colliders[handle].parent()?;
         let body = &world.bodies[parent];
         let id = usize::try_from(body.user_data).ok()?.checked_sub(1)?;
-        let prop = &self.props[self.body_index(id)?];
         if !body.is_dynamic()
             || !body.is_enabled()
             || scene.entities.get(id)?.hidden
             || self.killed.contains(&id)
-            || prop.handle != parent
         {
             return None;
         }
         self.motions.iter().enumerate().find_map(|(actor, motion)| {
-            let part = motion.entities.iter().position(|&entity| entity == id)?;
+            // Preserve the normal use action (dialogue, following) on map NPCs.
+            if motion.npc_id().is_some()
+                && !super::is_lab(scene)
+                && scene.entities[id].property("xsource_active_ragdoll") != Some("1")
+            {
+                return None;
+            }
+            let part = motion.handles.iter().position(|&handle| handle == parent)?;
             Some(Hit {
                 actor,
                 part,
-                mass_kg: prop.mass_kg,
+                mass_kg: body.mass(),
                 direction,
             })
         })
@@ -99,6 +104,15 @@ impl Simulation {
         let id = parts[hit.part];
         let direction = (hit.direction * Vec3::new(1., 1., 0.7)).normalize();
         let strength: f32 = if strong { 185. } else { 42. };
+        let actor = &mut self.motions[hit.actor];
+        if actor.npc_id().is_some() {
+            return actor.strike(
+                &mut self.rigids.world,
+                direction * strength,
+                None,
+                Some(hit.part),
+            );
+        }
         if hit.part <= 1 {
             return self.apply_impulse(id, direction * strength);
         }

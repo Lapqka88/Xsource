@@ -2,42 +2,13 @@ mod sequence;
 use super::Args;
 use anyhow::{Context, Result};
 use std::{path::Path, time::Instant};
-use xsource::{
-    Scene,
-    sim::{FIXED_STEP, PlayerInput, Simulation, motion::CHEST},
-};
+use xsource::{Scene, sim::Simulation};
 use xsource_renderer::{Renderer, read_rgba8 as pixels};
-
-// One absolute timeline for seeking and recording. A seek past the impulse
-// must never schedule a second one relative to the start of the movie.
-fn advance(args: &Args, scene: &mut Scene, sim: &mut Simulation) -> Result<()> {
-    if sim.tick_count() == 24
-        && let Some(strength) = args.shove
-    {
-        let chest = sim
-            .motion_states()
-            .next()
-            .context("На стенде нет манекена")?
-            .entities[CHEST];
-        let impulse = xsource::Vec3::new(-1., 0.18, 0.).normalize() * strength;
-        anyhow::ensure!(
-            sim.apply_impulse(chest, impulse),
-            "Не удалось приложить импульс {strength} Н·с к груди манекена"
-        );
-    }
-    let input = PlayerInput {
-        yaw: sim.yaw,
-        pitch: sim.pitch,
-        ..Default::default()
-    };
-    sim.step(scene, input, FIXED_STEP);
-    Ok(())
-}
 
 pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
     let outdoor =
         xsource::coast::is_beach(scene) || xsource::wild::Config::from_scene(scene).is_some();
-    let simulation = if args.motion || outdoor {
+    let simulation = if args.motion.lab.is_some() || outdoor {
         let mut sim = Simulation::start(scene);
         if let Some(c) = sim.coast.as_mut() {
             c.take = args.take;
@@ -53,9 +24,7 @@ pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
                 );
             }
         }
-        for _ in 0..(args.at / FIXED_STEP).round() as u32 {
-            advance(args, scene, &mut sim)?;
-        }
+        args.motion.seek(scene, &mut sim, args.at)?;
         if args.take.is_some() && args.camera.is_none() {
             scene.camera = sim.camera(scene.camera.fov);
         }
@@ -181,33 +150,52 @@ pub fn save(d: &wgpu::Device, q: &wgpu::Queue, tex: &wgpu::Texture, path: &Path)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::motion_lab::{Lab, MotionArgs};
     use xsource::sim::motion::{Phase, test_scene};
 
     #[test]
     fn shove_uses_the_absolute_tick_even_after_seeking() -> Result<()> {
-        let args = Args {
-            motion: true,
+        let args = MotionArgs {
+            lab: Some(Lab::Mannequin),
             shove: Some(185.),
-            ..Default::default()
         };
         let mut scene = test_scene();
         let mut sim = Simulation::start(&scene);
         for _ in 0..24 {
-            advance(&args, &mut scene, &mut sim)?;
+            args.advance(&mut scene, &mut sim)?;
         }
         assert_eq!(sim.motion_states().next().unwrap().phase, Phase::Balancing);
-        advance(&args, &mut scene, &mut sim)?;
+        args.advance(&mut scene, &mut sim)?;
         assert_eq!(sim.motion_states().next().unwrap().phase, Phase::Bracing);
         // After the seek even an impulse that the solver would reject
         // must be ignored, including 24 ticks into the recording.
-        let after_seek = Args {
+        let after_seek = MotionArgs {
             shove: Some(f32::MAX),
             ..args
         };
         for _ in 0..26 {
-            advance(&after_seek, &mut scene, &mut sim)?;
+            after_seek.advance(&mut scene, &mut sim)?;
         }
         assert_eq!(sim.tick_count(), 51);
+        Ok(())
+    }
+
+    #[test]
+    fn walk_clip_waits_ninety_ticks_before_side_impact() -> Result<()> {
+        let args = MotionArgs {
+            lab: Some(Lab::Walk),
+            shove: Some(185.),
+        };
+        let mut scene = Lab::Walk.scene();
+        let mut sim = Simulation::start(&scene);
+        args.seek(&mut scene, &mut sim, 1.5)?;
+        assert_eq!(sim.tick_count(), 90);
+        let before = sim.motion_states().next().unwrap();
+        assert!(before.npc.is_some());
+        args.advance(&mut scene, &mut sim)?;
+        let after = sim.motion_states().next().unwrap();
+        assert!(after.velocity_mps.y > before.velocity_mps.y + 0.5);
+        assert_eq!(after.phase, Phase::Bracing);
         Ok(())
     }
 }

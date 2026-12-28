@@ -1,6 +1,6 @@
 //! Capture only the engine colour target. No desktop, overlays or screen grabs.
 //! The live benchmark intentionally excludes readback and video encoding.
-use super::{Args, Renderer, Scene, advance, pixels};
+use super::{Args, Renderer, Scene, pixels};
 use anyhow::{Context, Result, ensure};
 use std::{
     io::Write,
@@ -92,11 +92,16 @@ pub(super) fn run(
         } else {
             sim.render_camera(s.camera.fov)
         };
-        renderer.draw_interpolated(s, &cam, args.options, (!args.motion).then_some(sim))
+        renderer.draw_interpolated(
+            s,
+            &cam,
+            args.options,
+            args.motion.lab.is_none().then_some(sim),
+        )
     };
     for _ in 0..30 {
         if movie.is_none() {
-            advance(args, scene, &mut sim)?;
+            args.motion.advance(scene, &mut sim)?;
         }
         draw(&mut renderer, scene, &sim);
     }
@@ -109,8 +114,8 @@ pub(super) fn run(
             let frame = Instant::now();
             // A motion clip starts at the same completed tick as --render --at.
             // Live benchmarks always measure a full simulation step per frame.
-            if !args.motion || movie.is_none() || index > 0 {
-                advance(args, scene, &mut sim)?;
+            if args.motion.lab.is_none() || movie.is_none() || index > 0 {
+                args.motion.advance(scene, &mut sim)?;
                 simulation_ms += sim.frame_stats().simulation_ms;
             }
             draw(&mut renderer, scene, &sim);

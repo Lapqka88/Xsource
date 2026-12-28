@@ -165,7 +165,13 @@ impl RigidWorld {
         self.surfaces.0[entity] = material;
     }
 
-    pub fn new(scene: &Scene, collision: &CollisionIndex, has_bodies: bool, gravity: f32) -> Self {
+    pub fn new(
+        scene: &Scene,
+        collision: &CollisionIndex,
+        has_bodies: bool,
+        gravity: f32,
+        articulated: impl Fn(usize) -> bool,
+    ) -> Self {
         let mut result = Self::default();
         let world = &mut result.world;
         world.gravity = Vec3::NEG_Z * to_meters(gravity);
@@ -192,7 +198,11 @@ impl RigidWorld {
         }
         result.surfaces.0.resize(scene.entities.len(), None);
         for (i, e) in scene.entities.iter().enumerate() {
-            if e.mesh.is_none() || materials::is_body(e) || e.kind == Kind::Trigger {
+            if articulated(i)
+                || e.mesh.is_none()
+                || materials::is_body(e)
+                || e.kind == Kind::Trigger
+            {
                 continue;
             }
             if !e.solid

@@ -57,6 +57,7 @@ fn main() -> Result<()> {
             }
             if prior != Some(st.phase) || i == 23 || i + 1 == 6 * TICK_HZ {
                 let phase = match st.phase {
+                    Phase::Walking => "Ходьба",
                     Phase::Balancing => "Равновесие",
                     Phase::Staggering => "Шаг",
                     Phase::Bracing => "Защита",

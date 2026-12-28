@@ -5,6 +5,8 @@ mod audio_out;
 mod glass;
 #[path = "../graphics_device.rs"]
 mod graphics_device;
+#[path = "../motion_lab.rs"]
+mod motion_lab;
 #[path = "../pause.rs"]
 mod pause;
 #[path = "../play_hud.rs"]
@@ -35,7 +37,7 @@ mod terrain_args;
 #[derive(Clone)]
 struct Args {
     terrain: terrain_args::TerrainArgs,
-    motion: bool,
+    motion: motion_lab::MotionArgs,
     coast: bool,
     camp: bool,
     game: Option<xsource::sim::BeachGame>,
@@ -64,7 +66,7 @@ impl Default for Args {
     fn default() -> Self {
         Self {
             terrain: Default::default(),
-            motion: false,
+            motion: Default::default(),
             coast: false,
             camp: false,
             game: None,
@@ -99,7 +101,7 @@ fn parse_args() -> Result<Args> {
             iter.next()
                 .with_context(|| format!("{arg} требует значение"))
         };
-        if a.terrain.parse(&arg, &mut value)? {
+        if a.terrain.parse(&arg, &mut value)? || a.motion.parse(&arg, &mut value)? {
             continue;
         }
         if let Some(setting) = video::parse(&arg, &mut value)? {
@@ -107,7 +109,6 @@ fn parse_args() -> Result<Args> {
             continue;
         }
         match arg.as_str() {
-            "--motion" => a.motion = true,
             "--coast" => a.coast = true,
             "--camp" => {
                 a.coast = true;
@@ -162,7 +163,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --motion  Испытательный зал с активным манекеном\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --walk    Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -200,6 +201,10 @@ fn parse_args() -> Result<Args> {
         a.capture_time.is_none() || a.ui_capture.is_some(),
         "Для --at нужен --ui-capture"
     );
+    ensure!(
+        a.motion.shove.is_none() || (a.motion.lab.is_some() && a.capture_time.is_some()),
+        "Для --shove укажите --motion или --walk вместе с --ui-capture и --at"
+    );
     Ok(a)
 }
 
@@ -224,12 +229,12 @@ type LoadedProject = (Project, PathBuf);
 
 fn discover_initial(args: &Args) -> Result<(Option<LoadedProject>, Scene, usize, Vec<String>)> {
     let mut mounted_maps = Vec::new();
-    if args.motion {
+    if let Some(lab) = args.motion.lab {
         ensure!(
             !args.terrain.enabled && !args.coast && args.target.is_none() && args.level.is_none(),
-            "Для --motion не указывайте другой уровень или параметры генератора"
+            "Для --motion и --walk не указывайте другой уровень или параметры генератора"
         );
-        return Ok((None, xsource::sim::motion::test_scene(), 0, mounted_maps));
+        return Ok((None, lab.scene(), 0, mounted_maps));
     }
     if args.terrain.enabled {
         return Ok((
@@ -429,7 +434,7 @@ impl PlayerApp {
             .unwrap_or_default();
         let beach =
             xsource::coast::is_beach(&scene) || xsource::wild::Config::from_scene(&scene).is_some();
-        if args.motion {
+        if args.motion.lab.is_some() {
             // The player looks at the chest from eye level, unlike the lower studio camera.
             settings.fov = 49.;
         } else if project.is_none() && beach {
@@ -498,7 +503,11 @@ impl PlayerApp {
             sim.skip_cinematic(&mut scene);
         }
         if let Some(t) = args.capture_time {
-            sim.seek_preview(&mut scene, t);
+            if args.motion.lab.is_some() {
+                args.motion.seek(&mut scene, &mut sim, t)?;
+            } else {
+                sim.seek_preview(&mut scene, t);
+            }
         }
         renderer.resize_scaled([800, 600], options.upscale);
         renderer.upload(&scene)?;
@@ -805,6 +814,7 @@ impl eframe::App for PlayerApp {
                 input.crouch = i.modifiers.ctrl;
                 input.interact = i.key_pressed(Key::E);
                 play_hud::read_actions(i, &mut input);
+                play_hud::walk_controls(i, &self.scene, &mut self.sim);
                 input.toggle_noclip = i.key_pressed(Key::V);
             });
             self.skip_motion = false;

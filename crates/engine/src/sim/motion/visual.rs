@@ -469,7 +469,7 @@ fn floor_marks(mesh: &mut Mesh, white: u32, amber: u32, grey: u32) {
     }
 }
 
-fn wall_marks(mesh: &mut Mesh, origin: Vec3, right: Vec3, white: u32, amber: u32) {
+fn wall_marks(mesh: &mut Mesh, origin: Vec3, right: Vec3, white: u32, amber: u32, walk: bool) {
     let up = Vec3::Z;
     for y in [-4.5, -1.5, 1.5, 4.5] {
         let base = origin + right * y;
@@ -493,27 +493,39 @@ fn wall_marks(mesh: &mut Mesh, origin: Vec3, right: Vec3, white: u32, amber: u32
         }
     }
 
-    // Stencilled bay number 01.
+    // Stencilled bay number.
     let point = |x: f32, z: f32| origin + right * x + up * (z + 1.5);
     for (x, z, w, h) in [
         (-0.58, 0., 0.165, 0.86),
         (-0.02, 0., 0.165, 0.86),
         (-0.30, 0.429, 0.56, 0.164),
         (-0.30, -0.429, 0.56, 0.164),
-        (0.477, 0., 0.178, 1.022),
     ] {
         rectangle(mesh, point(x, z), right * w, up * h, white);
     }
-    quad(
-        mesh,
-        [
-            point(0.18, 0.17),
-            point(0.389, 0.312),
-            point(0.389, 0.511),
-            point(0.18, 0.369),
-        ],
-        white,
-    );
+    if walk {
+        for (x, z, w, h) in [
+            (0.518, 0.429, 0.66, 0.164),
+            (0.765, 0.215, 0.166, 0.43),
+            (0.518, 0., 0.66, 0.164),
+            (0.271, -0.215, 0.166, 0.43),
+            (0.518, -0.429, 0.66, 0.164),
+        ] {
+            rectangle(mesh, point(x, z), right * w, up * h, white);
+        }
+    } else {
+        rectangle(mesh, point(0.477, 0.), right * 0.178, up * 1.022, white);
+        quad(
+            mesh,
+            [
+                point(0.18, 0.17),
+                point(0.389, 0.312),
+                point(0.389, 0.511),
+                point(0.18, 0.369),
+            ],
+            white,
+        );
+    }
     for i in 0..6 {
         let x = i as f32 * 0.201 - 0.654;
         quad(
@@ -529,7 +541,7 @@ fn wall_marks(mesh: &mut Mesh, origin: Vec3, right: Vec3, white: u32, amber: u32
     }
 }
 
-pub(super) fn stage() -> Scene {
+pub(super) fn stage(walk: bool) -> Scene {
     let mut scene = Scene::new("Испытательный зал 01 • Активный манекен");
     let floor = finish(&mut scene, "Полимерный пол", 0x384652, 0.51, 0.1, 0.);
     let wall = finish(&mut scene, "Панели", 0x253442, 0.64, 0.07, 0.);
@@ -619,7 +631,7 @@ pub(super) fn stage() -> Scene {
                 false,
             );
         }
-        wall_marks(&mut paint, inward * (-5.996), right, white, amber);
+        wall_marks(&mut paint, inward * (-5.996), right, white, amber, walk);
     }
     let marks = attach(&mut scene, "Метровая шкала", paint);
     scene.entities.push(marks);

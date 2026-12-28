@@ -331,6 +331,12 @@ impl Simulation {
                 self.killed.insert(id);
                 scene.entities[id].hidden = true;
                 scene.entities[id].solid = false;
+            } else {
+                self.apply_impulse_at(
+                    id,
+                    dir * (damage * 1.35).min(160.),
+                    eye + dir * hit.distance,
+                );
             }
             return;
         }

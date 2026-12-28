@@ -1,0 +1,341 @@
+//! Adapter between navigation intent, solver bodies and the existing skin palette.
+use super::{
+    CHEST, Controller, FEET, Phase, SEGMENTS, actor, gait::Gait, link, retarget::Rig,
+    segment_shape, visual,
+};
+use crate::{
+    Entity, Kind, Mat4, Quat, Scene, Vec3,
+    anim::SkeletonData,
+    io::prop_bool,
+    npc::{NpcState, NpcWorld},
+    sim::{
+        STAND_EYE, Simulation,
+        units::{to_hammer, to_meters},
+    },
+};
+use rapier3d::prelude::*;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug)]
+pub(super) struct Walker {
+    rig: Rig,
+    pub(super) gait: Gait,
+    saved: Vec3,
+    suspended: bool,
+    route: Option<usize>,
+    pub(super) paused: bool,
+    pub(super) run: bool,
+}
+
+const ROUTE: [Vec3; 4] = [
+    Vec3::new(2.15, -0.5, 0.),
+    Vec3::new(2.15, 1.3, 0.),
+    Vec3::new(-2.15, 1.3, 0.),
+    Vec3::new(-2.15, -0.5, 0.),
+];
+
+/// One skinned NPC and a repeating navigation route. No walk cycle on disk.
+pub fn walk_scene() -> Scene {
+    let mut scene = visual::stage(true);
+    scene.name = "Испытательный зал 02 • Походка".into();
+    let id = actor::spawn(&mut scene, ROUTE[3], 0.);
+    scene.entities[id]
+        .properties
+        .push(("xsource_walk_route".into(), "1".into()));
+    let spawn = scene
+        .entities
+        .iter_mut()
+        .find(|e| e.kind == Kind::Spawn)
+        .unwrap();
+    spawn
+        .properties
+        .push(("xsource_motion_lab".into(), "1".into()));
+    spawn.pos = to_hammer(Vec3::new(0.35, -4.65, 0.03));
+    let mut cam = scene.camera;
+    cam.pos = spawn.pos + Vec3::Z * STAND_EYE;
+    cam.look_at(to_hammer(Vec3::new(-0.28, -0.5, 1.26)));
+    spawn.angles = Vec3::new(cam.pitch, cam.yaw, 0.);
+    scene.camera.pos = to_hammer(Vec3::new(0.75, -5.75, 1.28));
+    scene.camera.look_at(to_hammer(Vec3::new(0., 0., 0.93)));
+    scene.camera.fov = 33.;
+    scene
+}
+
+pub(in crate::sim) fn candidates(scene: &Scene, npcs: &NpcWorld) -> BTreeMap<usize, Rig> {
+    npcs.agents
+        .iter()
+        .filter_map(|a| {
+            let e = scene.entities.get(a.entity)?;
+            if a.stationary
+                || a.flying
+                || !prop_bool(e, "xsource_active_ragdoll", true)
+                || e.scale != Vec3::ONE
+                || e.angles.x.abs() > 1.
+                || e.angles.z.abs() > 1.
+                || !e.pos.is_finite()
+                || !e.angles.is_finite()
+                || e.pos.abs().max_element() > to_hammer(9000.)
+                || super::super::materials::is_body(e)
+            {
+                return None;
+            }
+            let mesh = scene.meshes.get(e.mesh?)?;
+            let skeleton = mesh.skeleton.as_ref()?;
+            if skeleton.vertices.len() != mesh.vertices.len() {
+                return None;
+            }
+            Some((a.entity, Rig::bind(skeleton)?))
+        })
+        .collect()
+}
+
+pub(in crate::sim) fn spawn_walkers(
+    scene: &Scene,
+    rigs: BTreeMap<usize, Rig>,
+    controllers: &mut Vec<Controller>,
+    world: &mut PhysicsWorld,
+) {
+    for (id, rig) in rigs {
+        let e = &scene.entities[id];
+        let facing = Quat::from_rotation_z(e.angles.y.to_radians());
+        let origin = to_meters(e.pos);
+        let tag = id as u128 + 1;
+        let handles = std::array::from_fn(|i| {
+            let l = link(i);
+            let body = RigidBodyBuilder::dynamic()
+                .pose(Pose::from_parts(origin + facing * l.center, facing))
+                .ccd_enabled(true)
+                .angular_damping(0.08)
+                .user_data(tag);
+            let shape = ColliderBuilder::new(segment_shape(i).0)
+                .mass(l.mass)
+                .friction(if FEET.contains(&i) { 1.1 } else { 0.56 })
+                .restitution(0.01)
+                .user_data(tag);
+            world.insert(body, shape).0
+        });
+        let mut actor = Controller::assemble(world, handles, [id; SEGMENTS], facing, origin);
+        actor.walker = Some(Box::new(Walker {
+            rig,
+            gait: Gait::default(),
+            saved: e.pos,
+            suspended: false,
+            route: prop_bool(e, "xsource_walk_route", false).then_some(0),
+            paused: false,
+            run: false,
+        }));
+        controllers.push(actor);
+    }
+}
+
+impl Controller {
+    pub(in crate::sim) fn npc_id(&self) -> Option<usize> {
+        self.walker.as_ref().map(|_| self.entities[0])
+    }
+    pub(in crate::sim) fn skin(
+        &self,
+        world: &PhysicsWorld,
+        e: &Entity,
+        skeleton: &SkeletonData,
+        pose: &mut [Mat4],
+    ) {
+        let Some(w) = &self.walker else { return };
+        if w.suspended {
+            return;
+        }
+        let inv = e.transform().inverse();
+        let segments = self.handles.map(|h| {
+            let b = &world.bodies[h];
+            inv * Mat4::from_rotation_translation(*b.rotation(), to_hammer(b.translation()))
+        });
+        w.rig.apply(skeleton, pose, &segments);
+    }
+    pub(in crate::sim) fn strike(
+        &mut self,
+        world: &mut PhysicsWorld,
+        impulse: Vec3,
+        point: Option<Vec3>,
+        part: Option<usize>,
+    ) -> bool {
+        if !impulse.is_finite()
+            || impulse.length() > 1100.
+            || point.is_some_and(|p| !p.is_finite())
+            || !world.bodies[self.handles[0]].is_enabled()
+        {
+            return false;
+        }
+        let i = part
+            .or_else(|| {
+                point.map(|p| {
+                    self.handles
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| {
+                            let d = |h: RigidBodyHandle| {
+                                world.bodies[h].center_of_mass().distance_squared(p)
+                            };
+                            d(**a).total_cmp(&d(**b))
+                        })
+                        .unwrap()
+                        .0
+                })
+            })
+            .unwrap_or(CHEST);
+        let trunk = if matches!(i,0|6..=8|12..=14) {
+            0
+        } else {
+            CHEST
+        };
+        let weight = if i == trunk { 0. } else { 0.36 };
+        let hit = &world.bodies[self.handles[i]];
+        let local = (impulse * weight).clamp_length_max(hit.mass() * 22.);
+        let rest = impulse - local;
+        let body = &world.bodies[self.handles[trunk]];
+        if (body.linvel() + rest / body.mass()).length() > 60.
+            || (hit.linvel() + local / hit.mass()).length() > 60.
+        {
+            return false;
+        }
+        world.bodies[self.handles[i]].apply_impulse(local, true);
+        world.bodies[self.handles[trunk]].apply_impulse(rest, true);
+        self.impact += impulse;
+        true
+    }
+
+    // Only re-seat on a map teleport or when returning control from a scripted scene.
+    fn rebind(&mut self, world: &mut PhysicsWorld, e: &Entity) {
+        self.origin = to_meters(e.pos);
+        self.facing = Quat::from_rotation_z(e.angles.y.to_radians());
+        self.impact = Vec3::ZERO;
+        self.unsupported = 0.;
+        self.enter(Phase::Balancing);
+        for (i, &h) in self.handles.iter().enumerate() {
+            let b = &mut world.bodies[h];
+            b.set_position(
+                Pose::from_parts(self.origin + self.facing * link(i).center, self.facing),
+                true,
+            );
+            b.set_linvel(Vec3::ZERO, true);
+            b.set_angvel(Vec3::ZERO, true);
+        }
+        self.walker.as_mut().unwrap().gait.stop();
+    }
+}
+
+impl Simulation {
+    pub(in crate::sim) fn has_walkers(&self) -> bool {
+        self.motions.iter().any(|a| a.walker.is_some())
+    }
+
+    /// Pause or resume automatic waypoints in the walking lab.
+    pub fn toggle_walk(&mut self) {
+        for w in self.motions.iter_mut().filter_map(|a| a.walker.as_mut()) {
+            if w.route.is_some() {
+                w.paused = !w.paused;
+            }
+        }
+    }
+    pub fn toggle_run(&mut self) {
+        for w in self.motions.iter_mut().filter_map(|a| a.walker.as_mut()) {
+            if w.route.is_some() {
+                w.run = !w.run;
+            }
+        }
+    }
+
+    pub(in crate::sim) fn walker_intents(&mut self, scene: &Scene) {
+        for actor in &mut self.motions {
+            let Some(id) = actor.npc_id() else { continue };
+            let Some(agent) = self.npcs.agent_mut(id) else {
+                continue;
+            };
+            let e = &scene.entities[id];
+            let suspended = self.killed.contains(&id)
+                || e.hidden
+                || agent.scripting
+                || matches!(agent.state, NpcState::Scripted);
+            let world = &mut self.rigids.world;
+            let returning = actor.walker.as_ref().unwrap().suspended;
+            if suspended != returning {
+                for h in actor.handles {
+                    world.bodies[h].set_enabled(!suspended);
+                }
+            }
+            if !suspended
+                && (returning
+                    || e.pos.distance(actor.walker.as_ref().unwrap().saved) > to_hammer(0.5))
+            {
+                actor.rebind(world, e);
+            }
+            let w = actor.walker.as_mut().unwrap();
+            w.suspended = suspended;
+            agent.recovering =
+                !suspended && !matches!(actor.phase, Phase::Balancing | Phase::Walking);
+            if suspended || agent.recovering {
+                continue;
+            }
+            w.saved = e.pos;
+            if let Some(n) = &mut w.route {
+                if w.paused {
+                    agent.set_state(NpcState::Idle);
+                    continue;
+                }
+                if to_meters(e.pos).truncate().distance(ROUTE[*n].truncate()) < 0.29 {
+                    *n = (*n + 1) % ROUTE.len();
+                }
+                let goal = to_hammer(ROUTE[*n]);
+                let current = match &agent.state {
+                    NpcState::WalkTo { dest, .. } if !w.run => Some(*dest),
+                    NpcState::RunTo { dest, .. } if w.run => Some(*dest),
+                    _ => None,
+                };
+                if current != Some(goal) {
+                    self.npcs.command_move_to(scene, id, goal, w.run);
+                }
+            }
+        }
+    }
+
+    pub(in crate::sim) fn walker_targets(&mut self, scene: &mut Scene, dt: f32) {
+        for a in &mut self.motions {
+            let Some(w) = a.walker.as_mut() else { continue };
+            if w.suspended {
+                continue;
+            }
+            let e = &mut scene.entities[a.entities[0]];
+            // Navigation provides a requested movement only. The actual entity
+            // follows the solved pelvis, so the path cannot advance on a fall.
+            let delta = to_meters(e.pos - w.saved).with_z(0.);
+            let active = matches!(a.phase, Phase::Balancing | Phase::Walking);
+            let run = self
+                .npcs
+                .agent(a.entities[0])
+                .is_some_and(|x| x.desired_anim == crate::npc::NpcAnimIntent::Run);
+            w.gait.request = if active && !w.paused {
+                (delta / dt).clamp_length_max(if run { 1.85 } else { 1.38 })
+            } else {
+                Vec3::ZERO
+            };
+            w.gait.look = if w.paused {
+                (a.facing * Vec3::X).truncate().to_angle()
+            } else {
+                e.angles.y.to_radians()
+            };
+            e.pos = w.saved;
+        }
+    }
+    pub(in crate::sim) fn sync_walkers(&mut self, scene: &mut Scene) {
+        for a in &mut self.motions {
+            let Some(w) = a.walker.as_mut() else { continue };
+            if w.suspended {
+                continue;
+            }
+            let e = &mut scene.entities[a.entities[0]];
+            let pelvis = self.rigids.world.bodies[a.handles[0]].translation();
+            let p = pelvis.with_z(a.origin.z.min(pelvis.z));
+            e.pos = to_hammer(p);
+            e.angles = Vec3::Y * (a.facing * Vec3::X).truncate().to_angle().to_degrees();
+            w.saved = e.pos;
+        }
+    }
+}

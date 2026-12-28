@@ -78,6 +78,11 @@ impl Controller {
         let (center_m, velocity_mps) = self.centroid(world)?;
         Some(MotionState {
             entities: self.entities,
+            npc: self.npc_id(),
+            steps: self.walker.as_ref().map_or(0, |w| w.gait.steps),
+            feet_m: FEET.map(|i| world.bodies[self.handles[i]].translation()),
+            running: self.walker.as_ref().is_some_and(|w| w.run),
+            paused: self.walker.as_ref().is_some_and(|w| w.paused),
             phase: self.phase,
             phase_seconds: self.elapsed,
             center_m,
@@ -104,7 +109,12 @@ impl Controller {
             .any(|(_, c)| c.parent().is_none_or(|h| !self.handles.contains(&h)))
     }
 
-    fn enter(&mut self, phase: Phase) {
+    pub(super) fn enter(&mut self, phase: Phase) {
+        if self.phase == Phase::Walking
+            && let Some(w) = &mut self.walker
+        {
+            w.gait.stop();
+        }
         self.phase = phase;
         self.elapsed = 0.;
         self.settled = 0.;
@@ -133,14 +143,15 @@ impl Controller {
         let height = pelvis.z - self.origin.z;
         let falling = self.unsupported > 0.11 || up < 0.58 || height < 0.57;
         let horizontal = velocity.with_z(0.);
+        let deviation = horizontal - self.walker.as_ref().map_or(Vec3::ZERO, |w| w.gait.velocity);
         let push = hit.with_z(0.);
         let recover = self.phase == Phase::Recovering;
         if matches!(
             self.phase,
-            Phase::Balancing | Phase::Staggering | Phase::Recovering
+            Phase::Balancing | Phase::Walking | Phase::Staggering | Phase::Recovering
         ) {
             if push.length() > 105.
-                || (!recover && (falling || horizontal.length() > 1.65))
+                || (!recover && (falling || deviation.length() > 1.65))
                 || (recover && self.unsupported > 0.2)
             {
                 self.direction = (push + horizontal * 20.).normalize_or_zero();
@@ -193,6 +204,9 @@ impl Controller {
             }
             Phase::Recovering if self.elapsed > 3.2 => self.enter(Phase::Fallen),
             _ => {}
+        }
+        if matches!(self.phase, Phase::Balancing | Phase::Walking) && self.walker.is_some() {
+            self.walk(world, dt, contacts.feet);
         }
         self.muscles(world, contacts.floor.is_some(), dt);
     }

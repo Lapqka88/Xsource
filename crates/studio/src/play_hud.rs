@@ -330,6 +330,19 @@ fn wild_hud(p: &Painter, view: Rect, sim: &Simulation, w: &xsource::sim::Wildern
     }
 }
 
+pub fn walk_controls(i: &egui::InputState, scene: &Scene, sim: &mut Simulation) {
+    if (i.key_pressed(egui::Key::T) || i.key_pressed(egui::Key::G))
+        && xsource::sim::motion::is_lab(scene)
+    {
+        if i.key_pressed(egui::Key::T) {
+            sim.toggle_walk();
+        }
+        if i.key_pressed(egui::Key::G) {
+            sim.toggle_run();
+        }
+    }
+}
+
 fn motion_hud(
     p: &Painter,
     view: Rect,
@@ -340,7 +353,10 @@ fn motion_hud(
     use xsource::sim::motion::Phase;
     let (label, tint) = match state.phase {
         Phase::Balancing => ("Равновесие", VITAL),
+        Phase::Walking if state.running => ("Быстрый шаг", ACCENT),
+        Phase::Walking => ("Ходьба", VITAL),
         Phase::Staggering => ("Шаг для опоры", ACCENT),
+        Phase::Bracing if state.npc.is_some() => ("Защита", Color32::from_rgb(255, 195, 84)),
         Phase::Bracing => ("Защита при падении", Color32::from_rgb(255, 195, 84)),
         Phase::Fallen => ("На полу", CRITICAL),
         Phase::Recovering => ("Подъём", ACCENT),
@@ -394,7 +410,32 @@ fn motion_hud(
         FontId::proportional(13.),
         TEXT_PRIMARY,
     );
-    let action = prompt.unwrap_or("Наведите прицел на манекен");
+    if state.npc.is_some() {
+        p.text(
+            egui::pos2(panel.right() - 13., at.y),
+            Align2::RIGHT_CENTER,
+            format!("{} шаг.", state.steps),
+            FontId::proportional(12.),
+            TEXT_PRIMARY,
+        );
+        let mode = if state.paused { "идти" } else { "стоп" };
+        let speed = if state.running {
+            "медленнее"
+        } else {
+            "быстрее"
+        };
+        draw_badge_centered(
+            p,
+            view.center_top() + egui::vec2(0., if wide { 34. } else { 67. }),
+            &format!("T — {mode}       G — {speed}"),
+            BORDER_HUD,
+        );
+    }
+    let action = prompt.unwrap_or(if state.npc.is_some() {
+        "Наведите прицел на персонажа"
+    } else {
+        "Наведите прицел на манекен"
+    });
     draw_badge_centered(
         p,
         view.center_bottom() - egui::vec2(0., 36.),

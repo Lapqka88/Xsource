@@ -16,6 +16,7 @@ pub enum Source {
     Camp,
     Forest,
     Motion,
+    Walk,
     Local,
     Copy,
 }
@@ -32,7 +33,7 @@ pub enum Layout {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Open {
-    /// Встроенная сцена (включая стенд активного манекена motion), локальный файл из --scene или сохранённая копия.
+    /// Встроенная сцена (включая стенды motion и walk), локальный файл из --scene или сохранённая копия.
     pub source: Source,
     /// Номер из scene_save, только для copy.
     pub copy_id: Option<u32>,
@@ -128,6 +129,8 @@ pub enum Action {
     Jump,
     Interact,
     StrongShove,
+    ToggleWalk,
+    ToggleRun,
     Grab,
     Scoop,
     Release,
@@ -156,7 +159,7 @@ pub struct Step {
     pub yaw_deg: Option<f32>,
     #[schemars(range(min = -89.9, max = 89.9))]
     pub pitch_deg: Option<f32>,
-    /// На стенде motion наведитесь на манекен и выберите interact для толчка или strong_shove для сильного толчка.
+    /// На стендах motion и walk наведитесь на персонажа и выберите interact для толчка или strong_shove для сильного толчка. На walk доступны toggle_walk и toggle_run.
     /// Волна surge доступна на пляже и в активной области воды.
     #[serde(default)]
     pub action: Action,

@@ -557,6 +557,7 @@ pub struct NpcAgent {
     pub police_warn_cooldown: f32,
     pub chase_attack_cooldown: f32,
     pub scripting: bool,
+    pub(crate) recovering: bool,
     pub target_entity: Option<usize>,
     pub contexts: Vec<(String, String)>,
     pub desired_anim: NpcAnimIntent,
@@ -642,6 +643,7 @@ impl NpcAgent {
             police_warn_cooldown: 0.0,
             chase_attack_cooldown: 0.0,
             scripting: false,
+            recovering: false,
             target_entity: None,
             contexts: Vec::new(),
             desired_anim: NpcAnimIntent::Idle,
@@ -1581,6 +1583,12 @@ impl NpcWorld {
             self.agents[idx].chase_attack_cooldown =
                 (self.agents[idx].chase_attack_cooldown - dt).max(0.0);
 
+            if self.agents[idx].recovering {
+                // Keep the waypoint while physics owns the actor. A fall is not
+                // a failed attempt at reaching the navigation goal.
+                self.agents[idx].stuck_timer = 0.;
+                continue;
+            }
             if self.agents[idx].scripting || matches!(self.agents[idx].state, NpcState::Scripted) {
                 self.agents[idx].combat.reset();
                 self.agents[idx].desired_anim = NpcAnimIntent::Scripted;

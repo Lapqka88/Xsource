@@ -116,6 +116,7 @@ impl Session {
             let motion: Vec<_> = p.motion_states().take(16).map(|state| {
                 let phase = match state.phase {
                     motion::Phase::Balancing => "balancing",
+                    motion::Phase::Walking => "walking",
                     motion::Phase::Staggering => "staggering",
                     motion::Phase::Bracing => "bracing",
                     motion::Phase::Fallen => "fallen",
@@ -124,7 +125,8 @@ impl Session {
                 json!({
                     "entities": state.entities, "phase": phase, "phase_s": state.phase_seconds,
                     "center_m": state.center_m, "velocity_m_s": state.velocity_mps,
-                    "supported_feet": state.supported_feet
+                    "supported_feet": state.supported_feet, "feet_m":state.feet_m,
+                    "npc":state.npc,"steps":state.steps,"paused":state.paused,"running":state.running
                 })
             }).collect();
             let forest = p.wilderness.as_deref().map(|w| json!({
@@ -176,6 +178,7 @@ impl Session {
             Source::Beach => coast::beach(),
             Source::Camp => coast::camp(),
             Source::Motion => motion::test_scene(),
+            Source::Walk => motion::walk_scene(),
             Source::Local => xsource::import::load(
                 self.settings
                     .local
@@ -213,7 +216,7 @@ impl Session {
         }
         self.history.clear();
         self.edit = s;
-        self.motion_lab = matches!(o.source, Source::Motion);
+        self.motion_lab = matches!(o.source, Source::Motion | Source::Walk);
         Ok(CallToolResult::structured(self.info()))
     }
 

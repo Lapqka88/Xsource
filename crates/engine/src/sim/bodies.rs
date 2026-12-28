@@ -145,6 +145,10 @@ impl Simulation {
     }
 
     fn impulse(&mut self, entity: usize, impulse_ns: Vec3, point_m: Option<Vec3>) -> bool {
+        if let Some(actor) = self.motions.iter_mut().find(|a| a.npc_id() == Some(entity)) {
+            return !self.killed.contains(&entity)
+                && actor.strike(&mut self.rigids.world, impulse_ns, point_m, None);
+        }
         let Some(i) = self.body_index(entity) else {
             return false;
         };
@@ -264,7 +268,10 @@ impl Simulation {
             w.sync_shore(&mut self.rigids);
             self.clock.stats.ground_ms += start.elapsed().as_secs_f64() * 1000.;
         }
-        if self.props.is_empty() && self.wilderness.as_ref().is_none_or(|w| !w.simulating()) {
+        if self.motions.is_empty()
+            && self.props.is_empty()
+            && self.wilderness.as_ref().is_none_or(|w| !w.simulating())
+        {
             self.update_beach(dt);
             return;
         }
@@ -310,6 +317,10 @@ impl Simulation {
         if let Some(w) = &mut self.wilderness {
             w.press_shore(&mut self.rigids, dt);
             w.sync(&mut self.rigids);
+        }
+        if self.has_walkers() {
+            self.sync_walkers(scene);
+            self.update_anims(scene, dt);
         }
         self.clock.stats.bodies_ms += start.elapsed().as_secs_f64() * 1000.;
         self.update_beach(dt);

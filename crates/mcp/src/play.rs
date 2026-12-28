@@ -24,10 +24,21 @@ impl Session {
         let pitch = step.pitch_deg.map(pitch).transpose()?;
         let action = step.action;
         let strong_shove = matches!(action, Action::StrongShove);
-        if strong_shove {
+        let toggle = matches!(action, Action::ToggleWalk | Action::ToggleRun);
+        if toggle {
+            ensure!(
+                self.motion_lab
+                    && self
+                        .edit
+                        .entities
+                        .iter()
+                        .any(|e| e.property("xsource_walk_route") == Some("1")),
+                "Для управления ходьбой откройте walk"
+            );
+        } else if strong_shove {
             ensure!(
                 self.motion_lab,
-                "Сильный толчок доступен только на стенде motion"
+                "Сильный толчок доступен на стендах motion и walk"
             );
         } else if !matches!(action, Action::None | Action::Jump | Action::Interact) {
             ensure!(
@@ -41,6 +52,11 @@ impl Session {
             sim: Simulation::start(&self.edit),
         });
         let sim = &mut game.sim;
+        match action {
+            Action::ToggleWalk => sim.toggle_walk(),
+            Action::ToggleRun => sim.toggle_run(),
+            _ => {}
+        }
         if matches!(action, Action::Surge) {
             let wave = sim.coast.as_mut().is_some_and(|c| c.water.trigger_surge())
                 || sim.wilderness.as_mut().is_some_and(|w| w.surge());

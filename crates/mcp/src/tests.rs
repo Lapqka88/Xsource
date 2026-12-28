@@ -209,3 +209,25 @@ fn shore_probe_distinguishes_local_solver_and_far_field() {
     assert!(s.step(args(json!({"action":"surge","ticks":1}))).is_err());
     assert_eq!(s.info()["simulation"]["ticks"], 3);
 }
+
+#[test]
+fn walk_lab_reports_steps_and_only_toggles_the_lab_route() {
+    let mut s = session();
+    let pause = || args::<Step>(json!({"action":"toggle_walk","ticks":1}));
+    assert!(s.step(pause()).is_err());
+    s.open(args(json!({"source":"walk"}))).unwrap();
+    s.step(args(json!({"ticks":90}))).unwrap();
+    let info = s.info();
+    let m = &info["simulation"]["motion"][0];
+    assert!(m["npc"].is_number() && m["steps"].as_u64().unwrap() >= 2);
+    assert_eq!(m["phase"], "walking");
+    assert_eq!(m["feet_m"].as_array().unwrap().len(), 2);
+    s.step(pause()).unwrap();
+    assert_eq!(s.info()["simulation"]["motion"][0]["paused"], true);
+    s.step(args(json!({"action":"toggle_run","ticks":1})))
+        .unwrap();
+    assert_eq!(s.info()["simulation"]["motion"][0]["running"], true);
+    s.stop().unwrap();
+    s.open(args(json!({"source":"motion"}))).unwrap();
+    assert!(s.step(pause()).is_err());
+}

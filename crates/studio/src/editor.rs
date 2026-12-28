@@ -331,6 +331,12 @@ impl StudioApp {
         }
         if args.play {
             app.toggle_play(&cc.egui_ctx);
+            if args.motion.lab.is_some()
+                && args.ui_capture.is_some()
+                && let Some(sim) = app.sim.as_mut()
+            {
+                args.motion.seek(&mut app.scene, sim, args.at)?;
+            }
             if args.surge
                 && let Some(w) = app.sim.as_mut().and_then(|s| s.wilderness.as_mut())
             {
@@ -1329,8 +1335,14 @@ impl StudioApp {
     }
 
     fn update_play(&mut self, ctx: &egui::Context, dt: f32) {
-        if self.sim.as_ref().is_some_and(|s| s.health <= 0.)
-            && ctx.input(|i| i.key_pressed(Key::Enter))
+        if self.ui_capture.is_some() && xsource::sim::motion::is_lab(&self.scene) {
+            return;
+        }
+        if (self.sim.as_ref().is_some_and(|s| s.health <= 0.)
+            && ctx.input(|i| i.key_pressed(Key::Enter)))
+            || (!self.play_tools
+                && ctx.input(|i| i.key_pressed(Key::R))
+                && xsource::sim::motion::is_lab(&self.scene))
         {
             self.stop_play(ctx);
             self.start_play(ctx, None);
@@ -1381,6 +1393,7 @@ impl StudioApp {
             input.crouch = i.modifiers.ctrl;
             input.interact = i.key_pressed(Key::E);
             crate::play_hud::read_actions(i, &mut input);
+            crate::play_hud::walk_controls(i, &self.scene, sim);
             input.toggle_noclip = i.key_pressed(Key::V);
             if i.key_pressed(Key::F) {
                 self.options.flashlight = !self.options.flashlight;

@@ -1,6 +1,12 @@
 //! Active articulated bodies. The scene stores ordinary physics props with group
 //! and segment IDs. Joints and feedback state belong to each Simulation.
+mod actor;
 mod control;
+mod gait;
+mod retarget;
+mod walker;
+pub use walker::walk_scene;
+pub(super) use walker::{candidates, spawn_walkers};
 mod interaction;
 mod muscles;
 mod visual;
@@ -19,6 +25,7 @@ pub const FEET: [usize; 2] = [8, 14];
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
     Balancing,
+    Walking,
     Staggering,
     Bracing,
     Fallen,
@@ -28,7 +35,14 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug)]
 pub struct MotionState {
     /// Pelvis, chest, head, then left and right upper arm, forearm, hand, thigh, shin, foot.
+    /// For a skinned character all slots identify the same scene entity.
     pub entities: [usize; SEGMENTS],
+    pub npc: Option<usize>,
+    /// Confirmed footfalls, excluding the initial stance.
+    pub steps: u32,
+    pub feet_m: [Vec3; 2],
+    pub running: bool,
+    pub paused: bool,
     pub phase: Phase,
     pub phase_seconds: f32,
     pub center_m: Vec3,
@@ -51,6 +65,7 @@ pub(super) struct Controller {
     step: Vec3,
     lead: usize,
     origin: Vec3,
+    walker: Option<Box<walker::Walker>>,
 }
 
 impl Simulation {
@@ -62,7 +77,7 @@ impl Simulation {
 }
 
 pub fn test_scene() -> Scene {
-    let mut scene = visual::stage();
+    let mut scene = visual::stage(false);
     if let Some(spawn) = scene.entities.iter_mut().find(|e| e.kind == Kind::Spawn) {
         spawn
             .properties
@@ -259,9 +274,12 @@ fn segment(e: &Entity) -> Option<usize> {
 
 pub(super) fn shape(e: &Entity) -> Option<(SharedShape, ColliderKind)> {
     group(e)?;
-    let i = segment(e)?;
+    Some(segment_shape(segment(e)?))
+}
+
+fn segment_shape(i: usize) -> (SharedShape, ColliderKind) {
     let half = link(i).size * 0.5;
-    Some(if matches!(i, 0 | 1 | 8 | 14) {
+    if matches!(i, 0 | 1 | 8 | 14) {
         let radius = if FEET.contains(&i) { 0.012 } else { 0.047 };
         let h = half - Vec3::splat(radius);
         (
@@ -271,7 +289,7 @@ pub(super) fn shape(e: &Entity) -> Option<(SharedShape, ColliderKind)> {
     } else {
         let r = half.x.min(half.y);
         (SharedShape::capsule_z(half.z - r, r), ColliderKind::Capsule)
-    })
+    }
 }
 
 const AXES: [JointAxis; 3] = [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ];
@@ -321,50 +339,65 @@ pub(super) fn bind(scene: &Scene, props: &[PropBody], world: &mut PhysicsWorld) 
                     return None;
                 }
             }
-            for h in handles {
-                world.bodies[h].set_additional_solver_iterations(6);
-            }
-            let joints = std::array::from_fn(|j| {
-                let i = j + 1;
-                let spec = link(i);
-                let mut mask = JointAxesMask::LOCKED_SPHERICAL_AXES;
-                for (bounds, axis) in spec.limits.iter().zip([
-                    JointAxesMask::ANG_X,
-                    JointAxesMask::ANG_Y,
-                    JointAxesMask::ANG_Z,
-                ]) {
-                    if bounds[0] == bounds[1] {
-                        mask |= axis;
-                    }
-                }
-                let mut joint = GenericJointBuilder::new(mask)
-                    .local_anchor1(spec.pivot - link(spec.parent).center)
-                    .local_anchor2(spec.pivot - spec.center)
-                    .contacts_enabled(false);
-                for (bounds, axis) in spec.limits.into_iter().zip(AXES) {
-                    if bounds[0] != bounds[1] {
-                        joint = joint.limits(axis, bounds);
-                    }
-                }
-                world
-                    .impulse_joints
-                    .insert(handles[spec.parent], handles[i], joint, true)
-            });
-            Some(Controller {
-                entities,
-                handles,
-                joints,
-                facing,
-                origin,
-                phase: Phase::Balancing,
-                elapsed: 0.,
-                settled: 0.,
-                unsupported: 0.,
-                direction: Vec3::ZERO,
-                impact: Vec3::ZERO,
-                lead: 0,
-                step: Vec3::ZERO,
-            })
+            Some(Controller::assemble(
+                world, handles, entities, facing, origin,
+            ))
         })
         .collect()
+}
+
+impl Controller {
+    fn assemble(
+        world: &mut PhysicsWorld,
+        handles: [RigidBodyHandle; SEGMENTS],
+        entities: [usize; SEGMENTS],
+        facing: Quat,
+        origin: Vec3,
+    ) -> Self {
+        for h in handles {
+            world.bodies[h].set_additional_solver_iterations(6);
+        }
+        let joints = std::array::from_fn(|j| {
+            let i = j + 1;
+            let spec = link(i);
+            let mut mask = JointAxesMask::LOCKED_SPHERICAL_AXES;
+            for (bounds, axis) in spec.limits.iter().zip([
+                JointAxesMask::ANG_X,
+                JointAxesMask::ANG_Y,
+                JointAxesMask::ANG_Z,
+            ]) {
+                if bounds[0] == bounds[1] {
+                    mask |= axis;
+                }
+            }
+            let mut joint = GenericJointBuilder::new(mask)
+                .local_anchor1(spec.pivot - link(spec.parent).center)
+                .local_anchor2(spec.pivot - spec.center)
+                .contacts_enabled(false);
+            for (bounds, axis) in spec.limits.into_iter().zip(AXES) {
+                if bounds[0] != bounds[1] {
+                    joint = joint.limits(axis, bounds);
+                }
+            }
+            world
+                .impulse_joints
+                .insert(handles[spec.parent], handles[i], joint, true)
+        });
+        Self {
+            walker: None,
+            entities,
+            handles,
+            joints,
+            facing,
+            origin,
+            phase: Phase::Balancing,
+            elapsed: 0.,
+            settled: 0.,
+            unsupported: 0.,
+            direction: Vec3::ZERO,
+            impact: Vec3::ZERO,
+            lead: 0,
+            step: Vec3::ZERO,
+        }
+    }
 }

@@ -1,0 +1,266 @@
+//! Bridge between the fifteen rigid links and the model-space skin palette.
+//! The original bind transforms belong to the asset and never change.
+use super::{CHEST, FEET, HEAD, PELVIS, SEGMENTS, link};
+use crate::{Mat4, Quat, Vec3, anim::SkeletonData, sim::units::to_hammer};
+
+#[derive(Clone, Debug)]
+pub(in crate::sim) struct Rig {
+    bone: [usize; SEGMENTS],
+    // Nearest driven ancestor, including the bone itself.
+    driver: Vec<Option<usize>>,
+    pivot: [Vec3; SEGMENTS],
+    align: [Quat; SEGMENTS],
+}
+
+fn limb(name: &str) -> Option<usize> {
+    Some(match name {
+        "upperarm" | "arm" | "armupper" => 3,
+        "forearm" | "lowerarm" | "armlower" => 4,
+        "hand" | "wrist" => 5,
+        "thigh" | "upleg" | "upperleg" | "legupper" => 6,
+        "calf" | "shin" | "leg" | "lowerleg" | "leglower" => 7,
+        "foot" | "ankle" => 8,
+        _ => return None,
+    })
+}
+
+fn part(name: &str) -> Option<usize> {
+    // Match whole names. For instance, L_Hand must not pick up a hand helper.
+    let mut key = name.rsplit([':', '|']).next()?.to_ascii_lowercase();
+    key.retain(|c| c.is_ascii_alphanumeric());
+    // ValveBiped wrists are twist helpers on the forearm. The same
+    // skeleton already has separate Hand joints, often much earlier.
+    if key.starts_with("valvebiped") && key.ends_with("wrist") {
+        return None;
+    }
+    let mut stem = key.as_str();
+    for prefix in ["valvebiped", "mixamorig", "bip001", "bip01"] {
+        stem = stem.strip_prefix(prefix).unwrap_or(stem);
+    }
+    match stem {
+        "pelvis" | "hips" | "hip" => return Some(PELVIS),
+        "chest" | "upperchest" | "thorax" => return Some(CHEST),
+        "head" | "head1" | "head01" => return Some(HEAD),
+        _ => {}
+    }
+    if let Some(level) = stem.strip_prefix("spine")
+        && (level.is_empty() || level.parse::<u8>().is_ok())
+    {
+        return Some(CHEST);
+    }
+    for (side, offset) in [("left", 0), ("right", 6), ("l", 0), ("r", 6)] {
+        if let Some(base) = stem
+            .strip_prefix(side)
+            .and_then(limb)
+            .or_else(|| stem.strip_suffix(side).and_then(limb))
+        {
+            return Some(base + offset);
+        }
+    }
+    None
+}
+
+fn valid_transform(m: &Mat4) -> bool {
+    m.is_finite()
+        && m.x_axis.w.abs() < 1e-4
+        && m.y_axis.w.abs() < 1e-4
+        && m.z_axis.w.abs() < 1e-4
+        && (m.w_axis.w - 1.).abs() < 1e-4
+        && (0.001..1000.).contains(&m.determinant().abs())
+}
+
+impl Rig {
+    pub(super) fn bind(skeleton: &SkeletonData) -> Option<Self> {
+        // The skin vertex format uses u8 bone indices. Validate in hierarchy
+        // order so malformed assets cannot produce cycles or ambiguous limbs.
+        if !(SEGMENTS..=256).contains(&skeleton.bones.len()) {
+            return None;
+        }
+        let mut bone = [usize::MAX; SEGMENTS];
+        let mut driver = Vec::with_capacity(skeleton.bones.len());
+        for (index, b) in skeleton.bones.iter().enumerate() {
+            if b.parent < -1
+                || b.parent >= index as i32
+                || !b.bind_pos.is_finite()
+                || !b.bind_rot.is_normalized()
+                || !valid_transform(&b.inverse_bind)
+            {
+                return None;
+            }
+            let parent = driver.get(b.parent as usize).copied().flatten();
+            let id = part(&b.name);
+            if let Some(i) = id {
+                if i == CHEST && parent == Some(CHEST) {
+                    // ValveBiped has several spine bones above the waist.
+                    // Keep the first as driver and retain animation higher up.
+                } else {
+                    if bone[i] != usize::MAX || (i != PELVIS && parent != Some(link(i).parent)) {
+                        return None;
+                    }
+                    bone[i] = index;
+                }
+            }
+            driver.push(id.or(parent));
+        }
+        if bone.contains(&usize::MAX) {
+            return None;
+        }
+        let mut pivot = bone.map(|i| skeleton.bones[i].inverse_bind.inverse().w_axis.truncate());
+        if pivot.iter().any(|v| !v.is_finite()) || pivot[HEAD].z <= pivot[PELVIS].z {
+            return None;
+        }
+        // An asset's first spine bone may sit at the pelvis. Locate the drive
+        // on the pelvis-to-neck line instead of translating the entire chest.
+        let waist = (link(CHEST).pivot.z - link(PELVIS).center.z)
+            / (link(HEAD).pivot.z - link(PELVIS).center.z);
+        pivot[CHEST] = pivot[PELVIS].lerp(pivot[HEAD], waist);
+        let mut align = [Quat::IDENTITY; SEGMENTS];
+        for i in [3, 4, 6, 7, 9, 10, 12, 13] {
+            let axis = (pivot[i + 1] - pivot[i]).try_normalize()?;
+            // Minimal swing folds both T and A poses down, preserving bind
+            // roll. Axial twists from Rapier are then applied on top.
+            align[i] = Quat::from_rotation_arc(axis, Vec3::NEG_Z);
+        }
+        for i in [5, 11] {
+            align[i] = align[i - 1];
+        }
+        Some(Self {
+            bone,
+            driver,
+            pivot,
+            align,
+        })
+    }
+
+    pub(super) fn apply(
+        &self,
+        skeleton: &SkeletonData,
+        pose: &mut [Mat4],
+        segments: &[Mat4; SEGMENTS],
+    ) {
+        if pose.len() != self.driver.len()
+            || skeleton.bones.len() != pose.len()
+            || !segments.iter().all(valid_transform)
+            || !pose.iter().all(valid_transform)
+        {
+            return;
+        }
+        let mut skin = [Mat4::IDENTITY; SEGMENTS];
+        for i in 0..SEGMENTS {
+            let body = link(i);
+            let joint = if i == PELVIS {
+                segments[i].w_axis.truncate()
+            } else {
+                // Transport the original joint through the parent's transform
+                // to retain the model's bone lengths. Include solver error at
+                // the shared anchor rather than stretching each skin segment.
+                let parent = body.parent;
+                let anchor = segments[i].transform_point3(to_hammer(body.pivot - body.center));
+                let other =
+                    segments[parent].transform_point3(to_hammer(body.pivot - link(parent).center));
+                skin[parent].transform_point3(self.pivot[i]) + (anchor - other)
+            };
+            let mut m = segments[i] * Mat4::from_quat(self.align[i]);
+            m.w_axis = (joint - m.transform_vector3(self.pivot[i])).extend(1.);
+            skin[i] = m;
+        }
+
+        // Match the lower sole of shorter/taller rigs in stance. As the chest
+        // tips over, hand authority back to the physical pelvis completely.
+        let upright = ((segments[CHEST].z_axis.z - 0.65) / 0.28).clamp(0., 1.);
+        if upright > 0. {
+            let mut ground = f32::INFINITY;
+            let mut sole = f32::INFINITY;
+            for i in FEET {
+                let body = link(i);
+                let heel = to_hammer(body.pivot.with_z(0.) - body.center);
+                ground = ground.min(segments[i].transform_point3(heel).z);
+                sole = sole.min(skin[i].transform_point3(self.pivot[i].with_z(0.)).z);
+            }
+            let lift = (ground - sole).clamp(-to_hammer(0.3), to_hammer(0.3))
+                * upright
+                * upright
+                * (3. - 2. * upright);
+            for m in &mut skin {
+                m.w_axis.z += lift;
+            }
+        }
+        // Input is already a skin palette (world * inverse_bind). Preserve
+        // animated fingers, attachments and helpers relative to their closest
+        // driven ancestor. Compute all deltas before overwriting that palette.
+        let delta: [Mat4; SEGMENTS] =
+            std::array::from_fn(|i| skin[i] * pose[self.bone[i]].inverse());
+        for (index, (m, &driver)) in pose.iter_mut().zip(&self.driver).enumerate() {
+            if let Some(i) = driver {
+                *m = if index == self.bone[i] {
+                    skin[i]
+                } else {
+                    delta[i] * *m
+                };
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn skeleton() -> SkeletonData {
+        let scene = super::super::walk_scene();
+        scene
+            .meshes
+            .iter()
+            .find_map(|m| m.skeleton.as_deref())
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn folds_t_pose_and_transports_helper_animation_with_the_hand() {
+        let mut skel = skeleton();
+        let shoulder = to_hammer(link(3).pivot);
+        skel.bones[3].name = "mixamorig:LeftArm".into();
+        for i in [4, 5] {
+            let origin = shoulder + Vec3::Y * to_hammer(link(3).pivot.z - link(i).pivot.z);
+            skel.bones[i].inverse_bind = Mat4::from_translation(-origin);
+            skel.bones[i].bind_pos = Vec3::Y * to_hammer(link(i - 1).pivot.z - link(i).pivot.z);
+        }
+        let mut helper = skel.bones[5].clone();
+        helper.name = "L_HandHelper".into();
+        helper.parent = 5;
+        helper.bind_pos = Vec3::ZERO;
+        skel.bones.push(helper);
+        let rig = Rig::bind(&skel).unwrap();
+        let parts = std::array::from_fn(|i| Mat4::from_translation(to_hammer(link(i).center)));
+        let mut pose = vec![Mat4::IDENTITY; skel.bones.len()];
+        let extra = Mat4::from_translation(Vec3::Y);
+        pose[SEGMENTS] = extra;
+        rig.apply(&skel, &mut pose, &parts);
+        let wrist = pose[5].transform_point3(rig.pivot[5]);
+        assert!(wrist.distance(to_hammer(link(5).pivot)) < 0.001);
+        assert!(pose[SEGMENTS].abs_diff_eq(pose[5] * extra, 0.001));
+    }
+
+    #[test]
+    fn valve_wrist_helper_is_not_a_second_hand() {
+        let mut skel = skeleton();
+        let mut wrist = skel.bones[5].clone();
+        wrist.name = "ValveBiped.Bip01_L_Wrist".into();
+        skel.bones.push(wrist);
+        let rig = Rig::bind(&skel).unwrap();
+        assert_eq!(rig.bone[5], 5);
+        assert_eq!(rig.driver[SEGMENTS], Some(4));
+    }
+
+    #[test]
+    fn broken_hierarchy_missing_feet_and_singular_binds_are_rejected() {
+        let mut skel = skeleton();
+        skel.bones[5].parent = 5;
+        assert!(Rig::bind(&skel).is_none());
+        skel.bones[5].parent = 4;
+        skel.bones[14].inverse_bind = Mat4::ZERO;
+        assert!(Rig::bind(&skel).is_none());
+        skel.bones.pop();
+        assert!(Rig::bind(&skel).is_none());
+    }
+}
