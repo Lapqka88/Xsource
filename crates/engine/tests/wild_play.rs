@@ -454,6 +454,88 @@ fn moving_river_window_preserves_a_wake_and_exchanges_mass_at_open_edges() {
 }
 
 #[test]
+#[ignore = "two coupled 60 Hz runs across a 112 m shelf"]
+fn a_distant_swell_enters_the_shore_solver_and_survives_reload() {
+    let (mut scene, mut sim) = start(Landmark::Surf);
+    let at = to_meters(sim.player_pos).truncate();
+    let w = sim.wilderness.as_ref().unwrap();
+    let origin = w.shore.as_ref().unwrap().origin.truncate();
+    let receiver = origin - Vec2::X * 7.;
+    let outside = origin - Vec2::X * 15.;
+    let mut reference = sim.clone();
+    let mut control = scene.clone();
+    let mut near = 0f32;
+    let mut far = 0f32;
+    let mut arrival = 0.;
+    let mut arrival_outside = 0.;
+    for k in 0..=1620 {
+        tick(
+            &mut scene,
+            &mut sim,
+            PlayerInput {
+                sprint: k == 0,
+                coast: CoastInput {
+                    unpin: k == 0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            1,
+        );
+        tick(&mut control, &mut reference, PlayerInput::default(), 1);
+        let a = sim.wilderness.as_ref().unwrap();
+        let b = reference.wilderness.as_ref().unwrap();
+        assert_eq!(
+            a.shore.as_ref().unwrap().origin,
+            b.shore.as_ref().unwrap().origin
+        );
+        assert!(a.shore.as_ref().unwrap().contains(receiver));
+        assert!(!a.shore.as_ref().unwrap().contains(outside));
+        let local = (a.surface(receiver).water - b.surface(receiver).water).abs();
+        let regional = (a.surface(outside).water - b.surface(outside).water).abs();
+        if arrival == 0. && local > 0.001 {
+            arrival = k as f32 * FIXED_STEP;
+        }
+        if arrival_outside == 0. && regional > 0.001 {
+            arrival_outside = k as f32 * FIXED_STEP;
+        }
+        if k < 6 * 60 {
+            assert_eq!(local, 0.);
+            assert_eq!(regional, 0.);
+        }
+        near = near.max(local);
+        far = far.max(regional);
+        if k == 720 {
+            let frame = a.waves.sample(at - Vec2::X * 67.);
+            assert_ne!(frame, [0.; 4]);
+            let mut other = Simulation::start(&scene);
+            other.inherit_bed(&mut sim);
+            assert_eq!(
+                frame,
+                other
+                    .wilderness
+                    .as_ref()
+                    .unwrap()
+                    .waves
+                    .sample(at - Vec2::X * 67.)
+            );
+            sim = other;
+            let mut second = Simulation::start(&control);
+            second.inherit_bed(&mut reference);
+            reference = second;
+        }
+    }
+    let a = sim.wilderness.as_ref().unwrap();
+    println!(
+        "112m gust, player {at:?} outside {outside:?} near {receiver:?} arrivals {arrival_outside:.3}s / {arrival:.3}s peaks {far:.4}m / {near:.4}m net={:.7}m3",
+        a.waves.balance_m3()
+    );
+    assert!(arrival_outside > 6. && arrival > arrival_outside);
+    assert!(far > 0.012 && near > 0.005);
+    assert!(a.waves.balance_m3().abs() < 0.01);
+}
+
+#[test]
 fn surge_on_the_generated_coast_crosses_the_swash_line_and_soaks_the_beach() {
     let (mut scene, mut sim) = start(Landmark::Surf);
     let point = to_meters(sim.player_pos).truncate() - Vec2::X * 0.52;

@@ -32,7 +32,13 @@ impl Shore {
         a.surface += self.origin.z;
         a
     }
-    fn create(world: &Landscape, memory: &SoilMemory, center: Vec2, old: Option<&Self>) -> Self {
+    fn create(
+        world: &Landscape,
+        memory: &SoilMemory,
+        center: Vec2,
+        old: Option<&Self>,
+        waves: &Waves,
+    ) -> Self {
         let site = world.at(center);
         let base = (site.water.max(site.h - 4.) / 8.).round() * 8.;
         let origin = center.extend(base);
@@ -55,18 +61,24 @@ impl Shore {
                 .truncate()
                 * ((9.81 * s.max(0.)).sqrt() * 3.24);
         }
-        let water = Sea::reach(&ground, origin, old.map(|r| (&r.water, r.origin)), |p| {
-            let a = world.at(center + p);
-            let col = ((p.x + EXTENT.x) / FLOW_STEP).round() as usize;
-            let ocean = a.water < 0.015;
-            let u = if ocean {
-                Vec2::ZERO
-            } else {
-                (discharge[col.min(FLOW_WIDTH - 1)] * a.depth().min(1.7).sqrt())
-                    .clamp_length_max(2.3)
-            };
-            (a.water - base, u, ocean)
-        });
+        let water = Sea::reach(
+            &ground,
+            origin,
+            old.map(|r| (&r.water, r.origin)),
+            |p| {
+                let a = world.at(center + p);
+                let col = ((p.x + EXTENT.x) / FLOW_STEP).round() as usize;
+                let ocean = a.water < 0.015;
+                let u = if ocean {
+                    Vec2::ZERO
+                } else {
+                    (discharge[col.min(FLOW_WIDTH - 1)] * a.depth().min(1.7).sqrt())
+                        .clamp_length_max(2.3)
+                };
+                (a.water - base, u, ocean)
+            },
+            |p| waves.sample(p),
+        );
         Self {
             origin,
             ground,
@@ -138,7 +150,7 @@ impl Shore {
         }
     }
 
-    fn step_foot(&mut self, p: Vec3, v: Vec3, dt: f32) {
+    fn step_foot(&mut self, p: Vec3, v: Vec3, dt: f32, waves: &mut Waves, w: &Landscape) {
         let xy = self.local(p.truncate());
         if !Ground::contains(xy) {
             return;
@@ -177,6 +189,7 @@ impl Shore {
             let relative = vel - a.velocity;
             let momentum = relative * (38. * relative.length() * depth.min(0.74) * dt);
             self.water.disturb(xy, 0.31, momentum, impact.min(4.));
+            waves.impact(w, p.truncate(), 0.31, momentum, impact.min(4.) * 0.021);
             // Two lower limbs displace water even when the swimmer is still.
             let across = vel.try_normalize().unwrap_or(Vec2::X).perp();
             for side in [-0.105, 0.105] {
@@ -231,6 +244,7 @@ impl Simulation {
         w.shore = None;
         w.sync_shore(&mut self.rigids);
         w.shore = prior.shore.take();
+        w.waves = std::mem::take(&mut prior.waves);
         w.memory = std::mem::take(&mut prior.memory);
         w.earth = std::mem::take(&mut prior.earth);
         w.grains = std::mem::take(&mut prior.grains);
@@ -251,6 +265,8 @@ impl Wilderness {
                 a.h.min(a.water)
             };
             a.wet = s.ground.wetness(s.local(p));
+        } else if a.depth() > 0. && self.waves.active_pages() > 0 {
+            a.water = (a.water + self.waves.sample(p)[0]).max(a.h);
         }
         a
     }
@@ -258,7 +274,7 @@ impl Wilderness {
         if let Some(s) = self.shore.as_ref().filter(|s| s.contains(p)) {
             return s.water_at(p).velocity.extend(0.);
         }
-        self.world.current(p)
+        self.outer_water(p).1
     }
     pub fn soil_pages(&self) -> usize {
         self.memory.len()
@@ -325,6 +341,7 @@ impl Wilderness {
                 &self.memory,
                 center,
                 self.shore.as_deref().filter(|s| s.contains(center)),
+                &self.waves,
             ))
         });
     }
@@ -468,7 +485,10 @@ impl Wilderness {
         no_clip: bool,
         dt: f32,
     ) {
+        self.waves.step(&self.world, dt);
         let Some(s) = &mut self.shore else { return };
+        s.water
+            .receive(self.waves.active_pages() > 0, |p| self.waves.sample(p));
         let grains = &mut self.grains;
         grains.falling.retain_mut(|p| {
             let limit = EXTENT - Vec2::splat(0.15);
@@ -515,7 +535,7 @@ impl Wilderness {
             }
         }
         if !no_clip {
-            s.step_foot(feet, velocity, dt)
+            s.step_foot(feet, velocity, dt, &mut self.waves, &self.world)
         }
         self.settle_bed(rigids);
         let s = self.shore.as_mut().unwrap();

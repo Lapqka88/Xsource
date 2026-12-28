@@ -120,6 +120,33 @@ const half_shore=vec2f(10.24,8.96);
 const flow_offset=230337u;
 const speed_offset=288162u;
 const grain_offset=345987u;
+const wave_header=412790u;
+struct WaveState {
+    field:vec4f,
+    slope:vec2f,
+}
+fn wave_cell(at:vec2i)->vec4f {
+    if any(at<vec2i(-4096)) || any(at>=vec2i(4096)){return vec4f(0.);}
+    let u=vec2u(at+vec2i(4096));
+    let entry=(u.y/32u)*256u+(u.x/32u);
+    let slot=u32(shore_data[wave_header+1u+entry/4u][entry%4u]);
+    if slot==0u {return vec4f(0.);}
+    let site=(slot-1u)*1024u+(u.y%32u)*32u+(u.x%32u);
+    return shore_data[wave_header+16385u+site];
+}
+fn travelling(xy:vec2f)->WaveState{
+    if shore_data[wave_header].x<0.5 {return WaveState(vec4f(0.),vec2f(0.));}
+    let g=xy-0.5;
+    let at=vec2i(floor(g));
+    let f=fract(g);
+    let a=wave_cell(at);
+    let b=wave_cell(at+vec2i(1,0));
+    let c=wave_cell(at+vec2i(0,1));
+    let d=wave_cell(at+vec2i(1,1));
+    let wave=mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
+    let slope=vec2f(mix(a.x-b.x,c.x-d.x,f.y),mix(a.x-c.x,b.x-d.x,f.x));
+    return WaveState(wave,slope);
+}
 
 fn bank(xy:vec2f)->vec2f{return xy-region.shore.xy;}
 fn margin(xy:vec2f)->f32{
@@ -157,8 +184,12 @@ fn ground_vertex(index:u32,id:u32,water:bool)->View{
     let exact=instances[id].shape.x;
     if water && exact>0.5 {xy=bank_extent(xy);}
     var levels=heights(xy);
+    let still_level=levels.y;
+    if water && levels.y>levels.x {
+        levels.y=max(levels.x,levels.y+travelling(xy).field.x);
+    }
     var n=vec3f(0.,0.,1.);
-    let wave=offshore_waves(xy,region.size.w)*smoothstep(0.018,0.67,levels.y-levels.x)*(1.-smoothstep(0.,0.07,levels.y))*(1.-smoothstep(22.,64.,distance(frame.eye.xy*metre,xy)));
+    let wave=offshore_waves(xy,region.size.w)*smoothstep(0.018,0.67,levels.y-levels.x)*(1.-smoothstep(0.,0.07,still_level))*(1.-smoothstep(22.,64.,distance(frame.eye.xy*metre,xy)));
     var down=select(0.,d*2.7+0.4,any(st!=local));
     if exact>0.5 {
         let grid=zone(xy,flow_offset);
@@ -174,7 +205,7 @@ fn ground_vertex(index:u32,id:u32,water:bool)->View{
             let ramp=smoothstep(-16.5,0.,edge);
             let lateral=max(0.,abs(bank(xy).y)-half_shore.y);
             let off=max(0.,abs(bank(xy).x)-half_shore.x);
-            let ocean=1.-smoothstep(0.018,0.09,levels.y);
+            let ocean=1.-smoothstep(0.018,0.09,still_level);
             let curved=xy+vec2f(lateral*(0.082+noise(xy*0.31)*0.038),0.);
             let follow=zone(curved,flow_offset);
             let join=mix(sheet,follow.x+region.shore.z,smoothstep(0.,1.,lateral));

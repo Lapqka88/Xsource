@@ -5,13 +5,20 @@ use glam::Vec2;
 use wgpu::{Buffer, Device, Queue};
 use xsource::{
     coast::{CELL, EXTENT, FLOW_HEIGHT, FLOW_WIDTH, HEIGHT, WIDTH},
-    sim::Wilderness,
+    sim::{Waves, Wilderness},
 };
 const SOIL: usize = WIDTH * HEIGHT;
 const LIQUID: usize = FLOW_WIDTH * FLOW_HEIGHT;
 const SAND: usize = SOIL + LIQUID * 2;
 const MATERIAL: usize = SAND + 1026 + 4096 * 2;
-const LEN: usize = MATERIAL + SOIL.div_ceil(4);
+// The last section in shore_data is independent of the moving detail
+// patch. One vec4 header, a 256 x 256 packed slot directory for 8192 m,
+// then one [elevation delta, vx, vy, foam] per occupied cell.
+const WAVES: usize = MATERIAL + SOIL.div_ceil(4);
+const PAGES: usize = WAVES + 1 + 256 * 256 / 4;
+const AREA: usize = Waves::SIDE * Waves::SIDE;
+const LEN: usize = PAGES + Waves::MAX_PAGES * AREA;
+const _: () = assert!(WAVES == 412790 && Waves::SIDE == 32);
 pub(super) struct Bank {
     pub buffer: Buffer,
     data: Vec<[f32; 4]>,
@@ -30,6 +37,31 @@ impl Bank {
         }
     }
     pub fn upload(&mut self, q: &Queue, state: Option<&Wilderness>) -> ([f32; 4], u32) {
+        let count = state.map_or(0, |w| w.waves.active_pages());
+        if count > 0 {
+            self.data[WAVES + 1..PAGES].fill([0.; 4]);
+            let mut slot = 0;
+            state.unwrap().waves.visit(|(x, y), cells| {
+                let address = ((y + 128) * 256 + x + 128) as usize;
+                self.data[WAVES + 1 + address / 4][address % 4] = (slot + 1) as f32;
+                let start = PAGES + slot * AREA;
+                self.data[start..start + AREA].copy_from_slice(cells);
+                slot += 1;
+            });
+            self.data[WAVES] = [count as f32, 0., 0., 0.];
+            q.write_buffer(
+                &self.buffer,
+                (16 * WAVES) as u64,
+                bytemuck::cast_slice(&self.data[WAVES..PAGES + count * AREA]),
+            );
+        } else if self.data[WAVES][0] > 0. {
+            self.data[WAVES] = [0.; 4];
+            q.write_buffer(
+                &self.buffer,
+                (16 * WAVES) as u64,
+                bytemuck::bytes_of(&self.data[WAVES]),
+            );
+        }
         let Some(w) = state else { return ([0.; 4], 0) };
         let origin = if let Some(s) = w.shore.as_ref() {
             for (i, &height) in s.ground.heights().iter().enumerate() {
@@ -47,7 +79,7 @@ impl Bank {
                 ];
             }
             q.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.data[..SAND]));
-            self.data[MATERIAL..].fill([0.; 4]);
+            self.data[MATERIAL..WAVES].fill([0.; 4]);
             for (i, soil) in s.ground.exposed() {
                 self.data[MATERIAL + i / 4][i % 4] = soil as u8 as f32 + 1.;
             }
@@ -57,7 +89,7 @@ impl Bank {
             q.write_buffer(
                 &self.buffer,
                 (16 * MATERIAL) as u64,
-                bytemuck::cast_slice(&self.data[MATERIAL..]),
+                bytemuck::cast_slice(&self.data[MATERIAL..WAVES]),
             );
             s.origin.extend(1.).to_array()
         } else {

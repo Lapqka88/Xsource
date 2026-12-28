@@ -554,7 +554,11 @@ impl Wilderness {
                     };
                     water.velocity.extend(0.)
                 } else {
-                    w.current(p.truncate())
+                    let [eta, u, v, _] = self.waves.sample(p.truncate());
+                    if a.depth() > 0. {
+                        a.water = (a.water + eta).max(a.h);
+                    }
+                    w.current(p.truncate()) + Vec3::new(u, v, 0.)
                 };
                 if a.depth() <= 0. {
                     continue;
@@ -614,8 +618,15 @@ impl Wilderness {
                         p,
                         entrained || stone.is_none(),
                     );
+                    let j = -drag.truncate() * scale * mass * dt;
+                    let down = (-b.velocity_at_point(p).z).max(0.);
+                    // Transfer the same drag and the volume swept through
+                    // the waterline to the regional mode. Weight each hull
+                    // parcel by displaced volume, not their number.
+                    let kick = down * volume * share * 4. * fraction * (1. - fraction) * dt
+                        / width.max(0.08);
+                    self.waves.impact(w, p.truncate(), width, j, kick);
                     if let Some(s) = region {
-                        let j = -drag.truncate() * scale * mass * dt;
                         let entry = (-b.velocity_at_point(p).z).max(0.)
                             * (1. - fraction)
                             * fraction

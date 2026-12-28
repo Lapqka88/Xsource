@@ -6,6 +6,7 @@ mod contact;
 mod shore;
 pub use shore::Shore;
 mod walk;
+mod waves;
 use super::{
     FIXED_STEP, PlayerInput, Simulation,
     rigid::RigidWorld,
@@ -21,6 +22,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+pub use waves::Waves;
 
 mod weather;
 pub use weather::{Atmosphere, Lightning, Weather};
@@ -51,6 +53,7 @@ impl FieldBody {
 pub struct Wilderness {
     pub world: Arc<Landscape>,
     pub shore: Option<Box<Shore>>,
+    pub waves: Waves,
     brush: bend::Brush,
     pub brush_drag: f32,
     pub sand_focus: Option<Vec3>,
@@ -95,6 +98,7 @@ impl Wilderness {
         let mut result = Self {
             world: Landscape::shared(config).ok()?,
             shore: None,
+            waves: Waves::default(),
             brush: Default::default(),
             brush_drag: 0.,
             sand_focus: None,
@@ -151,7 +155,7 @@ impl Wilderness {
         self.message = text.to_owned();
         self.message_time = 2.
     }
-    fn update_air(&mut self, k: super::CoastInput, feet: Vec3) {
+    fn update_air(&mut self, k: super::CoastInput, feet: Vec3, sprint: bool) {
         self.time += FIXED_STEP;
         self.cooldown = (self.cooldown - FIXED_STEP).max(0.);
         self.swing = (self.swing - FIXED_STEP * 3.1).max(0.);
@@ -172,7 +176,13 @@ impl Wilderness {
             self.note(self.weather.label());
         }
         if k.unpin {
-            if self.surge() {
+            if sprint {
+                if self.offshore_swell(feet.truncate()) {
+                    self.note("Импульс в море в 112 м к западу");
+                } else {
+                    self.note("Для дальней волны перейди на прибой (8) и выжди 5 секунд");
+                }
+            } else if self.surge() {
                 self.note("Идёт волна");
             } else {
                 self.note("Подойди к воде или дождись спада волны");
@@ -331,7 +341,7 @@ impl Simulation {
             input.coast.dig || input.coast.dump || input.coast.tamp,
         );
         w.settle_stones(&mut self.rigids, feet);
-        w.update_air(input.coast, feet);
+        w.update_air(input.coast, feet, input.sprint);
         w.push_brush(feet, to_meters(self.player_vel), self.noclip, FIXED_STEP);
         let eye = feet + Vec3::Z * to_meters(self.eye_height);
         let dir = rotation(Vec3::new(self.pitch, self.yaw, 0.)) * Vec3::X;

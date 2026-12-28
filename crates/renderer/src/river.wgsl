@@ -79,12 +79,14 @@ fn river_reflect(p:vec3f,r:vec3f,far_color:vec3f,dist:f32)->vec3f{
     let foot=max(length(dpdx(p)),length(dpdy(p)));
     if !exact && region.shore.w>0.5 && edge> -16.58 {discard;}
     let coarse=heights(xy);
+    let regional=travelling(xy);
     var depth=coarse.y-coarse.x;
-    var foam=0.;
+    if depth>0. {depth+=regional.field.x;}
+    var foam=regional.field.w;
     var sediment=0.;
     let ocean=1.-smoothstep(0.02,0.36,coarse.y);
-    var velocity=vec2f(-0.88,0.)*(1.-ocean);
-    var slope=vec2f(0.);
+    var velocity=vec2f(-0.88,0.)*(1.-ocean)+regional.field.yz;
+    var slope=regional.slope;
     let t=region.size.w;
     let v=frame.eye.xyz*metre-p;
     let dist=length(v);
@@ -95,13 +97,13 @@ fn river_reflect(p:vec3f,r:vec3f,far_color:vec3f,dist:f32)->vec3f{
         let side=max(0.,abs(bank(xy).x)-half_shore.x);
         let influence=smoothstep(-16.5,0.,edge)*mix(smoothstep(-1.54,0.,edge),1.-smoothstep(0.,6.,side),ocean);
         depth=mix(p.z-coarse.x,water.y,smoothstep(-0.54,0.,edge));
-        foam=water.z*influence;
+        foam=mix(foam,water.z,influence);
         sediment=clamp(water.w*13.,0.,1.);
         velocity=mix(velocity,flow.xy,influence);
         let d=vec2f(0.08,0.);
         let hx=zone(xy-d,flow_offset).x-zone(xy+d,flow_offset).x;
         let hy=zone(xy-d.yx,flow_offset).x-zone(xy+d.yx,flow_offset).x;
-        slope=clamp(vec2f(hx,hy)/0.16,vec2f(-0.79),vec2f(0.79))*influence;
+        slope=mix(slope,clamp(vec2f(hx,hy)/0.16,vec2f(-0.79),vec2f(0.79)),influence);
     }
     if depth<0.0014 {discard;}
     let uv=i.clip.xy/frame.screen.xy;
