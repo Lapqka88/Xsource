@@ -205,6 +205,9 @@ impl Wilderness {
         for &p in &self.action_sites {
             wanted.extend(w.tile_ids(p, 8.));
         }
+        for reach in &self.reaches {
+            wanted.extend(w.tile_ids(reach.origin.truncate(), 16.));
+        }
         for f in self.moved.values() {
             // Loose bed stones stream with their underlying sediment. Their
             // pose and velocities persist in FieldBody across a teleport.

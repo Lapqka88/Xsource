@@ -61,6 +61,8 @@ struct Args {
     take: Option<xsource::coast::Take>,
     surge: bool,
     swell: bool,
+    weir: bool,
+    check_weir: bool,
     barricade: bool,
     sandbox: bool,
     range: Option<xsource::sim::ballistics::Payload>,
@@ -108,6 +110,8 @@ impl Default for Args {
             take: None,
             surge: false,
             swell: false,
+            weir: false,
+            check_weir: false,
             barricade: false,
             sandbox: false,
             range: None,
@@ -177,6 +181,11 @@ fn parse_args() -> Result<Args> {
             "--take" => a.take = Some(value()?.parse().map_err(anyhow::Error::msg)?),
             "--surge" => a.surge = true,
             "--swell" => a.swell = true,
+            "--weir" => a.weir = true,
+            "--check-weir" => {
+                a.weir = true;
+                a.check_weir = true;
+            }
             "--barricade" => a.barricade = true,
             "--sandbox" => {
                 a.sandbox = true;
@@ -243,7 +252,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--sandbox [--check-sandbox]] [--swell] [--range shell|tracer|flare] [--barricade] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --menu    Меню Player   --console    Консоль (Ё или F3)   O    Кратность оптики\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--sandbox [--check-sandbox]] [--swell] [--weir | --check-weir] [--range shell|tracer|flare] [--barricade] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --menu    Меню Player   --console    Консоль (Ё или F3)   O    Кратность оптики\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -269,6 +278,19 @@ fn parse_args() -> Result<Args> {
             || (a.actors.is_some() && a.terrain.enabled)
             || a.motion.lab == Some(motion_lab::Lab::Walk),
         "Для --ambush укажите --walk или --actors и --forest"
+    );
+    ensure!(
+        !a.weir
+            || (a.terrain.enabled
+                && a.range.is_none()
+                && !a.earthwork
+                && !a.check_sandbox
+                && !a.swell),
+        "Для насыпи укажите --forest или --sandbox без других опытов"
+    );
+    ensure!(
+        !a.check_weir || (a.capture_time.is_some_and(|t| t > 0.) && !a.start_paused),
+        "Для --check-weir укажите --at и --ui-capture без паузы"
     );
     ensure!(
         !a.check_sandbox || (a.sandbox && a.capture_time.is_some() && !a.start_paused),
@@ -568,7 +590,7 @@ impl PlayerApp {
     ) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         // Assemble the immutable field fixtures before appending any variable
         // Workshop entities. This keeps their IDs stable across gear changes.
-        let panel = if args.barricade {
+        let panel = if args.barricade && !args.weir {
             Some(xsource::sim::structures::place_barricade(&mut scene).map_err(|e| e.to_string())?)
         } else {
             None
@@ -726,6 +748,15 @@ impl PlayerApp {
         if args.skip_intro && sim.in_cutscene_camera() {
             sim.skip_cinematic(&mut scene);
         }
+        if args.weir {
+            let volume = sim.build_weir().map_err(|e| e.to_string())?;
+            sim.field_tools = true;
+            eprintln!("Насыпь • перенесено {volume:.3} м³ грунта");
+            if args.check_weir {
+                sim.player_pos =
+                    xsource::sim::units::to_hammer(xsource::Vec3::new(1005., 0., 170.));
+            }
+        }
         if args.earthwork {
             if sim.wilderness.is_none() {
                 return Err("Для опыта с грунтом нужен --forest".into());
@@ -773,6 +804,9 @@ impl PlayerApp {
                 args.motion.seek(&mut scene, &mut sim, t)?;
             } else {
                 sim.seek_preview(&mut scene, t);
+                if args.check_weir {
+                    sim.river_bank().map_err(|e| e.to_string())?;
+                }
             }
         }
         if args.aim && args.capture_time.is_some() {
@@ -1158,14 +1192,14 @@ impl PlayerApp {
                 let _ = std::fs::remove_file(&tmp);
             }
             result?;
-            Ok("Грунт и запас земли сохранены    F10  Загрузить")
+            Ok("Грунт, вода и запас земли сохранены    F10  Загрузить")
         } else {
             let mut data = Vec::new();
             std::fs::File::open(path)?
                 .take(134217729)
                 .read_to_end(&mut data)?;
             self.sim.load_soil(&data)?;
-            Ok("Грунт и запас земли восстановлены")
+            Ok("Грунт, вода и запас земли восстановлены")
         }
     }
 

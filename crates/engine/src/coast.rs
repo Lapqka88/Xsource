@@ -8,6 +8,7 @@ mod imprint;
 pub(crate) use imprint::Imprint;
 mod scene;
 mod sea;
+pub(crate) use sea::WaterState;
 mod take;
 pub use ground::{
     CELL, EarthLoad, Footprint, Ground, HEIGHT, SandResponse, Soil, SoilLaw, Stratum, WIDTH,

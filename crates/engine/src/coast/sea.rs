@@ -2,6 +2,8 @@
 //! The lab has a single open sea face. A streamed region has four exterior
 //! faces connected to the surrounding macro-scale ocean or watershed.
 mod flow;
+mod history;
+pub(crate) use history::WaterState;
 mod reach;
 mod residue;
 mod solid;

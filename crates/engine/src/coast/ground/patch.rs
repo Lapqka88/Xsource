@@ -138,6 +138,14 @@ impl SoilMemory {
         (t / COLS * TILE + k / TILE) * WIDTH + t % COLS * TILE + k % TILE
     }
     pub(crate) fn store(&mut self, xy: Vec2, g: &Ground) {
+        self.record(xy, g, false);
+    }
+    // A snapshot holding fluid must retain wet pores even when the dry
+    // elevation did not change. Normal streaming still uses sparse pages.
+    pub(crate) fn store_wet(&mut self, xy: Vec2, g: &Ground) {
+        self.record(xy, g, true);
+    }
+    fn record(&mut self, xy: Vec2, g: &Ground, wet: bool) {
         let (ox, oy) = Self::origin(xy);
         let mut sections = BTreeMap::<_, Vec<_>>::new();
         for (&i, c) in &g.strata.cores {
@@ -172,7 +180,7 @@ impl SoilMemory {
                     break;
                 }
             }
-            if !changed {
+            if !wet && !changed {
                 self.pages.remove(&key);
                 continue;
             }

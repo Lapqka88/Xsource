@@ -3,10 +3,12 @@
 mod bend;
 mod bodies;
 mod contact;
+mod hydrology;
 mod shore;
 pub use shore::Shore;
 mod walk;
 mod waves;
+mod weir;
 use super::{
     FIXED_STEP, PlayerInput, Simulation,
     rigid::RigidWorld,
@@ -53,6 +55,8 @@ impl FieldBody {
 pub struct Wilderness {
     pub world: Arc<Landscape>,
     pub shore: Option<Box<Shore>>,
+    // Persistent fine solvers for edited sites, ordered by last use.
+    reaches: Vec<Shore>,
     pub waves: Waves,
     brush: bend::Brush,
     pub brush_drag: f32,
@@ -103,6 +107,7 @@ impl Wilderness {
         let mut result = Self {
             world: Landscape::shared(config).ok()?,
             shore: None,
+            reaches: Vec::new(),
             waves: Waves::default(),
             brush: Default::default(),
             brush_drag: 0.,

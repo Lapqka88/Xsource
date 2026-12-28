@@ -14,6 +14,7 @@ pub struct Shore {
     pub origin: Vec3,
     pub ground: Ground,
     pub water: Sea,
+    pub(super) tracked: bool,
     stride: f32,
     left: bool,
 }
@@ -32,7 +33,7 @@ impl Shore {
         a.surface += self.origin.z;
         a
     }
-    fn load_bed(world: &Landscape, memory: &SoilMemory, center: Vec2) -> (Vec3, Ground) {
+    pub(super) fn load_bed(world: &Landscape, memory: &SoilMemory, center: Vec2) -> (Vec3, Ground) {
         let site = world.at(center);
         let base = (site.water.max(site.h - 4.) / 8.).round() * 8.;
         let origin = center.extend(base);
@@ -45,7 +46,7 @@ impl Shore {
         });
         (origin, ground)
     }
-    fn create(
+    pub(super) fn create(
         world: &Landscape,
         memory: &SoilMemory,
         center: Vec2,
@@ -87,10 +88,52 @@ impl Shore {
             origin,
             ground,
             water,
+            tracked: false,
             stride: old.map_or(0., |s| s.stride),
             left: old.is_some_and(|s| s.left),
         }
     }
+    fn displace(
+        &mut self,
+        world: &Landscape,
+        active: &BTreeMap<u32, Active>,
+        moved: &BTreeMap<u32, FieldBody>,
+        rigids: &RigidWorld,
+    ) {
+        self.water.clear_obstacles();
+        for a in active.values() {
+            let o = a.object;
+            if !o.kind.tree() && (o.pos.truncate() - self.origin.truncate()).length_squared() < 250.
+            {
+                let (p, r) = o.rest_pose(world);
+                self.obstacle(o, p, r, rigids.world.colliders.get(a.handle));
+            }
+        }
+        for f in moved.values() {
+            if let Some(h) = f.handle {
+                let col = rigids.world.bodies[h]
+                    .colliders()
+                    .first()
+                    .and_then(|&id| rigids.world.colliders.get(id));
+                self.obstacle(f.source, f.pos, f.rotation, col);
+            }
+        }
+    }
+
+    fn solve(&mut self, world: &Landscape, air: &Atmosphere, wind: Vec2, dt: f32) {
+        self.water.set_wind(wind);
+        self.water.rain(air.rainfall_m_per_s() * dt);
+        if self.water.peak_depth() > 0.00001
+            || air.rain() > 0.
+            || self.water.surge_time().is_some()
+            || world.at(self.origin.truncate()).h < 0.48
+        {
+            self.water.step(&mut self.ground, dt);
+        } else {
+            self.ground.seepage(&mut self.water, dt);
+        }
+    }
+
     fn obstacle(&mut self, o: Object, pos: Vec3, rotation: Quat, collider: Option<&Collider>) {
         let p = pos - self.origin;
         let r = o.radius;
@@ -214,22 +257,20 @@ impl Simulation {
             .wilderness
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Нет активного ландшафта"))?;
-        let mut pages = w.memory.clone();
-        if let Some(s) = w.shore.as_deref() {
-            pages.store(s.origin.truncate(), &s.ground);
-        }
-        pages.snapshot(&w.earth, w.world.config)
+        w.save_reaches()
     }
     pub fn load_soil(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
         let w = self
             .wilderness
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("Нет активного ландшафта"))?;
-        let (pages, load) = SoilMemory::restore(bytes, w.world.config)?;
+        let saved = w.read_reaches(bytes)?;
         w.shore = None;
         w.sync_shore(&mut self.rigids);
-        w.memory = pages;
-        w.earth = load;
+        w.memory = saved.pages;
+        w.earth = saved.load;
+        w.shore = saved.near;
+        w.reaches = saved.far;
         w.grains = Default::default();
         w.sand_focus = None;
         w.shift_shore(to_meters(self.player_pos), false);
@@ -248,6 +289,7 @@ impl Simulation {
         w.shore = None;
         w.sync_shore(&mut self.rigids);
         w.shore = prior.shore.take();
+        w.reaches = std::mem::take(&mut prior.reaches);
         // Static objects and their handles belong to this new world.
         // Rebuild the active tiles once, omitting previously felled trees.
         for (_, chunk) in std::mem::take(&mut w.chunks) {
@@ -294,7 +336,7 @@ impl Simulation {
 impl Wilderness {
     pub fn surface(&self, p: Vec2) -> Sample {
         let mut a = self.world.at(p);
-        if let Some(s) = self.shore.as_ref().filter(|s| s.contains(p)) {
+        if let Some(s) = self.reach_at(p) {
             let water = s.water_at(p);
             a.h = s.elevation(p);
             a.water = if water.depth > 0.0001 {
@@ -309,7 +351,7 @@ impl Wilderness {
         a
     }
     pub fn flow(&self, p: Vec2) -> Vec3 {
-        if let Some(s) = self.shore.as_ref().filter(|s| s.contains(p)) {
+        if let Some(s) = self.reach_at(p) {
             return s.water_at(p).velocity.extend(0.);
         }
         self.outer_water(p).1
@@ -350,21 +392,45 @@ impl Wilderness {
             }
             (removed, spoil.volume_m3())
         };
-        if let Some(s) = self.shore.as_mut() {
-            if (s.local(p).abs() + Vec2::splat(4.)).cmplt(EXTENT).all() {
+        if let Some(s) = self.shore.as_mut()
+            && (s.local(p).abs() + Vec2::splat(4.)).cmplt(EXTENT).all()
+        {
+            let report = cut(s.origin, &mut s.ground);
+            s.tracked |= report.0 > 0.;
+            return report;
+        }
+        for s in &mut self.reaches {
+            if (s.local(p).abs() + Vec2::splat(4.)).cmplt(EXTENT).all()
+                && !self
+                    .shore
+                    .as_ref()
+                    .is_some_and(|near| near.intersects(s.origin.truncate()))
+            {
                 return cut(s.origin, &mut s.ground);
             }
             self.memory.store(s.origin.truncate(), &s.ground);
         }
+        if let Some(s) = &self.shore {
+            self.memory.store(s.origin.truncate(), &s.ground);
+        }
         let center = SoilMemory::snap(p);
-        let (origin, mut g) = Shore::load_bed(&self.world, &self.memory, center);
-        let report = cut(origin, &mut g);
+        let mut site = Shore::create(&self.world, &self.memory, center, None, &self.waves);
+        let report = cut(site.origin, &mut site.ground);
         if report.0 > 0. {
-            self.memory.store(center, &g);
+            self.memory.store(center, &site.ground);
+            for other in &mut self.reaches {
+                if other.intersects(center) {
+                    other.ground =
+                        Shore::load_bed(&self.world, &self.memory, other.origin.truncate()).1;
+                }
+            }
             if let Some(s) = self.shore.as_mut()
                 && s.local(p).abs().cmplt(EXTENT + Vec2::splat(4.)).all()
             {
                 s.ground = Shore::load_bed(&self.world, &self.memory, s.origin.truncate()).1;
+                s.tracked = true;
+            } else {
+                self.retain_reach(site);
             }
         }
         report
@@ -395,9 +461,10 @@ impl Wilderness {
         let a = self.world.at(p);
         // Publish the old patch before querying nearby pages, including
         // the first recenter after an inland excavation.
-        if let Some(old) = &self.shore {
-            self.memory.store(old.origin.truncate(), &old.ground);
+        if self.shore.is_none() && (feet.z > a.h.max(a.water) + 7. || a.depth() >= 3.8) {
+            return;
         }
+        self.publish_beds(center);
         let wanted = feet.z <= a.h.max(a.water) + 7.
             && a.depth() < 3.8
             && (force
@@ -414,7 +481,7 @@ impl Wilderness {
             return;
         }
         let overlapping = self.shore.as_deref().filter(|s| s.contains(center));
-        if overlapping.is_none() {
+        if overlapping.is_none() && !self.grains.falling.is_empty() {
             // A teleport must not transport airborne sand to a different
             // continent. Resolve it on the departure bed before unloading.
             if let Some(s) = &mut self.shore {
@@ -431,18 +498,10 @@ impl Wilderness {
                     packet.volume_m3 -= v;
                     self.grains.hand_m3 += packet.volume_m3.max(0.);
                 }
-                self.memory.store(s.origin.truncate(), &s.ground);
+                self.memory.store_wet(s.origin.truncate(), &s.ground);
             }
         }
-        self.shore = wanted.then(|| {
-            Box::new(Shore::create(
-                &self.world,
-                &self.memory,
-                center,
-                self.shore.as_deref().filter(|s| s.contains(center)),
-                &self.waves,
-            ))
-        });
+        self.handoff(wanted.then_some(center));
     }
 
     pub(super) fn earth_tool(
@@ -471,6 +530,7 @@ impl Wilderness {
         self.sand_focus = Some(p + s.origin);
         let xy = p.truncate();
         let kind = s.ground.material(xy);
+        s.tracked = true;
         let message = if key.tamp {
             s.ground.tamp(xy, 0.175, FIXED_STEP);
             format!(
@@ -585,6 +645,24 @@ impl Wilderness {
         dt: f32,
     ) {
         self.waves.step(&self.world, dt);
+        // Disjoint reaches keep the full water/soil step even when the player
+        // has no local water. A shared strip only ever has one active owner.
+        for far in &mut self.reaches {
+            if self
+                .shore
+                .as_ref()
+                .is_some_and(|s| s.intersects(far.origin.truncate()))
+            {
+                continue;
+            }
+            far.water
+                .receive(self.waves.active_pages() > 0, |p| self.waves.sample(p));
+            far.displace(&self.world, &self.active, &self.moved, rigids);
+            if far.ground.unstable() {
+                far.ground.settle();
+            }
+            far.solve(&self.world, &self.air, self.wind, dt);
+        }
         let Some(s) = &mut self.shore else { return };
         s.water
             .receive(self.waves.active_pages() > 0, |p| self.waves.sample(p));
@@ -616,38 +694,12 @@ impl Wilderness {
             p.volume_m3 > 1e-10
         });
 
-        s.water.clear_obstacles();
-        for a in self.active.values() {
-            let o = a.object;
-            if !o.kind.tree() && (o.pos.truncate() - s.origin.truncate()).length_squared() < 250. {
-                let (p, r) = o.rest_pose(&self.world);
-                s.obstacle(o, p, r, rigids.world.colliders.get(a.handle));
-            }
-        }
-        for f in self.moved.values() {
-            if let Some(h) = f.handle {
-                let col = rigids.world.bodies[h]
-                    .colliders()
-                    .first()
-                    .and_then(|&id| rigids.world.colliders.get(id));
-                s.obstacle(f.source, f.pos, f.rotation, col);
-            }
-        }
+        s.displace(&self.world, &self.active, &self.moved, rigids);
         if !no_clip {
             s.step_foot(feet, velocity, dt, &mut self.waves, &self.world)
         }
         self.settle_bed(rigids);
         let s = self.shore.as_mut().unwrap();
-        s.water.set_wind(self.wind);
-        s.water.rain(self.air.rainfall_m_per_s() * dt);
-        if s.water.peak_depth() > 0.00001
-            || self.air.rain() > 0.
-            || s.water.surge_time().is_some()
-            || self.world.at(s.origin.truncate()).h < 0.48
-        {
-            s.water.step(&mut s.ground, dt);
-        } else {
-            s.ground.seepage(&mut s.water, dt);
-        }
+        s.solve(&self.world, &self.air, self.wind, dt);
     }
 }
