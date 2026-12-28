@@ -148,7 +148,7 @@ impl SoilMemory {
     fn record(&mut self, xy: Vec2, g: &Ground, wet: bool) {
         let (ox, oy) = Self::origin(xy);
         let mut sections = BTreeMap::<_, Vec<_>>::new();
-        for (&i, c) in &g.strata.cores {
+        for (i, c) in g.strata.cores.iter() {
             let (x, y) = (i % WIDTH, i / WIDTH);
             if x + 1 == WIDTH || y + 1 == HEIGHT {
                 continue;

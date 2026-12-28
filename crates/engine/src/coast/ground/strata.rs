@@ -1,6 +1,7 @@
 //! Sparse cut cells in SI units. A core stores occupied vertical intervals
 //! relative to its generated surface. Adjacent runs can touch or have air
 //! between them. The 2D water bed follows the first open interval.
+mod pages;
 mod seepage;
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -339,7 +340,7 @@ pub struct Stratum {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Strata {
-    pub cores: BTreeMap<usize, Core>,
+    pub cores: pages::Sections,
     pub open: BTreeSet<usize>,
     pub host: Vec<Soil>,
     pub revision: u64,
@@ -367,7 +368,7 @@ impl Ground {
     pub(super) fn surface_kind(&self, i: usize) -> Soil {
         self.strata
             .cores
-            .get(&i)
+            .get(i)
             .map_or_else(|| self.host(i), Core::top_kind)
     }
     pub fn material(&self, p: Vec2) -> Soil {
@@ -378,7 +379,7 @@ impl Ground {
         let core = self
             .strata
             .cores
-            .get(&i)
+            .get(i)
             .cloned()
             .unwrap_or_else(|| self.generate(i));
         core.0
@@ -393,7 +394,7 @@ impl Ground {
     }
     pub fn ledges(&self) -> impl Iterator<Item = (Vec2, Stratum)> + '_ {
         self.strata.open.iter().flat_map(move |&i| {
-            self.strata.cores[&i].suspended().iter().map(move |b| {
+            self.strata.cores[i].suspended().iter().map(move |b| {
                 (
                     Self::point(i),
                     Stratum {
@@ -410,14 +411,14 @@ impl Ground {
         self.strata.open.iter().copied()
     }
     pub fn exposed(&self) -> impl Iterator<Item = (usize, Soil)> + '_ {
-        self.strata.cores.iter().map(|(&i, c)| (i, c.top_kind()))
+        self.strata.cores.iter().map(|(i, c)| (i, c.top_kind()))
     }
     pub fn disturbed(&self, p: Vec2) -> bool {
         if self.strata.cores.is_empty() {
             return false;
         }
         let i = Self::nearest(p);
-        self.strata.cores.contains_key(&i) && (self.z[i] - self.initial[i]).abs() > 0.032
+        self.strata.cores.get(i).is_some() && (self.z[i] - self.initial[i]).abs() > 0.032
     }
     pub fn section_version(&self) -> u64 {
         self.strata.revision
@@ -427,7 +428,7 @@ impl Ground {
             return false;
         }
         let i = Self::nearest(p.truncate());
-        if let Some(c) = self.strata.cores.get(&i) {
+        if let Some(c) = self.strata.cores.get(i) {
             let h = p.z - self.initial[i];
             h <= BASE || c.0.iter().any(|b| h >= b.lo && h <= b.hi)
         } else {
@@ -440,7 +441,7 @@ impl Ground {
         }
         self.strata
             .cores
-            .get(&i)
+            .get(i)
             .and_then(|c| c.suspended().first())
             .map_or(f32::INFINITY, |b| {
                 (self.initial[i] + b.lo - self.z[i] - 2. * EPS).max(0.)
@@ -450,16 +451,16 @@ impl Ground {
     /// The next pass may mobilise a different material underneath it.
     pub(super) fn slide(&mut self, up: usize, down: usize, wanted: f32) -> f32 {
         if self.strata.cores.is_empty()
-            || !(self.strata.cores.contains_key(&up) || self.strata.cores.contains_key(&down))
+            || !(self.strata.cores.get(up).is_some() || self.strata.cores.get(down).is_some())
         {
             return wanted;
         }
         for i in [up, down] {
-            if !self.strata.cores.contains_key(&i) {
+            if self.strata.cores.get(i).is_none() {
                 self.init_core(i);
             }
         }
-        let source = &self.strata.cores[&up];
+        let source = &self.strata.cores[up];
         let top = source.0[source.floor_count() - 1];
         let actual = wanted.min(top.height());
         if actual <= 0. {
@@ -470,14 +471,14 @@ impl Ground {
             hi: actual,
             ..top
         };
-        if !self.strata.cores.get_mut(&down).unwrap().push(parcel) {
+        if !self.strata.cores.get_mut(down).unwrap().push(parcel) {
             return 0.;
         }
         self.shift_layer(up, -actual, top.kind);
         actual
     }
     pub(super) fn shift_layer(&mut self, i: usize, dh: f32, kind: Soil) {
-        if let Some(core) = self.strata.cores.get_mut(&i) {
+        if let Some(core) = self.strata.cores.get_mut(i) {
             core.surface_shift(dh, kind, self.skin[i].wet);
         }
     }
@@ -486,7 +487,7 @@ impl Ground {
             .open
             .iter()
             .map(|i| {
-                self.strata.cores[i]
+                self.strata.cores[*i]
                     .suspended()
                     .iter()
                     .map(|b| f64::from(b.height()))
@@ -525,7 +526,7 @@ impl Ground {
                 continue;
             }
             self.init_core(i);
-            let mut c = self.strata.cores[&i].clone();
+            let mut c = self.strata.cores[i].clone();
             let top = c.0.last_mut().unwrap();
             let law = top.kind.law();
             let limit = (0.045 - self.skin[i].packed).max(0.);
@@ -573,7 +574,7 @@ impl Ground {
                 continue;
             }
             self.init_core(i);
-            let mut c = self.strata.cores[&i].clone();
+            let mut c = self.strata.cores[i].clone();
             if c.0.len() >= LIMIT {
                 continue;
             }
@@ -642,7 +643,7 @@ impl Ground {
                 continue;
             }
             self.init_core(i);
-            let mut c = self.strata.cores[&i].clone();
+            let mut c = self.strata.cores[i].clone();
             let mut changed = false;
             while let Some(part) = load.stock.last_mut() {
                 if room <= EPS {
@@ -710,7 +711,7 @@ impl Ground {
             if i % WIDTH == WIDTH - 1 || i / WIDTH == HEIGHT - 1 {
                 continue;
             }
-            let core = &self.strata.cores[&i];
+            let core = &self.strata.cores[i];
             let mut start = core.floor_count();
             while start < core.0.len() {
                 let mut end = start + 1;
@@ -773,7 +774,7 @@ impl Ground {
             if runs.iter().all(|b| b.remaining >= 0.) {
                 continue;
             }
-            let mut c = self.strata.cores.remove(&i).unwrap();
+            let mut c = Core(std::mem::take(&mut self.strata.cores.get_mut(i).unwrap().0));
             let mut moved = false;
             for r in runs {
                 if r.remaining >= 0. {
@@ -807,33 +808,33 @@ impl Ground {
             return;
         }
         self.strata.tick = self.strata.tick.wrapping_add(1);
-        for (&i, c) in &mut self.strata.cores {
-            if !(i as u64 + self.strata.tick).is_multiple_of(8) {
-                continue;
-            }
-            let count = c.floor_count();
-            let mut above = self.skin[i].wet;
-            let mut volume = PORE_DEPTH;
-            for j in (0..count).rev() {
-                let b = c.0[j];
-                let cap = b.capacity().max(1e-8);
-                let mut rate = b.kind.law().permeability_mps;
-                if j + 1 < count {
-                    rate = rate.min(c.0[j + 1].kind.law().permeability_mps);
+        for page in self.strata.cores.pages() {
+            for i in self.strata.cores.phase(page, self.strata.tick) {
+                let c = self.strata.cores.get_mut(i).unwrap();
+                let count = c.floor_count();
+                let mut above = self.skin[i].wet;
+                let mut volume = PORE_DEPTH;
+                for j in (0..count).rev() {
+                    let b = c.0[j];
+                    let cap = b.capacity().max(1e-8);
+                    let mut rate = b.kind.law().permeability_mps;
+                    if j + 1 < count {
+                        rate = rate.min(c.0[j + 1].kind.law().permeability_mps);
+                    }
+                    let flux = rate * dt * 8. * (1.8 * (above - b.wet) + above * above);
+                    let max_down = (above * volume).min((1. - b.wet) * cap).max(0.);
+                    let max_up = (b.wet * cap).min((1. - above) * volume).max(0.);
+                    let flow = flux.clamp(-max_up, max_down);
+                    let out = (above - flow / volume).clamp(0., 1.);
+                    if j == count - 1 {
+                        self.skin[i].wet = out
+                    } else {
+                        c.0[j + 1].wet = out
+                    }
+                    above = (b.wet + flow / cap).clamp(0., 1.);
+                    c.0[j].wet = above;
+                    volume = cap;
                 }
-                let flux = rate * dt * 8. * (1.8 * (above - b.wet) + above * above);
-                let max_down = (above * volume).min((1. - b.wet) * cap).max(0.);
-                let max_up = (b.wet * cap).min((1. - above) * volume).max(0.);
-                let flow = flux.clamp(-max_up, max_down);
-                let out = (above - flow / volume).clamp(0., 1.);
-                if j == count - 1 {
-                    self.skin[i].wet = out
-                } else {
-                    c.0[j + 1].wet = out
-                }
-                above = (b.wet + flow / cap).clamp(0., 1.);
-                c.0[j].wet = above;
-                volume = cap;
             }
         }
     }

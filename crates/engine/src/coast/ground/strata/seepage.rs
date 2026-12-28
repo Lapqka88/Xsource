@@ -34,27 +34,27 @@ impl Ground {
         self.deep_water_m3() - self.strata.initial_pores
     }
     pub(in crate::coast::ground) fn init_core(&mut self, i: usize) {
-        if !self.strata.cores.contains_key(&i) {
+        if self.strata.cores.get(i).is_none() {
             let c = self.generate(i);
             self.strata.initial_pores += c.water();
             self.strata.cores.insert(i, c);
         }
     }
     fn seep_face(&mut self, sea: &mut Sea, i: usize, j: usize, dt: f32) {
-        let size = self.strata.cores[&i].0.len();
-        let other = self.strata.cores.get(&j).map_or(0, |c| c.0.len());
+        let size = self.strata.cores[i].0.len();
+        let other = self.strata.cores.get(j).map_or(0, |c| c.0.len());
         let a = self.initial[i];
         let b = self.initial[j];
         let site = (j / WIDTH / 2) * FLOW_WIDTH + (j % WIDTH / 2);
         // Iterate touching layers below the neighbour's exposed surface.
         // Only the lower index initiates a paired transaction.
         for band in 0..size {
-            let mut layer = self.strata.cores[&i].0[band];
+            let mut layer = self.strata.cores[i].0[band];
             let conductance = layer.kind.law().permeability_mps;
             let z0 = a + layer.lo;
             let z1 = a + layer.hi;
             if i < j && other > 0 {
-                let target = self.strata.cores.get_mut(&j).unwrap();
+                let target = self.strata.cores.get_mut(j).unwrap();
                 for q in &mut target.0 {
                     let contact = z1.min(b + q.hi) - z0.max(b + q.lo);
                     if contact <= 0. {
@@ -87,7 +87,7 @@ impl Ground {
                     layer.absorb(sea.seep(site, take));
                 }
             }
-            self.strata.cores.get_mut(&i).unwrap().0[band] = layer;
+            self.strata.cores.get_mut(i).unwrap().0[band] = layer;
         }
     }
 
@@ -97,16 +97,11 @@ impl Ground {
         }
         self.permeate(dt);
         let phase = self.strata.tick;
-        let active: Vec<_> = self
-            .strata
-            .cores
-            .keys()
-            .copied()
-            .filter(|i| (*i as u64 + phase).is_multiple_of(8))
-            .collect();
-        for i in active {
-            for j in neighbours(i) {
-                self.seep_face(sea, i, j, dt * 8.);
+        for page in self.strata.cores.pages() {
+            for i in self.strata.cores.phase(page, phase) {
+                for j in neighbours(i) {
+                    self.seep_face(sea, i, j, dt * 8.);
+                }
             }
         }
     }

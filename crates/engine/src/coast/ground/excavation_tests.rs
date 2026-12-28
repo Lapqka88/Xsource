@@ -96,7 +96,7 @@ fn seepage_moves_real_water_across_a_raised_bank() {
             let i = (HEIGHT / 2) * WIDTH + WIDTH / 2 + x;
             g.z[i] = 0.18;
             g.init_core(i);
-            for b in &mut g.strata.cores.get_mut(&i).unwrap().0 {
+            for b in &mut g.strata.cores.get_mut(i).unwrap().0 {
                 b.wet = 0.;
             }
         }
@@ -138,7 +138,7 @@ fn capillary_exchange_and_stratified_shovel_balance() {
     assert!(g.volume_error().abs() < 1e-6);
     let mut amount = 0.;
     let mut pore = 0.;
-    for (&i, c) in &g.strata.cores {
+    for (i, c) in g.strata.cores.iter() {
         if Ground::point(i).x < 0.5 {
             continue;
         }
