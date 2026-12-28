@@ -25,6 +25,7 @@ mod gear;
 pub use equipment::HeldView;
 mod locomotion;
 pub mod materials;
+pub mod motion;
 mod rigid;
 mod scripted;
 mod templates;
@@ -443,6 +444,7 @@ pub struct Simulation {
     triggers: Vec<TriggerState>,
     props: Vec<PropBody>,
     rigids: rigid::RigidWorld,
+    motions: Vec<motion::Controller>,
     pub coast: Option<Box<Coast>>,
     pub wilderness: Option<Box<Wilderness>>,
     contacts: Vec<ContactEvent>,
@@ -726,7 +728,7 @@ impl Simulation {
             .position(|e| e.property("xsource_ground") == Some("sand"));
         let valley = crate::wild::Config::from_scene(scene).filter(|_| beach.is_none());
         let outdoors = beach.is_some() || valley.is_some();
-        let gravity = if outdoors {
+        let gravity = if outdoors || motion::is_lab(scene) {
             units::to_hammer(9.81)
         } else {
             settings.gravity
@@ -750,7 +752,8 @@ impl Simulation {
         let props = prop_ids
             .into_iter()
             .filter_map(|id| rigids.spawn(scene, id))
-            .collect();
+            .collect::<Vec<_>>();
+        let motions = motion::bind(scene, &props, &mut rigids.world);
         let mut sim = Self {
             clock: Default::default(),
             player_pos,
@@ -820,6 +823,7 @@ impl Simulation {
             triggers,
             props,
             rigids,
+            motions,
             coast,
             wilderness,
             contacts: Vec::new(),
@@ -995,7 +999,8 @@ impl Simulation {
             }
             self.coast_controls(scene, input);
         } else {
-            if input.interact {
+            if input.interact && (self.held_prop.is_some() || !self.try_shove(scene, input.sprint))
+            {
                 self.handle_interact(scene);
             }
             let mut fire = input;
@@ -3574,6 +3579,10 @@ impl Simulation {
                 .map(|e| e.name.as_str())
                 .unwrap_or("предмет");
             self.prompt = Some(format!("E — отпустить  •  ЛКМ — бросить «{name}»"));
+            return;
+        }
+        if let Some(prompt) = self.shove_prompt(scene) {
+            self.prompt = Some(prompt);
             return;
         }
         self.prompt = self.find_interact_target(scene).and_then(|tgt| match tgt {

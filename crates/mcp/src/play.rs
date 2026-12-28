@@ -23,7 +23,13 @@ impl Session {
         let yaw = step.yaw_deg.map(yaw).transpose()?;
         let pitch = step.pitch_deg.map(pitch).transpose()?;
         let action = step.action;
-        if !matches!(action, Action::None | Action::Jump | Action::Interact) {
+        let strong_shove = matches!(action, Action::StrongShove);
+        if strong_shove {
+            ensure!(
+                self.motion_lab,
+                "Сильный толчок доступен только на стенде motion"
+            );
+        } else if !matches!(action, Action::None | Action::Jump | Action::Interact) {
             ensure!(
                 Config::from_scene(&self.edit).is_some() || coast::is_beach(&self.edit),
                 "Действия с природными объектами доступны в долине и на пляже"
@@ -64,7 +70,8 @@ impl Session {
                 forward: step.forward,
                 right: step.right,
                 jump: first && matches!(action, Action::Jump),
-                interact: first && matches!(action, Action::Interact),
+                interact: first && (strong_shove || matches!(action, Action::Interact)),
+                sprint: first && strong_shove,
                 yaw: yaw.unwrap_or(sim.yaw),
                 pitch: pitch.unwrap_or(sim.pitch),
                 coast: hand,

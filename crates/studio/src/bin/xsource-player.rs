@@ -35,6 +35,7 @@ mod terrain_args;
 #[derive(Clone)]
 struct Args {
     terrain: terrain_args::TerrainArgs,
+    motion: bool,
     coast: bool,
     camp: bool,
     game: Option<xsource::sim::BeachGame>,
@@ -63,6 +64,7 @@ impl Default for Args {
     fn default() -> Self {
         Self {
             terrain: Default::default(),
+            motion: false,
             coast: false,
             camp: false,
             game: None,
@@ -105,6 +107,7 @@ fn parse_args() -> Result<Args> {
             continue;
         }
         match arg.as_str() {
+            "--motion" => a.motion = true,
             "--coast" => a.coast = true,
             "--camp" => {
                 a.coast = true;
@@ -159,7 +162,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --motion  Испытательный зал с активным манекеном\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -221,6 +224,13 @@ type LoadedProject = (Project, PathBuf);
 
 fn discover_initial(args: &Args) -> Result<(Option<LoadedProject>, Scene, usize, Vec<String>)> {
     let mut mounted_maps = Vec::new();
+    if args.motion {
+        ensure!(
+            !args.terrain.enabled && !args.coast && args.target.is_none() && args.level.is_none(),
+            "Для --motion не указывайте другой уровень или параметры генератора"
+        );
+        return Ok((None, xsource::sim::motion::test_scene(), 0, mounted_maps));
+    }
     if args.terrain.enabled {
         return Ok((
             None,
@@ -419,7 +429,10 @@ impl PlayerApp {
             .unwrap_or_default();
         let beach =
             xsource::coast::is_beach(&scene) || xsource::wild::Config::from_scene(&scene).is_some();
-        if project.is_none() && beach {
+        if args.motion {
+            // The player looks at the chest from eye level, unlike the lower studio camera.
+            settings.fov = 49.;
+        } else if project.is_none() && beach {
             settings.fov = scene.camera.fov;
         }
         scene.camera.fov = settings.fov;
@@ -757,7 +770,10 @@ impl eframe::App for PlayerApp {
             self.quick_load();
         }
         if !self.paused {
-            if self.sim.health <= 0. && ctx.input(|i| i.key_pressed(Key::Enter)) {
+            if (self.sim.health <= 0. && ctx.input(|i| i.key_pressed(Key::Enter)))
+                || (ctx.input(|i| i.key_pressed(Key::R))
+                    && xsource::sim::motion::is_lab(&self.scene))
+            {
                 self.restart_level(&ctx);
             }
             if ctx.input(|i| i.key_pressed(Key::F)) {
@@ -865,7 +881,13 @@ impl eframe::App for PlayerApp {
                 &self.scene,
                 Some(&self.sim),
                 self.paused,
-                "Esc — пауза",
+                if self.sim.motion_states().next().is_some()
+                    && xsource::sim::motion::is_lab(&self.scene)
+                {
+                    "R — заново      Esc — пауза"
+                } else {
+                    "Esc — пауза"
+                },
                 self.show_subtitles,
             );
 

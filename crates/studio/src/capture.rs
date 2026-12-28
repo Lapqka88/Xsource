@@ -1,46 +1,68 @@
 mod sequence;
 use super::Args;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::{path::Path, time::Instant};
-use xsource::Scene;
+use xsource::{
+    Scene,
+    sim::{FIXED_STEP, PlayerInput, Simulation, motion::CHEST},
+};
 use xsource_renderer::{Renderer, read_rgba8 as pixels};
 
+// One absolute timeline for seeking and recording. A seek past the impulse
+// must never schedule a second one relative to the start of the movie.
+fn advance(args: &Args, scene: &mut Scene, sim: &mut Simulation) -> Result<()> {
+    if sim.tick_count() == 24
+        && let Some(strength) = args.shove
+    {
+        let chest = sim
+            .motion_states()
+            .next()
+            .context("На стенде нет манекена")?
+            .entities[CHEST];
+        let impulse = xsource::Vec3::new(-1., 0.18, 0.).normalize() * strength;
+        anyhow::ensure!(
+            sim.apply_impulse(chest, impulse),
+            "Не удалось приложить импульс {strength} Н·с к груди манекена"
+        );
+    }
+    let input = PlayerInput {
+        yaw: sim.yaw,
+        pitch: sim.pitch,
+        ..Default::default()
+    };
+    sim.step(scene, input, FIXED_STEP);
+    Ok(())
+}
+
 pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
-    let simulation =
-        if xsource::coast::is_beach(scene) || xsource::wild::Config::from_scene(scene).is_some() {
-            use xsource::sim::{FIXED_STEP, PlayerInput, Simulation};
-            let mut sim = Simulation::start(scene);
-            if let Some(c) = sim.coast.as_mut() {
-                c.take = args.take;
+    let outdoor =
+        xsource::coast::is_beach(scene) || xsource::wild::Config::from_scene(scene).is_some();
+    let simulation = if args.motion || outdoor {
+        let mut sim = Simulation::start(scene);
+        if let Some(c) = sim.coast.as_mut() {
+            c.take = args.take;
+        }
+        if args.surge {
+            if let Some(c) = &mut sim.coast {
+                c.water.trigger_surge();
             }
-            let mut input = PlayerInput {
-                yaw: sim.yaw,
-                pitch: sim.pitch,
-                ..Default::default()
-            };
-            if args.surge {
-                if let Some(c) = &mut sim.coast {
-                    c.water.trigger_surge();
-                }
-                if let Some(w) = &mut sim.wilderness {
-                    anyhow::ensure!(
-                        w.surge(),
-                        "Выберите --start surf или --start river для волны"
-                    );
-                }
+            if let Some(w) = &mut sim.wilderness {
+                anyhow::ensure!(
+                    w.surge(),
+                    "Выберите --start surf или --start river для волны"
+                );
             }
-            for _ in 0..(args.at / FIXED_STEP).round() as u32 {
-                sim.step(scene, input, FIXED_STEP);
-                input.yaw = sim.yaw;
-                input.pitch = sim.pitch;
-            }
-            if args.take.is_some() && args.camera.is_none() {
-                scene.camera = sim.camera(scene.camera.fov);
-            }
-            Some(sim)
-        } else {
-            None
-        };
+        }
+        for _ in 0..(args.at / FIXED_STEP).round() as u32 {
+            advance(args, scene, &mut sim)?;
+        }
+        if args.take.is_some() && args.camera.is_none() {
+            scene.camera = sim.camera(scene.camera.fov);
+        }
+        Some(sim)
+    } else {
+        None
+    };
     let xsource_renderer::GraphicsDevice {
         adapter,
         device: d,
@@ -56,8 +78,7 @@ pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
     let mut renderer = Renderer::with_adapter(&d, &q, &adapter, ngx);
     println!(
         "RTX Ray Query: {} | Upscale: {} | {}",
-        if simulation.is_none() && renderer.capabilities().ray_tracing && args.options.rtx_enabled()
-        {
+        if !outdoor && renderer.capabilities().ray_tracing && args.options.rtx_enabled() {
             "ON"
         } else {
             "OFF"
@@ -75,12 +96,15 @@ pub(super) fn run(args: &Args, scene: &mut Scene) -> Result<()> {
         return sequence::run(
             args,
             scene,
-            simulation.expect("validated outdoor scene"),
+            simulation.context("Для записи или замера нужна симуляция сцены")?,
             renderer,
             &d,
             &q,
         );
     }
+    // The test rig is already at the requested tick in the scene. The
+    // procedural terrain, on the other hand, needs its live simulation.
+    let simulation = simulation.filter(|_| outdoor);
     let draw = |renderer: &mut Renderer| {
         renderer.draw_interpolated(scene, &scene.camera, args.options, simulation.as_ref())
     };
@@ -152,4 +176,38 @@ pub fn save(d: &wgpu::Device, q: &wgpu::Queue, tex: &wgpu::Texture, path: &Path)
         image::ColorType::Rgba8,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xsource::sim::motion::{Phase, test_scene};
+
+    #[test]
+    fn shove_uses_the_absolute_tick_even_after_seeking() -> Result<()> {
+        let args = Args {
+            motion: true,
+            shove: Some(185.),
+            ..Default::default()
+        };
+        let mut scene = test_scene();
+        let mut sim = Simulation::start(&scene);
+        for _ in 0..24 {
+            advance(&args, &mut scene, &mut sim)?;
+        }
+        assert_eq!(sim.motion_states().next().unwrap().phase, Phase::Balancing);
+        advance(&args, &mut scene, &mut sim)?;
+        assert_eq!(sim.motion_states().next().unwrap().phase, Phase::Bracing);
+        // After the seek even an impulse that the solver would reject
+        // must be ignored, including 24 ticks into the recording.
+        let after_seek = Args {
+            shove: Some(f32::MAX),
+            ..args
+        };
+        for _ in 0..26 {
+            advance(&after_seek, &mut scene, &mut sim)?;
+        }
+        assert_eq!(sim.tick_count(), 51);
+        Ok(())
+    }
 }

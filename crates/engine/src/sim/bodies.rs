@@ -168,6 +168,9 @@ impl Simulation {
         }
         if impulse_ns != Vec3::ZERO {
             self.rigids.world.bodies[p.handle].apply_impulse_at_point(impulse_ns, point, true);
+            for actor in &mut self.motions {
+                actor.note_impulse(entity, impulse_ns);
+            }
         }
         true
     }
@@ -276,6 +279,9 @@ impl Simulation {
         }
         for step in 0..rigid::SUBSTEPS {
             self.solve_grab();
+            for actor in &mut self.motions {
+                actor.drive(&mut self.rigids.world);
+            }
             self.rigids.substep(step, self.coast.as_deref());
             let c = &self.rigids.world.physics_pipeline.counters;
             self.clock.stats.broad_phase_ms += c.broad_phase_time_ms();

@@ -185,6 +185,9 @@ pub(super) fn dynamic(scene: &Scene, e: &Entity) -> Option<Geometry> {
     let key = e.property("xsource_collider").unwrap_or("auto");
     let cylinder = e.mesh == Some(1) && (half.x - half.y).abs() < 0.00001;
     let (shape, local, kind) = match key {
+        "active_segment" if let Some((shape, kind)) = super::motion::shape(e) => {
+            (shape, Pose::IDENTITY, kind)
+        }
         "support_hull" if let Some(shape) = weathered_hull(mesh, e) => {
             (shape, Pose::IDENTITY, ColliderKind::Convex)
         }

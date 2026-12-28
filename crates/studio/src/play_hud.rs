@@ -330,6 +330,88 @@ fn wild_hud(p: &Painter, view: Rect, sim: &Simulation, w: &xsource::sim::Wildern
     }
 }
 
+fn motion_hud(
+    p: &Painter,
+    view: Rect,
+    state: xsource::sim::motion::MotionState,
+    prompt: Option<&str>,
+    exit_hint: &str,
+) {
+    use xsource::sim::motion::Phase;
+    let (label, tint) = match state.phase {
+        Phase::Balancing => ("Равновесие", VITAL),
+        Phase::Staggering => ("Шаг для опоры", ACCENT),
+        Phase::Bracing => ("Защита при падении", Color32::from_rgb(255, 195, 84)),
+        Phase::Fallen => ("На полу", CRITICAL),
+        Phase::Recovering => ("Подъём", ACCENT),
+    };
+    let wide = view.width() > 940.;
+    let anchor = view.left_bottom() + egui::vec2(20., if wide { -20. } else { -69. });
+    let size = egui::vec2(232., 86.);
+    let panel = Rect::from_min_size(anchor - egui::vec2(0., size.y), size);
+    glass::surface(
+        p,
+        panel,
+        14.,
+        Color32::from_rgba_unmultiplied(11, 20, 32, 220),
+        BORDER_HUD,
+    );
+    let at = panel.left_top() + egui::vec2(16., 17.);
+    p.circle_filled(at + egui::vec2(3., 0.), 3.5, tint);
+    p.text(
+        at + egui::vec2(14., 0.),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(16.),
+        TEXT_PRIMARY,
+    );
+    for (i, name) in ["Левая", "Правая"].iter().enumerate() {
+        let pos = at + egui::vec2(i as f32 * 104., 26.);
+        let grounded = state.supported_feet[i];
+        let stroke = if grounded { tint } else { TEXT_MUTED };
+        let bar = Rect::from_min_size(pos - egui::vec2(0., 3.), egui::vec2(18., 6.));
+        if grounded {
+            p.rect_filled(bar, 2., stroke);
+        } else {
+            p.rect_stroke(bar, 2., Stroke::new(1., stroke), egui::StrokeKind::Inside);
+        }
+        p.text(
+            pos + egui::vec2(24., 0.),
+            Align2::LEFT_CENTER,
+            *name,
+            FontId::proportional(12.),
+            stroke,
+        );
+    }
+    p.text(
+        at + egui::vec2(0., 50.),
+        Align2::LEFT_CENTER,
+        format!(
+            "Центр масс   {:.2} м     {:.2} м/с",
+            state.center_m.z,
+            state.velocity_mps.length()
+        ),
+        FontId::proportional(13.),
+        TEXT_PRIMARY,
+    );
+    let action = prompt.unwrap_or("Наведите прицел на манекен");
+    draw_badge_centered(
+        p,
+        view.center_bottom() - egui::vec2(0., 36.),
+        action,
+        ACCENT,
+    );
+    if wide {
+        p.text(
+            view.right_bottom() - egui::vec2(20., 36.),
+            Align2::RIGHT_CENTER,
+            exit_hint,
+            FontId::proportional(13.),
+            TEXT_PRIMARY,
+        );
+    }
+}
+
 pub fn draw_play_hud(
     painter: &Painter,
     rect: Rect,
@@ -446,6 +528,14 @@ pub fn draw_play_hud(
             FontId::proportional(17.),
             TEXT_PRIMARY,
         );
+        return;
+    }
+    if let Some(state) = sim.motion_states().next()
+        && xsource::sim::motion::is_lab(scene)
+    {
+        if !paused {
+            motion_hud(painter, rect, state, sim.prompt.as_deref(), exit_hint);
+        }
         return;
     }
     let inv = &sim.inventory;

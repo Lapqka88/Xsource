@@ -42,6 +42,8 @@ pub(crate) struct Args {
     pub play: bool,
     pub options: Options,
     pub camera: Option<[f32; 5]>,
+    pub motion: bool,
+    pub shove: Option<f32>,
     pub coast: bool,
     pub camp: bool,
     pub take: Option<xsource::coast::Take>,
@@ -83,6 +85,12 @@ fn main() -> Result<()> {
             "--mount" => a.mounts.push(value()?.into()),
             "--play" => a.play = true,
             "--defaults" => {}
+            "--motion" => a.motion = true,
+            "--shove" => {
+                let impulse = finite_value(&value()?)?;
+                ensure!(impulse >= 0., "Импульс --shove должен быть неотрицательным");
+                a.shove = Some(impulse);
+            }
             "--coast" => a.coast = true,
             "--camp" => {
                 a.coast = true;
@@ -153,7 +161,7 @@ fn main() -> Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --record КЛИП.mp4 [--duration СЕКУНДЫ]  --live-bench КАДРЫ\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --sharpness ЧИСЛО  --contrast ЧИСЛО  --saturation ЧИСЛО\n  --temperature ЧИСЛО  --tint ЧИСЛО  --gamma ЧИСЛО  --lift ЧИСЛО  --highlights ЧИСЛО\n  --grain ЧИСЛО  --vignette ЧИСЛО  --occlusion ЧИСЛО  --bloom-threshold ЧИСЛО\n  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs map|hierarchy|palette,object|io|materials|scene|graphics,project|content|profiler|console  --defaults\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
+                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --motion  [--shove Н·с] [--at СЕКУНДЫ]  Стенд манекена, толчок в грудь через 0,4 с\n    --render КАДР.png или --record КЛИП.mp4 [--duration СЕКУНДЫ]\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --record КЛИП.mp4 [--duration СЕКУНДЫ]  --live-bench КАДРЫ\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --sharpness ЧИСЛО  --contrast ЧИСЛО  --saturation ЧИСЛО\n  --temperature ЧИСЛО  --tint ЧИСЛО  --gamma ЧИСЛО  --lift ЧИСЛО  --highlights ЧИСЛО\n  --grain ЧИСЛО  --vignette ЧИСЛО  --occlusion ЧИСЛО  --bloom-threshold ЧИСЛО\n  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs map|hierarchy|palette,object|io|materials|scene|graphics,project|content|profiler|console  --defaults\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
@@ -168,7 +176,17 @@ fn main() -> Result<()> {
         a.mounts.insert(0, root);
     }
     let t = Instant::now();
-    let mut scene = if a.terrain.enabled {
+    ensure!(
+        a.shove.is_none() || (a.motion && (a.render.is_some() || a.record.is_some())),
+        "Для --shove укажите --motion и один из режимов --render или --record"
+    );
+    let mut scene = if a.motion {
+        ensure!(
+            !a.terrain.enabled && !a.coast && a.file.is_none(),
+            "Для --motion не указывайте другой уровень или параметры генератора"
+        );
+        xsource::sim::motion::test_scene()
+    } else if a.terrain.enabled {
         a.terrain.generate(a.coast || a.file.is_some())?
     } else if a.coast {
         ensure!(a.file.is_none(), "Укажите либо --coast, либо файл сцены");
@@ -209,15 +227,15 @@ fn main() -> Result<()> {
     let offscreen = animation || a.render.is_some() || a.frames > 0;
     if animation {
         ensure!(
-            xsource::coast::is_beach(&scene) || valley,
-            "Для --record или --live-bench нужна сцена берега или долины"
-        );
-        ensure!(
             a.frames == 0
                 && a.render.is_none()
                 && a.ui_capture.is_none()
                 && !(a.live_frames > 0 && a.record.is_some()),
             "Для записи, снимка и замера нужны отдельные запуски"
+        );
+        ensure!(
+            xsource::coast::is_beach(&scene) || valley || a.motion,
+            "Для --record или --live-bench нужен берег, долина или стенд --motion"
         );
     }
     if let Some(duration) = a.duration {
@@ -232,10 +250,10 @@ fn main() -> Result<()> {
             a.play = true;
         }
     }
-    if a.at > 0. || a.surge || a.sun.is_some() {
+    if (a.at > 0. && !a.motion) || a.surge || a.sun.is_some() {
         ensure!(
             xsource::coast::is_beach(&scene) || valley,
-            "Для --sun, --at и --surge нужна сцена берега или долины"
+            "Для --sun и --surge нужен берег или долина, для --at также подходит --motion"
         );
     }
     ensure!(

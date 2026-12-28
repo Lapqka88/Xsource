@@ -157,6 +157,34 @@ fn only_the_game_copy_advances_and_active_trees_have_colliders() {
 }
 
 #[test]
+fn motion_lab_reports_the_aimed_shove_and_keeps_the_editor_pose() {
+    let mut s = session();
+    let shove = || args::<Step>(json!({"action":"strong_shove","ticks":1}));
+    assert!(s.step(shove()).is_err());
+    assert!(s.play.is_none());
+    s.open(args(json!({"source":"motion"}))).unwrap();
+    let initial = s.info();
+    assert_eq!(initial["motion_lab"], true);
+    for (action, phase) in [("interact", "staggering"), ("strong_shove", "bracing")] {
+        s.step(args(json!({"ticks":24}))).unwrap();
+        let before = s.info();
+        let actor = &before["simulation"]["motion"][0];
+        assert_eq!(actor["phase"], "balancing");
+        assert_eq!(
+            actor["entities"].as_array().unwrap().len(),
+            xsource::sim::motion::SEGMENTS
+        );
+        s.step(args(json!({"action":action,"ticks":1}))).unwrap();
+        let after = s.info();
+        assert_eq!(after["simulation"]["motion"][0]["phase"], phase);
+        s.stop().unwrap();
+        assert_eq!(s.info(), initial);
+    }
+    s.open(args(json!({"source":"demo"}))).unwrap();
+    assert!(s.step(shove()).is_err());
+}
+
+#[test]
 fn shore_probe_distinguishes_local_solver_and_far_field() {
     let mut s = session();
     s.open(args(

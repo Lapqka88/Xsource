@@ -1,6 +1,6 @@
 //! Capture only the engine colour target. No desktop, overlays or screen grabs.
 //! The live benchmark intentionally excludes readback and video encoding.
-use super::{Args, Renderer, Scene, pixels};
+use super::{Args, Renderer, Scene, advance, pixels};
 use anyhow::{Context, Result, ensure};
 use std::{
     io::Write,
@@ -8,7 +8,7 @@ use std::{
     process::{Child, Command, Stdio},
     time::Instant,
 };
-use xsource::sim::{FIXED_STEP, PlayerInput, Simulation, TICK_HZ};
+use xsource::sim::{Simulation, TICK_HZ};
 
 fn encoder(path: &Path, size: [u32; 2]) -> Result<Child> {
     ensure!(
@@ -92,22 +92,11 @@ pub(super) fn run(
         } else {
             sim.render_camera(s.camera.fov)
         };
-        renderer.draw_interpolated(s, &cam, args.options, Some(sim))
-    };
-    let advance = |sim: &mut Simulation, s: &mut Scene| {
-        sim.step(
-            s,
-            PlayerInput {
-                yaw: sim.yaw,
-                pitch: sim.pitch,
-                ..Default::default()
-            },
-            FIXED_STEP,
-        );
+        renderer.draw_interpolated(s, &cam, args.options, (!args.motion).then_some(sim))
     };
     for _ in 0..30 {
         if movie.is_none() {
-            advance(&mut sim, scene);
+            advance(args, scene, &mut sim)?;
         }
         draw(&mut renderer, scene, &sim);
     }
@@ -116,10 +105,14 @@ pub(super) fn run(
     let mut simulation_ms = 0.;
     let mut timings = Vec::with_capacity(frames as usize);
     let status = (|| -> Result<()> {
-        for _ in 0..frames {
+        for index in 0..frames {
             let frame = Instant::now();
-            advance(&mut sim, scene);
-            simulation_ms += sim.frame_stats().simulation_ms;
+            // A motion clip starts at the same completed tick as --render --at.
+            // Live benchmarks always measure a full simulation step per frame.
+            if !args.motion || movie.is_none() || index > 0 {
+                advance(args, scene, &mut sim)?;
+                simulation_ms += sim.frame_stats().simulation_ms;
+            }
             draw(&mut renderer, scene, &sim);
             if let Some(encoder) = movie.as_mut() {
                 let rgba = pixels(d, q, renderer.output())?;

@@ -8,7 +8,7 @@ use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 use xsource::{
     Camera, Entity, Kind, Scene, Vec3, coast,
     sim::{
-        STAND_EYE, Simulation, TICK_HZ, Weather,
+        STAND_EYE, Simulation, TICK_HZ, Weather, motion,
         units::{to_hammer, to_meters},
     },
     wild::{self, Config, Landscape, VISITS},
@@ -27,6 +27,7 @@ enum Change {
 pub struct Session {
     pub settings: Settings,
     pub edit: Scene,
+    pub motion_lab: bool,
     pub play: Option<Play>,
     pub landscape: Option<Arc<Landscape>>,
     pub copies: Vec<PathBuf>,
@@ -72,6 +73,7 @@ impl Session {
         Self {
             settings,
             edit: xsource::demo(),
+            motion_lab: false,
             play: None,
             landscape: None,
             copies: Vec::new(),
@@ -111,6 +113,20 @@ impl Session {
             })
         });
         let play = sim.map(|p| {
+            let motion: Vec<_> = p.motion_states().take(16).map(|state| {
+                let phase = match state.phase {
+                    motion::Phase::Balancing => "balancing",
+                    motion::Phase::Staggering => "staggering",
+                    motion::Phase::Bracing => "bracing",
+                    motion::Phase::Fallen => "fallen",
+                    motion::Phase::Recovering => "recovering",
+                };
+                json!({
+                    "entities": state.entities, "phase": phase, "phase_s": state.phase_seconds,
+                    "center_m": state.center_m, "velocity_m_s": state.velocity_mps,
+                    "supported_feet": state.supported_feet
+                })
+            }).collect();
             let forest = p.wilderness.as_deref().map(|w| json!({
                 "trees": w.world.trees.len(), "moved": w.moved.len(),
                 "resident_tiles": w.resident_tiles(), "resident_objects": w.resident_objects(),
@@ -121,7 +137,7 @@ impl Session {
             json!({
                 "ticks": p.tick_count(), "tick_hz": TICK_HZ, "time_s": p.time,
                 "feet_m": to_meters(p.player_pos), "velocity_m_s": to_meters(p.player_vel),
-                "grounded": p.grounded, "health": p.health, "forest": forest,
+                "grounded": p.grounded, "health": p.health, "forest": forest, "motion": motion,
                 "water_m3": p.coast.as_ref().map(|c| c.water.water_m3())
             })
         });
@@ -130,7 +146,7 @@ impl Session {
             "mode": if sim.is_some() {"play"} else {"edit"},
             "entities": s.entities.len(), "meshes": s.meshes.len(), "materials": s.materials.len(),
             "camera": camera_info(camera), "sun_deg": s.sun.normalize().z.clamp(-1.,1.).asin().to_degrees(),
-            "world": forest, "beach": coast::is_beach(s), "simulation": play,
+            "world": forest, "beach": coast::is_beach(s), "motion_lab": self.motion_lab, "simulation": play,
             "undo_depth": self.history.len(), "copies": self.copies.len(),
             "local_source": self.settings.local.is_some()
         })
@@ -159,6 +175,7 @@ impl Session {
             }
             Source::Beach => coast::beach(),
             Source::Camp => coast::camp(),
+            Source::Motion => motion::test_scene(),
             Source::Local => xsource::import::load(
                 self.settings
                     .local
@@ -196,6 +213,7 @@ impl Session {
         }
         self.history.clear();
         self.edit = s;
+        self.motion_lab = matches!(o.source, Source::Motion);
         Ok(CallToolResult::structured(self.info()))
     }
 
