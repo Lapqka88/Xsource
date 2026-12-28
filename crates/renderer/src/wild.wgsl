@@ -194,7 +194,9 @@ fn ground_vertex(index:u32,id:u32,water:bool)->View{
     }
     if water && exact<0.5{levels.y+=wave;}
     let pos=vec3f(xy,select(levels.x-down,levels.y,water));
-    return View(frame.vp*vec4f(pos/metre,1.),pos,n,map_uv(xy),vec4f(levels,exact,1.));
+    var hollow=0.;
+    if exact>0.5 && !water {hollow=select(0.,1.,soil_tag(xy)>=16u);}
+    return View(frame.vp*vec4f(pos/metre,1.),pos,n,map_uv(xy),vec4f(levels,exact,hollow));
 }
 
 // Rings outside the walkable map. The two adjacent samples on each side
@@ -234,6 +236,18 @@ fn ground_vertex(index:u32,id:u32,water:bool)->View{
 @vertex fn wild_land(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->View{return ground_vertex(i,j,false);}
 @vertex fn wild_water(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->View{return ground_vertex(i,j,true);}
 
+// Pulled vertices of the full section replace just the triangles that
+// touch at least one node with a void.
+@vertex fn wild_section(@builtin(vertex_index)i:u32)->View{
+    let cell=instances[i];
+    let pos=cell.pos.xyz;
+    return View(frame.vp*vec4f(pos/metre,1.),pos,cell.shape.xyz,map_uv(pos.xy),vec4f(cell.pos.w,heights(pos.xy).y,2.,cell.shape.w));
+}
+fn soil_tag(p:vec2f)->u32{
+    let g=vec2u(clamp(round((bank(p)+half_shore)*25.),vec2f(0.),vec2f(512.,448.)));
+    let site=g.y*513u+g.x;
+    return u32(shore_data[grain_offset+9218u+site/4u][site%4u]);
+}
 fn fallback(m:i32)->vec3f{
     let cols=array<vec3f,19>(vec3f(0.144,0.095,0.061),vec3f(0.199,0.117,0.043),vec3f(0.052,0.028,0.017),vec3f(0.23,0.29,0.07),vec3f(0.166,0.162,0.112),vec3f(0.26,0.21,0.19),vec3f(0.17,0.119,0.084),vec3f(0.78,0.81,0.83),vec3f(0.041,0.091,0.026),vec3f(0.038,0.082,0.022),vec3f(0.117,0.228,0.042),vec3f(0.063,0.13,0.024),vec3f(0.159,0.227,0.047),vec3f(0.19,0.25,0.053),vec3f(0.102,0.18,0.04),vec3f(0.13,0.086,0.043),vec3f(0.606,0.465,0.283),vec3f(0.212,0.198,0.174),vec3f(0.107,0.065,0.034));
     return cols[m];
@@ -322,6 +336,13 @@ fn hill_light(p:vec3f,far:f32)->f32{
         film=soil_at.w+first.z*0.18;
         if flood.y>0.004 {wet=1.;}
     }
+    var layer=0u;
+    if exact {layer=soil_tag(p.xy)&15u;}
+    if i.tint.z>1.5 {
+        wet=i.tint.w;
+        film=0.;
+        layer=u32(round(i.tint.x));
+    }
     wet=max(wet,region.weather.z*0.74);
     // Connected turf covers the shoulder. Only fractured scarps and
     // exposed ledges reveal rock. Break up both the contour and UVs.
@@ -354,7 +375,7 @@ fn hill_light(p:vec3f,far:f32)->f32{
     var ao=mix(a.ao,c.ao,m);
     var grit=mix(a.r,c.r,m);
     let rock_tint=mix(vec3f(1.),vec3f(0.673,0.781,0.881),rock);
-    let floor=mix(dirt*vec3f(0.953,0.921,0.821),vec3f(0.049,0.055,0.02),moss);
+    let base_floor=mix(dirt*vec3f(0.953,0.921,0.821),vec3f(0.049,0.055,0.02),moss);
     // Use real turf under physical grass. Vary at 80 cm, 7 m and 60 m.
     // The finer two frequencies continue past the final individual clumps.
     let stand_tone=noise(p.xy*0.018+fleck*0.45);
@@ -364,7 +385,7 @@ fn hill_light(p:vec3f,far:f32)->f32{
     let distant=smoothstep(19.,164.,distance);
     let texture_weight=clamp(0.64+1.191*a.albedo.g,0.53,1.345);
     let open=grass*texture_weight*(0.715+0.56*gravel)*(0.673+0.196*distant);
-    var col=mix(floor*rock_tint,open,meadow*0.988);
+    var col=mix(base_floor*rock_tint,open,meadow*0.988);
     if extended {
         // Two surface samples per pixel. Gradients are taken before choosing
         // a material so the edges do not fall back to a blurred mip.
@@ -426,13 +447,65 @@ fn hill_light(p:vec3f,far:f32)->f32{
     }else{
         col=mix(col,vec3f(0.224,0.17,0.106)*(0.47+gravel*0.542+0.8*c.albedo.x),track*0.96);
     }
+    let strata_uv=p.xy;
+    let weights=pow(abs(n),vec3f(4.));
+    let d3x=dpdx(p);
+    let d3y=dpdy(p);
+    let sandy=(layer==1u||layer==2u);
+    let grain_uv=(strata_uv+vec2f(0.081,0.15))*416.;
+    let grain_weight=1.-smoothstep(0.51,1.96,length(fwidth(grain_uv)));
+    let grain=hash(floor(grain_uv));
+    let sparkle=hash(floor(grain_uv*0.53)+vec2f(43.1,14.4));
+    let strata_dx=dpdx(strata_uv);
+    let strata_dy=dpdy(strata_uv);
+    if layer>0u {
+        let materials=array<i32,14>(16,16,0,1,1,17,5,5,0,2,2,2,0,5);
+        let mineral=array<vec3f,14>(
+            vec3f(1.,0.96,0.93),vec3f(0.71,0.73,0.68),vec3f(0.55,0.52,0.49),vec3f(1.09,0.77,0.62),
+            vec3f(0.79,0.78,0.77),vec3f(0.84,0.83,0.79),vec3f(0.88,0.84,0.79),vec3f(0.66,0.62,0.58),
+            vec3f(0.83,0.81,0.8),vec3f(0.47,0.49,0.43),vec3f(0.84,0.95,0.91),vec3f(0.73,0.74,0.65),
+            vec3f(1.,0.93,0.82),vec3f(0.82,0.82,0.8));
+        let index=min(layer-1u,13u);
+        let mat=materials[index];
+        col=fallback(mat)*mineral[index]*(0.85+0.3*gravel);
+        if textureDimensions(paint).x>1u {
+            var surface=topsoil(mat,0.84,strata_uv,strata_dx,strata_dy);
+            if weights.x+weights.y>0.001 {
+                let xface=topsoil(mat,0.84,p.yz,d3x.yz,d3y.yz);
+                let yface=topsoil(mat,0.84,p.xz,d3x.xz,d3y.xz);
+                let sides=blend_ground(xface,yface,weights.y/(weights.x+weights.y));
+                surface=blend_ground(sides,surface,weights.z/dot(weights,vec3f(1.)));
+            }
+            col=surface.albedo*mineral[index];
+            ao=surface.ao;
+            grit=surface.r;
+            xy=surface.normal;
+        }
+    }
+    if exact && (sandy || (sand>0.5 && layer==0u)) && distance<6. {
+        let pores=(grain-0.5)*grain_weight;
+        let flake=pow(sparkle,9.)*grain_weight;
+        col*=1.+pores*0.59+flake*0.20;
+        xy+=vec2f(pores,sparkle*grain_weight-0.5*grain_weight)*(0.205-0.139*wet);
+        grit=clamp(grit+pores*0.22-wet*0.14,0.18,1.);
+    }
     col*=(0.772+0.429*fleck)*(1.-wet*0.417);
     col*=mix(vec3f(1.),vec3f(0.86,0.75,0.63),churn);
     if dry< -0.005 && sand<0.5 {
         col*=vec3f(1.34,1.41,1.32);
     }
     let detail=normalize(n+vec3f(xy,0.)*select(0.,0.72,frame.shading.x!=0u));
-    let light=forest_light(p,n,hill_light(p,distance));
+    var light=forest_light(p,n,hill_light(p,distance));
+    if exact && frame.flags.y!=0u && distance<10. && frame.sun.z>0. {
+        var vis=1.;
+        for(var step=1;step<=9;step++){
+            let t=0.024*f32(step*step);
+            let point=p+frame.sun.xyz*t;
+            let separation=point.z-bed_height(point.xy);
+            vis=min(vis,smoothstep(-0.013-t*0.030,0.003+t*0.012,separation));
+        }
+        light*=mix(1.,vis,1.-smoothstep(6.,10.,distance));
+    }
     let distant_wood=smoothstep(9.,124.,distance)*smoothstep(0.19,0.84,mantle);
     // Litter under a distant crown receives less skylight than an open
     // hillside. Keep warm litter visible from the path through the wood.
@@ -445,15 +518,23 @@ fn hill_light(p:vec3f,far:f32)->f32{
     rad+=col*vec3f(0.328,0.383,0.241)*gap_light*(1.-distant_wood)*ao;
     // Sub-pixel grass should shade like the surrounding blades. Keep
     // deformed sand, streambed and rocky outcrops in the dielectric path.
-    let carpet=meadow*(1.-track)*(1.-creek);
+    let carpet=select(meadow*(1.-track)*(1.-creek),0.,layer>0u);
     let sward=col*(vec3f(0.313,0.393,0.449)*occl*day()+light*direct_sun(p)*(0.187+0.398*max(0.,dot(detail,frame.sun.xyz))))*mix(0.85,1.,ao);
     rad=mix(rad,sward,carpet*(0.864-0.41*smoothstep(116.,413.,distance)));
     if exact {
         let reflected=reflect(normalize(p-frame.eye.xyz*metre),normalize(mix(detail,n,0.75)));
         let grazing=pow(1.-clamp(reflected.z,0.,1.),4.);
         rad+=air(reflected)*film*(0.024+0.37*grazing)*mix(0.32,1.,light);
-        rad+=vec3f(0.85,0.844,0.78)*smoothstep(0.1,0.98,zone(p.xy,speed_offset).z)*light*day();
+        let residue=zone(p.xy,speed_offset).z;
+        if residue>0.002 {
+            let strand_uv=p.xy+0.011*ripples(p.xy*6.37);
+            let coverage=clamp(residue*(0.39+0.61*noise(strand_uv*13.4)),0.,1.);
+            let bubbles=foam_cells(strand_uv,coverage,max(length(strata_dx),length(strata_dy)));
+            let suds=vec3f(0.16,0.205,0.239)*day()+direct_sun(p)*light*(0.06+0.37*max(0.,dot(n,frame.sun.xyz)));
+            rad=mix(rad,suds,bubbles*0.76);
+        }
     }
+    if exact && i.tint.z<1.5 && i.tint.w>0.00001 {discard;}
     if !exact && region.shore.w>0.5 && edge>0.0005{discard;}
     return finish(p,select(rad,0.5+0.5*detail,frame.flags.x==2u));
 }

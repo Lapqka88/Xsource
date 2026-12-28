@@ -33,14 +33,15 @@ impl Shore {
         a
     }
     fn create(world: &Landscape, memory: &SoilMemory, center: Vec2, old: Option<&Self>) -> Self {
-        let base = (world.at(center).water / 8.).round() * 8.;
+        let site = world.at(center);
+        let base = (site.water.max(site.h - 4.) / 8.).round() * 8.;
         let origin = center.extend(base);
         let ground = memory.load(center, |p| {
             let a = world.at(center + p);
             let d = a.h - a.water;
             let film = ((0.04 - d) * 14.).clamp(0., 1.);
             let wet = ((0.36 - d) * 2.65).clamp(0., 1.).max(a.wet * 0.17);
-            (a.h - base, wet, film)
+            (a.h - base, wet, film, crate::coast::Soil::habitat(a))
         });
         // Precompute the grade and tangent once per grid column.
         let mut discharge = [Vec2::ZERO; FLOW_WIDTH];
@@ -190,6 +191,54 @@ impl Shore {
     }
 }
 
+impl Simulation {
+    pub fn save_soil(&self) -> anyhow::Result<Vec<u8>> {
+        let w = self
+            .wilderness
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Нет активного ландшафта"))?;
+        let mut pages = w.memory.clone();
+        if let Some(s) = w.shore.as_deref() {
+            pages.store(s.origin.truncate(), &s.ground);
+        }
+        pages.snapshot(&w.earth, w.world.config)
+    }
+    pub fn load_soil(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
+        let w = self
+            .wilderness
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("Нет активного ландшафта"))?;
+        let (pages, load) = SoilMemory::restore(bytes, w.world.config)?;
+        w.shore = None;
+        w.sync_shore(&mut self.rigids);
+        w.memory = pages;
+        w.earth = load;
+        w.grains = Default::default();
+        w.sand_focus = None;
+        w.shift_shore(to_meters(self.player_pos), false);
+        w.sync_shore(&mut self.rigids);
+        Ok(())
+    }
+    /// When changing equipment, keep the live fluid window as well as
+    /// unloaded pages. Physics handles belong to the new Rapier world.
+    pub fn inherit_bed(&mut self, old: &mut Simulation) {
+        let (Some(w), Some(prior)) = (&mut self.wilderness, &mut old.wilderness) else {
+            return;
+        };
+        if w.world.config != prior.world.config {
+            return;
+        }
+        w.shore = None;
+        w.sync_shore(&mut self.rigids);
+        w.shore = prior.shore.take();
+        w.memory = std::mem::take(&mut prior.memory);
+        w.earth = std::mem::take(&mut prior.earth);
+        w.grains = std::mem::take(&mut prior.grains);
+        w.shift_shore(to_meters(self.player_pos), false);
+        w.sync_shore(&mut self.rigids);
+    }
+}
+
 impl Wilderness {
     pub fn surface(&self, p: Vec2) -> Sample {
         let mut a = self.world.at(p);
@@ -218,7 +267,7 @@ impl Wilderness {
         self.shore.as_mut().is_some_and(|s| s.water.trigger_surge())
     }
 
-    pub(super) fn shift_shore(&mut self, feet: Vec3) {
+    pub(super) fn shift_shore(&mut self, feet: Vec3, force: bool) {
         let p = feet.truncate();
         let active = self
             .shore
@@ -229,9 +278,16 @@ impl Wilderness {
         }
         let center = SoilMemory::snap(p);
         let a = self.world.at(p);
+        // Publish the old patch before querying nearby pages, including
+        // the first recenter after an inland excavation.
+        if let Some(old) = &self.shore {
+            self.memory.store(old.origin.truncate(), &old.ground);
+        }
         let wanted = feet.z <= a.h.max(a.water) + 7.
             && a.depth() < 3.8
-            && (a.h - a.water < 2.4
+            && (force
+                || self.memory.nearby(p)
+                || a.h - a.water < 2.4
                 || a.h < 3.
                 || [-8., 0., 8.].iter().any(|&x| {
                     [-7., 0., 7.].iter().any(|&y| {
@@ -241,9 +297,6 @@ impl Wilderness {
                 }));
         if !wanted && self.shore.is_none() {
             return;
-        }
-        if let Some(old) = &self.shore {
-            self.memory.store(old.origin.truncate(), &old.ground);
         }
         let overlapping = self.shore.as_deref().filter(|s| s.contains(center));
         if overlapping.is_none() {
@@ -274,6 +327,66 @@ impl Wilderness {
                 self.shore.as_deref().filter(|s| s.contains(center)),
             ))
         });
+    }
+
+    pub(super) fn earth_tool(
+        &mut self,
+        key: super::super::CoastInput,
+        eye: Vec3,
+        dir: Vec3,
+        max: f32,
+    ) {
+        if self.held.is_some() {
+            self.note("Сначала отпусти предмет");
+            return;
+        }
+        let Some(s) = &mut self.shore else {
+            self.note("Подойди к земле");
+            return;
+        };
+        let eye = eye - s.origin;
+        let hit = (1..=(max / 0.018) as usize)
+            .map(|k| eye + dir * (k as f32 * 0.018))
+            .find(|&p| s.ground.solid_at(p));
+        let Some(p) = hit else {
+            self.note("Направь взгляд на грунт");
+            return;
+        };
+        self.sand_focus = Some(p + s.origin);
+        let xy = p.truncate();
+        let kind = s.ground.material(xy);
+        let message = if key.tamp {
+            s.ground.tamp(xy, 0.175, FIXED_STEP);
+            format!(
+                "{}   •   Уплотнение {:.1} мм",
+                kind.label(),
+                s.ground.compaction(xy) * 1000.
+            )
+        } else if key.dig {
+            let rest = (0.065 - self.earth.volume_m3()).max(0.);
+            let radius = (rest * 0.225).cbrt().min(0.166) as f32;
+            let v = s
+                .ground
+                .excavate(p + dir * (radius * 0.42), radius, &mut self.earth);
+            if v > 0. {
+                format!("{}   •   Выкопано {:.1} л", kind.label(), v * 1000.)
+            } else if rest < 0.0001 {
+                "Нет места    O  Высыпать".to_string()
+            } else {
+                "Плотная порода".to_string()
+            }
+        } else {
+            let v = s.ground.pour_earth(xy, 0.248, &mut self.earth, 0.012);
+            if v > 0. {
+                format!("Добавлено {:.1} л", v * 1000.)
+            } else if self.earth.volume_m3() > 1e-8 {
+                "Нет места для насыпи".to_owned()
+            } else {
+                "Сначала набери грунт    U".to_owned()
+            }
+        };
+        self.swing = 1.;
+        self.note(&message);
     }
 
     pub(super) fn sand_hand(
@@ -414,6 +527,8 @@ impl Wilderness {
             || self.world.at(s.origin.truncate()).h < 0.48
         {
             s.water.step(&mut s.ground, dt);
+        } else {
+            s.ground.seepage(&mut s.water, dt);
         }
     }
 }

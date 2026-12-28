@@ -80,6 +80,9 @@ impl Sward {
                         if let Some(zone) = s.shore.as_ref().filter(|z| z.contains(root.truncate()))
                         {
                             let p = root.truncate();
+                            if zone.ground.disturbed(zone.local(p)) {
+                                continue;
+                            }
                             root.z = zone.elevation(p) - 0.037;
                             let water = zone.water_at(p);
                             let sub = (water.depth / herb.height).clamp(0., 1.);

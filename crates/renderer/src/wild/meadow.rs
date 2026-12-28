@@ -150,6 +150,9 @@ impl Meadow {
                         if let Some(zone) = s.shore.as_ref().filter(|z| z.contains(root.truncate()))
                         {
                             let p = root.truncate();
+                            if zone.ground.disturbed(zone.local(p)) {
+                                continue;
+                            }
                             root.z = zone.elevation(p) - 0.017;
                             let water = zone.water_at(p);
                             let depth = water.depth;

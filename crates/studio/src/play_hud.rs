@@ -21,6 +21,9 @@ pub fn read_actions(i: &egui::InputState, input: &mut xsource::sim::PlayerInput)
         mark: pressed(Key::F3),
         grab: i.pointer.primary_pressed(),
         scoop: i.key_down(Key::B),
+        dig: i.key_down(Key::U),
+        dump: i.key_down(Key::O),
+        tamp: i.key_down(Key::P),
         release: i.pointer.primary_released(),
         throw: pressed(Key::Q),
         tap: i.pointer.secondary_pressed(),
@@ -253,13 +256,25 @@ fn wild_hud(p: &Painter, view: Rect, sim: &Simulation, w: &xsource::sim::Wildern
             w.moved.len()
         );
         let lines = format!(
-            "{title}\n{info}\n1 Роща     2 Ручей     3 Поляна     4 Пляж     5 Перевал     6 Снег     7 Панорама     8 Прибой\n9 Тропа к броду     0 Пойменный луг     V Полёт     Shift Быстрее     Пробел Вверх     Ctrl Вниз\nПКМ Рубить     Е Взять     Q Бросить     СКМ Толкнуть     G Сила\nB Набрать песок     ПКМ Сыпать     Q Высыпать     Y Волна\nT Погода     J Порывы ветра     L Солнце     H Скрыть"
+            "{title}\n{info}\n1 Роща     2 Ручей     3 Поляна     4 Пляж     5 Перевал     6 Снег     7 Панорама     8 Прибой\n9 Тропа к броду     0 Пойменный луг     V Полёт     Shift Быстрее     Пробел Вверх     Ctrl Вниз\nПКМ Рубить     Е Взять     Q Бросить     СКМ Толкнуть     G Сила\nU Копать     O Высыпать грунт     P Трамбовать     F6 Сохранить грунт     F10 Загрузить\nB Набрать песок     ПКМ Сыпать     Q Высыпать     Y Волна\nT Погода     J Порывы ветра     L Солнце     H Скрыть"
         );
         draw_badge_centered(p, position - egui::vec2(0., 51.), &lines, BORDER_HUD);
         return;
     }
     if w.message_time > 0. {
         draw_badge_centered(p, position, &w.message, BORDER_HUD);
+    } else if let Some(material) = w.earth.material() {
+        draw_badge_centered(
+            p,
+            position,
+            &format!(
+                "{}   •   {:.1} л   •   {:.1} кг       U  Копать     O  Высыпать     P  Трамбовать",
+                material.label(),
+                w.earth.volume_m3() * 1000.,
+                w.earth.mass_kg()
+            ),
+            BORDER_HUD,
+        );
     } else if w.grains.hand_m3 > 0.0000001 {
         draw_badge_centered(
             p,
@@ -296,7 +311,7 @@ fn wild_hud(p: &Painter, view: Rect, sim: &Simulation, w: &xsource::sim::Wildern
         draw_badge_centered(
             p,
             position,
-            &format!("{name}    B   Набрать      Y   Волна"),
+            &format!("{name}    U   Копать     P   Трамбовать     B   Набрать     Y   Волна"),
             BORDER_HUD,
         );
     } else if let Some(o) = w.focus

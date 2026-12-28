@@ -7,7 +7,7 @@ mod residue;
 mod solid;
 mod spray;
 use super::{
-    CELL, EXTENT, Ground, HEIGHT, SandResponse, WIDTH,
+    CELL, EXTENT, Ground, HEIGHT, WIDTH,
     ground::{FILM_DEPTH, PORE_DEPTH},
     interpolate,
 };
@@ -148,6 +148,20 @@ impl Sea {
         self.cells.iter().map(|c| c.depth as f64).sum::<f64>() * AREA as f64
     }
 
+    // The pore grid has twice the linear resolution. A signed exchange
+    // consumes real column water and dilutes incoming momentum on drainage.
+    pub(in crate::coast) fn seep(&mut self, site: usize, take: f32) -> f32 {
+        let col = &mut self.cells[site];
+        let before = col.depth;
+        col.depth = (before - 0.25 * take).clamp(0., before.max(6.));
+        if before > 0. && col.depth < before {
+            self.q[site] *= col.depth / before;
+        }
+        let actual = before - col.depth;
+        self.absorbed += f64::from(actual) * f64::from(AREA);
+        self.max_depth = self.max_depth.max(col.depth);
+        actual * 4.
+    }
     pub fn mass_error_m3(&self) -> f64 {
         self.water_m3() + self.airborne_m3() + self.absorbed
             - self.initial
@@ -159,7 +173,12 @@ impl Sea {
     /// Balance including both reservoirs in the sand, evaporation and
     /// moisture carried by airborne grains and material in the player's hand.
     pub fn coupled_error_m3(&self, bed: &Ground, carried_m3: f64) -> f64 {
-        self.water_m3() + self.airborne_m3() + bed.stored_water_m3() + carried_m3 + self.evaporation
+        self.water_m3()
+            + self.airborne_m3()
+            + bed.stored_water_m3()
+            + bed.pore_delta_m3()
+            + carried_m3
+            + self.evaporation
             - self.initial
             - self.initial_soil_m3
             - self.exchange
@@ -462,6 +481,7 @@ impl Sea {
             );
         }
         self.wash(ground, dt);
+        ground.seepage(self, dt);
         if self.edges.is_some() {
             self.splash(dt);
         }
@@ -485,7 +505,7 @@ impl Sea {
             }
             let speed = self.q[i].length() / c.depth.max(0.016);
             let loose = ground.skin[j].churn;
-            let soil = SandResponse::from_moisture(ground.skin[j].wet, ground.skin[j].packed);
+            let soil = ground.soil_response(j, ground.skin[j].wet);
             let shear = ((speed - soil.erosion_speed_mps).max(0.) * 0.76).min(1.7);
             let shallow = (1. - c.depth / 0.75).clamp(0., 1.);
             let capacity = 0.009 * shear * shallow * c.depth.min(0.17) * (0.12 + loose);

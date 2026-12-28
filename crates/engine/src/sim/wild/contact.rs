@@ -19,6 +19,8 @@ struct Stress {
 pub(super) struct Bed {
     stress: BTreeMap<(u32, u32), Stress>,
     origin: Option<Vec3>,
+    pub(super) ledge: Option<ColliderHandle>,
+    revision: u64,
     tiles: Vec<ColliderHandle>,
     masked: BTreeMap<usize, ColliderHandle>,
 }
@@ -28,6 +30,10 @@ impl Wilderness {
         let next = self.shore.as_ref().map(|s| s.origin);
         if next != bed.origin {
             bed.stress.clear();
+            if let Some(h) = bed.ledge.take() {
+                r.world.remove_collider(h);
+            }
+            bed.revision = u64::MAX;
             for h in bed.tiles.drain(..) {
                 r.world.remove_collider(h);
             }
@@ -86,6 +92,40 @@ impl Wilderness {
             bed.masked.insert(i, c.ground);
         }
         coast::sync_field(&mut s.ground, &bed.tiles, r);
+        if s.ground.section_version() != bed.revision {
+            bed.revision = s.ground.section_version();
+            let half = crate::coast::CELL * 0.5;
+            let spans: Vec<_> = s
+                .ground
+                .ledges()
+                .map(|(p, band)| {
+                    let middle = (band.top + band.bottom) * 0.5;
+                    (
+                        Pose::from_translation(p.extend(middle)),
+                        SharedShape::cuboid(
+                            half,
+                            half,
+                            ((band.top - band.bottom) * 0.5).max(0.00001),
+                        ),
+                    )
+                })
+                .collect();
+            if spans.is_empty() {
+                if let Some(h) = bed.ledge.take() {
+                    r.world.remove_collider(h);
+                }
+            } else {
+                let shape = SharedShape::compound(spans);
+                if let Some(h) = bed.ledge {
+                    r.world.colliders[h].set_shape(shape);
+                } else {
+                    let col = ColliderBuilder::new(shape)
+                        .translation(s.origin)
+                        .friction(0.81);
+                    bed.ledge = Some(r.world.insert_collider(col, None));
+                }
+            }
+        }
     }
 
     // Each Rapier substep can emit many manifolds for a single hull resting
@@ -251,7 +291,9 @@ mod tests {
         let r = &mut sim.rigids;
         let s = w.shore.as_mut().unwrap();
         let origin = s.origin;
-        s.ground = SoilMemory::default().load(origin.truncate(), |_| (0., wet, 0.));
+        s.ground = SoilMemory::default().load(origin.truncate(), |_| {
+            (0., wet, 0., crate::coast::Soil::BeachSand)
+        });
         // Replace the field colliders to match the artificial level bed.
         w.bed.origin = None;
         w.sync_shore(r);

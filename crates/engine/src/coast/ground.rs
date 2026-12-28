@@ -1,7 +1,12 @@
+#[cfg(test)]
+mod excavation_tests;
 mod patch;
+mod strata;
 use super::{EXTENT, interpolate};
 use crate::{Vec2, Vec3};
 pub(crate) use patch::SoilMemory;
+use strata::Strata;
+pub use strata::{EarthLoad, Soil, SoilLaw, Stratum};
 
 pub const WIDTH: usize = 513;
 pub const HEIGHT: usize = 449;
@@ -79,7 +84,7 @@ pub struct Footprint {
     pub slip: Vec2,
 }
 
-#[derive(Default, Debug, Clone, Copy)]
+#[derive(Default, Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct Surface {
     pub wet: f32,
     pub film: f32,
@@ -89,6 +94,8 @@ pub(super) struct Surface {
 
 #[derive(Debug, Clone)]
 pub struct Ground {
+    strata: Strata,
+    datum: Vec2,
     pub(super) z: Vec<f32>,
     pub(super) initial: Vec<f32>,
     pub(super) skin: Vec<Surface>,
@@ -105,6 +112,8 @@ impl Default for Ground {
             .map(|i| beach_height(Self::point(i)))
             .collect();
         Self {
+            strata: Default::default(),
+            datum: Vec2::ZERO,
             skin: z
                 .iter()
                 .enumerate()
@@ -173,8 +182,12 @@ impl Ground {
         interpolate(p, WIDTH, HEIGHT, CELL, |i| self.skin[i].packed)
     }
 
+    pub(super) fn soil_response(&self, i: usize, wet: f32) -> SandResponse {
+        self.surface_kind(i).response(wet, self.skin[i].packed)
+    }
     pub fn response(&self, p: Vec2) -> SandResponse {
-        SandResponse::from_moisture(self.wetness(p), self.compaction(p))
+        self.material(p)
+            .response(self.wetness(p), self.compaction(p))
     }
 
     pub fn version(&self) -> u64 {
@@ -219,7 +232,7 @@ impl Ground {
             .zip(&self.skin)
             .map(|((&z, &z0), s)| z as f64 - z0 as f64 + s.packed as f64)
             .sum();
-        delta * AREA as f64 + self.removed - self.deposited
+        (delta + self.hanging_height()) * AREA as f64 + self.removed - self.deposited
     }
 
     pub fn net_transfer_m3(&self) -> f64 {
@@ -236,9 +249,10 @@ impl Ground {
                 (self.initial[i] - before - 1.25).min(0.),
                 (self.initial[i] - before + 2.).max(0.),
             );
-            self.z[i] += dz;
+            self.z[i] += dz.min(self.room(i));
             let moved = self.z[i] - before;
             if moved.abs() > 0. {
+                self.shift_layer(i, moved, self.surface_kind(i));
                 let t = (i / WIDTH / TILE) * COLS + i % WIDTH / TILE;
                 self.dirty[t] = true;
                 self.active[t] = self.active[t].max(2);
@@ -324,8 +338,9 @@ impl Ground {
                 continue;
             }
             let prev = self.z[i];
-            self.z[i] += dh;
+            self.z[i] += dh.min(self.room(i));
             let amount = self.z[i] - prev;
+            self.shift_layer(i, amount, self.surface_kind(i));
             moved += amount as f64;
             if let Some(incoming) = wet {
                 let s = &mut self.skin[i];
@@ -435,20 +450,23 @@ impl Ground {
                         let thickness = (0.117 * scale).clamp(0.022, 0.111);
                         w /= 1. + (excess / thickness).powi(2);
                     }
-                    if w > 0. {
+                    if w > 0. && self.room(i).is_infinite() {
                         edges.push((i, w));
                         rim_area += w;
                     }
                 }
                 continue;
             }
-            let dz = ((self.z[i] - target) * relax).min(0.075);
+            let dz = ((self.z[i] - target) * relax)
+                .min(0.075)
+                .min(self.z[i] - self.initial[i] + 1.75);
             if dz < 0.00008 {
                 continue;
             }
             let densify = (dz * (0.14 - 0.07 * wet)).min((0.045 - self.skin[i].packed).max(0.));
             self.skin[i].packed += densify;
             self.z[i] -= dz;
+            self.shift_layer(i, -dz, self.surface_kind(i));
             removed += dz - densify;
             self.touch(i, -dz);
         }
@@ -458,6 +476,7 @@ impl Ground {
                     let dh = removed / rim_area * w;
                     if dh > 0. {
                         self.z[i] += dh;
+                        self.shift_layer(i, dh, self.surface_kind(i));
                         self.touch(i, dh);
                     }
                 }
@@ -471,7 +490,7 @@ impl Ground {
     }
 
     pub(crate) fn unstable(&self) -> bool {
-        self.active.iter().any(|&a| a > 0)
+        !self.strata.open.is_empty() || self.active.iter().any(|&a| a > 0)
     }
 
     /// Local mass-preserving avalanches. Alternate sweep direction to avoid
@@ -484,6 +503,7 @@ impl Ground {
     /// back through the solid body that made a depression. Clip each
     /// pair flux to the open vertical space before applying either side.
     pub(crate) fn settle_below(&mut self, roofs: &[super::Imprint]) {
+        self.settle_bridges();
         let mut changed = false;
         for pass in 0..2 {
             for j in 0..self.active.len() {
@@ -507,11 +527,23 @@ impl Ground {
                     }
                     let i = y * WIDTH + x;
                     let wet = self.skin[i].wet;
-                    let slope = CELL * SandResponse::from_moisture(wet, self.skin[i].packed).repose;
+                    let slope = CELL * self.soil_response(i, wet).repose;
                     let step = if pass == 0 { 1 } else { -1 };
-                    for d in [step, step * WIDTH as isize] {
+                    let dirs = [
+                        step,
+                        step * WIDTH as isize,
+                        step * (WIDTH as isize + 1),
+                        step * (WIDTH as isize - 1),
+                    ];
+                    let count = if self.strata.cores.is_empty() { 2 } else { 4 };
+                    for (edge, &d) in dirs[..count].iter().enumerate() {
                         let nb = i.wrapping_add_signed(d);
                         let diff = self.z[i] - self.z[nb];
+                        let slope = if edge >= 2 {
+                            slope * std::f32::consts::SQRT_2
+                        } else {
+                            slope
+                        };
                         if diff.abs() <= slope + 0.0001
                             || nb % WIDTH == 0
                             || nb % WIDTH == WIDTH - 1
@@ -521,10 +553,24 @@ impl Ground {
                         }
                         let mut flow = (diff - diff.signum() * slope) * 0.32;
                         let down = if flow > 0. { nb } else { i };
+                        let up = if flow > 0. { i } else { nb };
+                        let clearance = self.room(down);
+                        // A cut does not expose a path *through* a supported roof.
+                        if clearance.is_finite() && diff.abs() > clearance {
+                            continue;
+                        }
+                        let available = (self.z[up] - self.initial[up] + 1.75)
+                            .max(0.)
+                            .min(clearance);
+                        flow = flow.clamp(-available, available);
                         for solid in roofs {
                             let space = (solid.bottom_at(down) - self.z[down]).max(0.);
                             flow = flow.clamp(-space, space);
                         }
+                        if flow == 0. {
+                            continue;
+                        }
+                        flow = self.slide(up, down, flow.abs()).copysign(flow);
                         if flow == 0. {
                             continue;
                         }

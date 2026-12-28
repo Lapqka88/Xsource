@@ -166,6 +166,11 @@ fn river_reflect(p:vec3f,r:vec3f,far_color:vec3f,dist:f32)->vec3f{
         let milky=vec3f(0.116,0.239,0.252)*day()*light;
         color=mix(mix(color,milky,power*0.43),suds,bubbles*0.91);
     }
+    if exact && depth<0.043 {
+        let toe=noise(xy*21.+capillary*0.35);
+        let alpha=smoothstep(0.0015,0.009+0.015*toe,min(depth,max(0.,ray_depth(uv)-z)));
+        color=mix(textureSampleLevel(river_scene,lin,uv,0.).rgb,color,alpha);
+    }
     let final_color=atmosphere_at(p,color);
     return vec4f(select(final_color,0.5+0.5*n,frame.flags.x==2u),1.);
 }

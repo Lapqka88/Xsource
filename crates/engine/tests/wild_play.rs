@@ -346,6 +346,70 @@ fn scoop_a_real_hole_carry_the_load_and_revisit_the_same_shore() {
 }
 
 #[test]
+fn inland_shovel_keeps_payload_and_relief_across_workshop_and_new_player() {
+    let (mut scene, mut sim) = start(Landmark::Meadow);
+    let look = PlayerInput {
+        pitch: 54.,
+        yaw: 135.,
+        ..Default::default()
+    };
+    tick(&mut scene, &mut sim, look, 6);
+    let dig = PlayerInput {
+        coast: CoastInput {
+            dig: true,
+            ..Default::default()
+        },
+        ..look
+    };
+    tick(&mut scene, &mut sim, dig, 26);
+    let w = sim.wilderness.as_ref().unwrap();
+    let xy = w.sand_focus.unwrap().truncate();
+    let original = w.world.at(xy).h;
+    let hole = w.surface(xy).h;
+    let kg = w.earth.mass_kg();
+    assert!(
+        kg > 1. && original - hole > 0.045,
+        "removed {kg} kg, hole {}",
+        original - hole
+    );
+    assert!(w.shore.as_ref().unwrap().ground.volume_error().abs() < 1e-5);
+    let bytes = sim.save_soil().unwrap();
+    let (_, mut copy) = start(Landmark::Meadow);
+    copy.inherit_bed(&mut sim);
+    assert_eq!(copy.wilderness.as_ref().unwrap().surface(xy).h, hole);
+    assert_eq!(copy.wilderness.as_ref().unwrap().earth.mass_kg(), kg);
+    let (mut scene, mut sim) = start(Landmark::Meadow);
+    sim.load_soil(&bytes).unwrap();
+    let w = sim.wilderness.as_ref().unwrap();
+    assert_eq!(w.earth.mass_kg(), kg);
+    assert!((w.surface(xy).h - hole).abs() < 0.00005);
+    assert!(sim.load_soil(&bytes[..32]).is_err());
+    assert_eq!(sim.wilderness.as_ref().unwrap().earth.mass_kg(), kg);
+    let pour = PlayerInput {
+        yaw: -45.,
+        coast: CoastInput {
+            dump: true,
+            ..Default::default()
+        },
+        ..look
+    };
+    tick(&mut scene, &mut sim, pour, 84);
+    let w = sim.wilderness.as_ref().unwrap();
+    assert!(w.earth.volume_m3() < 0.000001);
+    let q = w.sand_focus.unwrap().truncate();
+    assert!(w.surface(q).h > w.world.at(q).h + 0.02);
+    assert!(w.shore.as_ref().unwrap().ground.volume_error().abs() < 0.00001);
+    let new_bytes = sim.save_soil().unwrap();
+    copy.load_soil(&new_bytes).unwrap();
+    eprintln!(
+        "inland dig {} cm • payload {kg} kg • dump {} cm • snapshot {} bytes",
+        (original - hole) * 100.,
+        (w.surface(q).h - w.world.at(q).h) * 100.,
+        new_bytes.len()
+    );
+}
+
+#[test]
 fn moving_river_window_preserves_a_wake_and_exchanges_mass_at_open_edges() {
     let (mut scene, mut sim) = start(Landmark::River);
     let w = sim.wilderness.as_mut().unwrap();

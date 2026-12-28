@@ -85,6 +85,9 @@ impl Simulation {
         p = p.truncate().clamp(-limit, limit).extend(p.z);
         let r = &mut self.rigids.world;
         let mut near = Vec::new();
+        if let Some(h) = w.bed.ledge {
+            near.push(h);
+        }
         for a in w.active.values() {
             let o = a.object;
             let reach = o.radius

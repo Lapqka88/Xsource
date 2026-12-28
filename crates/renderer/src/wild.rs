@@ -10,6 +10,7 @@ mod meadow;
 mod mesh;
 mod plants;
 mod scans;
+mod sections;
 mod skyline;
 mod sprigs;
 #[cfg(test)]
@@ -179,6 +180,8 @@ pub(super) struct Valley {
     mesh: Buffer,
     ranges: Vec<std::ops::Range<u32>>,
     earth: RenderPipeline,
+    ledges: RenderPipeline,
+    sections: sections::Cache,
     sky: RenderPipeline,
     trees: RenderPipeline,
     water: RenderPipeline,
@@ -286,6 +289,8 @@ impl Valley {
             mesh,
             ranges,
             earth: make("wild_land", "ground_color"),
+            sections: Default::default(),
+            ledges: make("wild_section", "ground_color"),
             trees: make("wild_crown", "crown_color"),
             sky: make("wild_sky", "atmosphere"),
             water: pipeline(d, &module, "wild_water", Some("river_color"), &[HDR], true),
@@ -504,6 +509,20 @@ impl Valley {
         let streams = collect(liquid);
         let base = data.len();
         let layers = stands.finish(&mut data);
+        let first = data.len() as u32;
+        if let Some(s) = forest.and_then(|w| w.shore.as_deref()) {
+            self.sections.append(s, &mut data);
+        }
+        let sections = first..data.len() as u32;
+        let needed = std::mem::size_of_val(data.as_slice()) as u64;
+        if needed > self.items.size() {
+            self.items = d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Outdoor instances and excavated strata"),
+                size: needed.next_multiple_of(65536),
+                usage: Usage::STORAGE | Usage::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
         q.write_buffer(&self.items, 0, bytemuck::cast_slice(&data));
         let size = targets.internal_size;
         if self.opaque.as_ref().is_none_or(|(s, ..)| *s != size) {
@@ -668,6 +687,20 @@ impl Valley {
             draws += 1;
             triangles += indices.len() / 3 * instances.len();
             p.draw_indexed(indices, 0, instances);
+        }
+        if !sections.is_empty() {
+            p.set_pipeline(&self.ledges);
+            p.set_bind_group(
+                0,
+                &group(
+                    &self.ledges,
+                    &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 21, 24, 32],
+                ),
+                &[],
+            );
+            draws += 1;
+            triangles += sections.len() / 3;
+            p.draw(sections, 0..1);
         }
         p.set_pipeline(&self.trees);
         p.set_bind_group(

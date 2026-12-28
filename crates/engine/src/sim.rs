@@ -1562,6 +1562,9 @@ impl Simulation {
             self.walk_speed
         };
         let mut target_xy = wish.truncate() * max_speed;
+        if let Some(w) = &self.wilderness {
+            target_xy *= 78. / (78. + w.earth.mass_kg() as f32);
+        }
         let swimming = if self.wilderness.is_some() {
             self.wild_swim(input, &mut target_xy, dt)
         } else {

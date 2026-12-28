@@ -9,7 +9,10 @@ pub(crate) use imprint::Imprint;
 mod scene;
 mod sea;
 mod take;
-pub use ground::{CELL, Footprint, Ground, HEIGHT, SandResponse, WIDTH, beach_height};
+pub use ground::{
+    CELL, EarthLoad, Footprint, Ground, HEIGHT, SandResponse, Soil, SoilLaw, Stratum, WIDTH,
+    beach_height,
+};
 pub(crate) use ground::{LOAD_WATER, SoilMemory};
 pub use scene::{beach, daylight, ground_from_scene, is_beach};
 pub use sea::{Droplet, FLOW_HEIGHT, FLOW_STEP, FLOW_WIDTH, Sea, WaterSample};

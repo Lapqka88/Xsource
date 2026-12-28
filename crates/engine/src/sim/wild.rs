@@ -55,6 +55,8 @@ pub struct Wilderness {
     pub brush_drag: f32,
     pub sand_focus: Option<Vec3>,
     pub grains: super::Grains,
+    pub earth: crate::coast::EarthLoad,
+    shovel_timer: f32,
     memory: crate::coast::SoilMemory,
     bed: contact::Bed,
     pub shapes: Option<Arc<crate::wild::Collection>>,
@@ -97,6 +99,8 @@ impl Wilderness {
             brush_drag: 0.,
             sand_focus: None,
             grains: Default::default(),
+            earth: Default::default(),
+            shovel_timer: 0.,
             memory: Default::default(),
             bed: Default::default(),
             shapes: crate::wild::Collection::local(),
@@ -130,7 +134,7 @@ impl Wilderness {
             .set_query_dispatcher(super::coast::BedQueries);
         r.world.integration_parameters.max_ccd_substeps = 2;
         result.stream(r, to_meters(feet));
-        result.shift_shore(to_meters(feet));
+        result.shift_shore(to_meters(feet), false);
         result.sync_shore(r);
         Some(result)
     }
@@ -201,6 +205,14 @@ impl Wilderness {
         let hit = self.trace(r, eye, dir);
         self.focus = hit.map(|(o, _)| o);
         self.distance = hit.map_or(0., |(_, d)| d);
+        self.shovel_timer = (self.shovel_timer - FIXED_STEP).max(0.);
+        if key.dig || key.dump || key.tamp {
+            if self.shovel_timer == 0. {
+                self.shovel_timer = 0.19;
+                self.earth_tool(key, eye, dir, hit.map_or(3.85, |h| h.1.min(3.85)));
+            }
+            return;
+        }
         if self.sand_hand(input, eye, dir, velocity, hit.map_or(4., |h| h.1)) {
             return;
         }
@@ -314,7 +326,10 @@ impl Simulation {
         }
         let feet = to_meters(self.player_pos);
         w.stream(&mut self.rigids, feet);
-        w.shift_shore(feet);
+        w.shift_shore(
+            feet,
+            input.coast.dig || input.coast.dump || input.coast.tamp,
+        );
         w.settle_stones(&mut self.rigids, feet);
         w.update_air(input.coast, feet);
         w.push_brush(feet, to_meters(self.player_vel), self.noclip, FIXED_STEP);

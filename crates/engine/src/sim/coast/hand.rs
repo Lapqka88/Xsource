@@ -15,6 +15,9 @@ pub struct CoastInput {
     pub mark: bool,
     pub grab: bool,
     pub scoop: bool,
+    pub dig: bool,
+    pub dump: bool,
+    pub tamp: bool,
     pub release: bool,
     pub throw: bool,
     pub tap: bool,
@@ -41,6 +44,9 @@ impl CoastInput {
         self.mark |= other.mark;
         self.grab |= other.grab;
         self.scoop |= other.scoop;
+        self.dig |= other.dig;
+        self.dump |= other.dump;
+        self.tamp |= other.tamp;
         self.release |= other.release;
         self.throw |= other.throw;
         self.tap |= other.tap;
@@ -67,6 +73,9 @@ impl CoastInput {
             heat: self.heat,
             hose: self.hose,
             scoop: self.scoop,
+            dig: self.dig,
+            dump: self.dump,
+            tamp: self.tamp,
             scrape: self.scrape,
             push: self.push,
             spin: self.spin,

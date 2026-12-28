@@ -47,6 +47,7 @@ struct Args {
     third_person: bool,
     ambush: bool,
     fire_frame: bool,
+    earthwork: bool,
     aim: bool,
     clips: bool,
     coast: bool,
@@ -86,6 +87,7 @@ impl Default for Args {
             third_person: false,
             ambush: false,
             fire_frame: false,
+            earthwork: false,
             aim: false,
             clips: false,
             coast: false,
@@ -134,6 +136,7 @@ fn parse_args() -> Result<Args> {
             "--third-person" => a.third_person = true,
             "--ambush" => a.ambush = true,
             "--fire-frame" => a.fire_frame = true,
+            "--earthwork" => a.earthwork = true,
             "--aim" => a.aim = true,
             "--clips" => a.clips = true,
             "--workshop" => a.workshop = Some(value()?.into()),
@@ -199,7 +202,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -614,7 +617,49 @@ impl PlayerApp {
         if args.skip_intro && sim.in_cutscene_camera() {
             sim.skip_cinematic(&mut scene);
         }
-        if let Some(t) = args.capture_time {
+        if args.earthwork {
+            if sim.wilderness.is_none() {
+                return Err("Для опыта с грунтом нужен --forest".into());
+            }
+            let stop = (args.capture_time.unwrap_or(4.).clamp(0., 20.) * 60.).round() as usize;
+            let yaw = sim.yaw;
+            for k in 0..=stop {
+                let dig = (4..42).contains(&k);
+                let dump = (48..128).contains(&k);
+                sim.step(
+                    &mut scene,
+                    PlayerInput {
+                        pitch: 51.,
+                        yaw: yaw
+                            + if dig {
+                                14.
+                            } else if dump {
+                                -14.
+                            } else {
+                                0.
+                            },
+                        coast: xsource::sim::CoastInput {
+                            dig,
+                            dump,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    xsource::sim::FIXED_STEP,
+                );
+            }
+            if let Some(w) = &sim.wilderness
+                && let Some(s) = w.shore.as_ref()
+            {
+                eprintln!(
+                    "Грунт • участков выемки {} • нависающих слоёв {} • запас {:.4} кг • невязка объёма {:.8} м³",
+                    s.ground.exposed().count(),
+                    s.ground.ledges().count(),
+                    w.earth.mass_kg(),
+                    s.ground.volume_error()
+                );
+            }
+        } else if let Some(t) = args.capture_time {
             if args.motion.lab.is_some() {
                 args.motion.seek(&mut scene, &mut sim, t)?;
             } else {
@@ -793,6 +838,9 @@ impl PlayerApp {
         self.entry = transfer;
         self.scene = scene;
         let physical_animation = self.sim.physical_animation;
+        if self.roster.as_ref().is_some_and(|r| r.field.is_some()) && idx.is_none() {
+            sim.inherit_bed(&mut self.sim);
+        }
         self.sim = sim;
         self.sim.physical_animation = physical_animation;
         self.notice = Some((format!("Загружено — {}", self.scene.name), Instant::now()));
@@ -885,6 +933,52 @@ impl PlayerApp {
     fn restart_level(&mut self, ctx: &egui::Context) {
         self.replace_level(ctx, Ok(self.original.clone()), None, self.entry.clone());
     }
+    fn soil_slot(&mut self, save: bool) -> Result<&'static str> {
+        use std::io::{Read, Write};
+        let cfg = self
+            .sim
+            .wilderness
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Грунт доступен в долине"))?
+            .world
+            .config;
+        let path = std::env::current_exe()?.with_file_name(format!(
+            "{}-{}-{}-{:x}-{:x}.xsoil",
+            cfg.layout.marker(),
+            cfg.seed,
+            cfg.span,
+            cfg.density.to_bits(),
+            cfg.relief.to_bits()
+        ));
+        if save {
+            let bytes = self.sim.save_soil()?;
+            let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+            let mut out = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&tmp)?;
+            let result = (|| -> Result<()> {
+                out.write_all(&bytes)?;
+                out.sync_all()?;
+                drop(out);
+                std::fs::rename(&tmp, &path)?;
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            result?;
+            Ok("Грунт и запас земли сохранены    F10  Загрузить")
+        } else {
+            let mut data = Vec::new();
+            std::fs::File::open(path)?
+                .take(134217729)
+                .read_to_end(&mut data)?;
+            self.sim.load_soil(&data)?;
+            Ok("Грунт и запас земли восстановлены")
+        }
+    }
+
     fn quick_save(&mut self) {
         if self.sim.health <= 0. {
             return;
@@ -997,6 +1091,18 @@ impl eframe::App for PlayerApp {
             && self.frame_count > 5
         {
             self.set_paused(&ctx, true);
+        }
+        if !opened
+            && self.sim.wilderness.is_some()
+            && ctx.input(|i| i.key_pressed(Key::F6) || i.key_pressed(Key::F10))
+        {
+            let save = ctx.input(|i| i.key_pressed(Key::F6));
+            let message = match self.soil_slot(save) {
+                Ok(s) => s.to_string(),
+                Err(e) => format!("Грунт — {e}"),
+            };
+            self.last_frame = Instant::now();
+            self.notice = Some((message, Instant::now()));
         }
         if !opened && ctx.input(|i| i.key_pressed(Key::F5)) {
             self.quick_save();

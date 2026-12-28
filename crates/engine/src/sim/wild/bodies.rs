@@ -343,6 +343,12 @@ impl Wilderness {
             }
         }
         let (_, t) = result?;
+        if let Some(h) = self.bed.ledge {
+            let c = &r.world.colliders[h];
+            if c.shape().cast_ray(c.position(), &ray, t, true).is_some() {
+                return None;
+            }
+        }
         // Never allow a grip or an axe strike through a ridge.
         let n = (t / 0.18).ceil() as i32;
         for i in 1..n {
@@ -377,6 +383,9 @@ impl Wilderness {
                 normal = Some(hit.normal);
             }
         };
+        if let Some(h) = self.bed.ledge {
+            check(h);
+        }
         // Ground is handled below, including deformable sand outside the
         // player's current collision tiles.
         for a in self.active.values() {

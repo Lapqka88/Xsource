@@ -10,7 +10,8 @@ use xsource::{
 const SOIL: usize = WIDTH * HEIGHT;
 const LIQUID: usize = FLOW_WIDTH * FLOW_HEIGHT;
 const SAND: usize = SOIL + LIQUID * 2;
-const LEN: usize = SAND + 1026 + 4096 * 2;
+const MATERIAL: usize = SAND + 1026 + 4096 * 2;
+const LEN: usize = MATERIAL + SOIL.div_ceil(4);
 pub(super) struct Bank {
     pub buffer: Buffer,
     data: Vec<[f32; 4]>,
@@ -46,6 +47,18 @@ impl Bank {
                 ];
             }
             q.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.data[..SAND]));
+            self.data[MATERIAL..].fill([0.; 4]);
+            for (i, soil) in s.ground.exposed() {
+                self.data[MATERIAL + i / 4][i % 4] = soil as u8 as f32 + 1.;
+            }
+            for i in s.ground.overhang_nodes() {
+                self.data[MATERIAL + i / 4][i % 4] += 16.;
+            }
+            q.write_buffer(
+                &self.buffer,
+                (16 * MATERIAL) as u64,
+                bytemuck::cast_slice(&self.data[MATERIAL..]),
+            );
             s.origin.extend(1.).to_array()
         } else {
             [0.; 4]
