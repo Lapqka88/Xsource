@@ -389,7 +389,7 @@ impl Valley {
             Default::default()
         };
         let grass = self.meadow.upload(q, w, eye, forest, inside);
-        let (shore, grains) = self.bank.upload(q, forest);
+        let (shore, grains) = self.bank.upload(q, forest, eye.truncate());
         let waterline = forest.map_or_else(
             || w.at(eye.truncate()).water,
             |w| w.surface(eye.truncate()).water,

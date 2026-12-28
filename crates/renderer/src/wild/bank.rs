@@ -17,7 +17,9 @@ const MATERIAL: usize = SAND + 1026 + 4096 * 2;
 const WAVES: usize = MATERIAL + SOIL.div_ceil(4);
 const PAGES: usize = WAVES + 1 + 256 * 256 / 4;
 const AREA: usize = Waves::SIDE * Waves::SIDE;
-const LEN: usize = PAGES + Waves::MAX_PAGES * AREA;
+const ASH: usize = PAGES + Waves::MAX_PAGES * AREA;
+const LEN: usize = ASH + 1 + 256 * 256 / 4;
+const _: () = assert!(ASH == 691319);
 const _: () = assert!(WAVES == 412790 && Waves::SIDE == 32);
 pub(super) struct Bank {
     pub buffer: Buffer,
@@ -36,7 +38,39 @@ impl Bank {
             data: vec![[0.; 4]; LEN],
         }
     }
-    pub fn upload(&mut self, q: &Queue, state: Option<&Wilderness>) -> ([f32; 4], u32) {
+    fn ash(&mut self, q: &Queue, state: Option<&Wilderness>, eye: Vec2) {
+        let offset = (16 * ASH) as u64;
+        let origin = (eye / 4.).round() * 4. - Vec2::splat(32.);
+        if let Some(w) = state.filter(|w| !w.burns.is_empty()) {
+            self.data[ASH] = [origin.x, origin.y, 1., 0.];
+            self.data[ASH + 1..].fill([0.; 4]);
+            let lower = ((origin.x as i32) - 3, i32::MIN);
+            let upper = ((origin.x as i32) + 67, i32::MAX);
+            for b in w.burns.range(lower..=upper).map(|(_, b)| *b) {
+                let mid = (b.truncate() - origin) * 4.;
+                let r = b.z * 4.;
+                let lo = (mid - Vec2::splat(r)).floor().as_ivec2();
+                let hi = (mid + Vec2::splat(r)).ceil().as_ivec2();
+                for y in lo.y.max(0)..=hi.y.min(255) {
+                    for x in lo.x.max(0)..=hi.x.min(255) {
+                        let k = (y * 256 + x) as usize;
+                        let p = &mut self.data[ASH + 1 + k / 4][k % 4];
+                        *p = p.max(1. - mid.distance(Vec2::new(x as f32, y as f32)) / r);
+                    }
+                }
+            }
+            q.write_buffer(
+                &self.buffer,
+                offset,
+                bytemuck::cast_slice(&self.data[ASH..]),
+            );
+        } else if self.data[ASH][2] > 0. {
+            self.data[ASH] = [0.; 4];
+            q.write_buffer(&self.buffer, offset, bytemuck::bytes_of(&self.data[ASH]));
+        }
+    }
+    pub fn upload(&mut self, q: &Queue, state: Option<&Wilderness>, eye: Vec2) -> ([f32; 4], u32) {
+        self.ash(q, state, eye);
         let count = state.map_or(0, |w| w.waves.active_pages());
         if count > 0 {
             self.data[WAVES + 1..PAGES].fill([0.; 4]);

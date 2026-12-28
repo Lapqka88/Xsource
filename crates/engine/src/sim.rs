@@ -23,6 +23,7 @@ mod equipment;
 mod facial;
 mod gear;
 pub use equipment::HeldView;
+pub mod ballistics;
 mod blood;
 pub mod combat;
 mod field_audio;
@@ -411,6 +412,7 @@ pub struct Simulation {
     pub inventory: Inventory,
     pub trial: Option<workshop::Trial>,
     pub combat: combat::Combat,
+    pub ordnance: ballistics::Ordnance,
     pub physical_animation: bool,
     pub aim_fraction: f32,
     spray: blood::Spray,
@@ -786,6 +788,7 @@ impl Simulation {
             inventory: Inventory::default(),
             trial: None,
             combat: combat::Combat::new(scene),
+            ordnance: Default::default(),
             physical_animation: true,
             aim_fraction: 0.,
             spray: blood::Spray::new(scene),
@@ -1105,6 +1108,7 @@ impl Simulation {
                 self.update_weapon(scene, fire, FIXED_STEP);
             }
         }
+        self.advance_ordnance(scene);
         self.substep(scene, input, FIXED_STEP);
         self.update_trials(scene);
 

@@ -11,6 +11,7 @@ pub use readback::read_rgba8;
 mod geometry;
 pub mod grade;
 pub use grade::{ColorGrade, Dial};
+mod ordnance;
 mod probes;
 mod wild;
 pub use dlss::{DlssStatus, Reconstructor, UpscaleMode, halton_jitter};
@@ -250,6 +251,7 @@ pub struct Renderer {
     device: Device,
     queue: Queue,
     uniform: Buffer,
+    effects: ordnance::Effects,
     capabilities: Capabilities,
     shadow: RenderPipeline,
     blend: RenderPipeline,
@@ -440,7 +442,7 @@ fn pipeline(
     formats: &[Format],
     use_depth: bool,
 ) -> RenderPipeline {
-    let is_blend = matches!(fs, Some("fs_blend" | "plume_fragment"));
+    let is_blend = matches!(fs, Some("fs_blend" | "plume_fragment" | "burst_fragment"));
     let bias = if vs.starts_with("wild_shadow")
         || matches!(vs, "vs_shadow" | "grain_shadow" | "fabric_shadow")
     {
@@ -563,6 +565,10 @@ impl Renderer {
                 include_str!("raster.wgsl")
             ),
         );
+        let effects = ordnance::Effects::new(
+            d,
+            &shader("Pressure and smoke", "", include_str!("ordnance.wgsl")),
+        );
         let post_mod = shader("Post", "", include_str!("post.wgsl"));
         let compose_mod = shader("Camera composite", "", include_str!("compose.wgsl"));
         let taau_mod = shader("TAAU", "", include_str!("taau.wgsl"));
@@ -615,6 +621,7 @@ impl Renderer {
             last_draw: std::time::Instant::now(),
             last_view: None,
             uniform,
+            effects,
             capabilities,
             shadow,
             blend,
@@ -1045,6 +1052,11 @@ impl Renderer {
         };
         let mut slots = u.lights.iter_mut();
         if let Some(sim) = frame.simulation {
+            for (p, r, tint) in ordnance::lights(sim) {
+                if let Some(dst) = slots.next() {
+                    *dst = [p.extend(r).to_array(), tint.extend(1.).to_array()];
+                }
+            }
             for flash in sim
                 .combat
                 .flashes
@@ -1155,6 +1167,14 @@ impl Renderer {
         // Valley writes HDR, motion and scene depth, including water. Keep all
         // three for ordinary actors/props and the private view-model pass.
         let outdoor = world.valley.is_some();
+        let fx = |encoder: &mut wgpu::CommandEncoder| {
+            if let Some(sim) = frame.simulation
+                && !sim.ordnance.particles.is_empty()
+            {
+                self.effects
+                    .draw(d, q, encoder, &self.targets, &self.uniform, sim, camera.pos);
+            }
+        };
         if world.coast.is_none() && (!outdoor || s.entities.iter().any(|e| e.mesh.is_some())) {
             if o.shadows && !(use_rt && o.rtx_shadows) {
                 let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1177,6 +1197,9 @@ impl Renderer {
             ] {
                 let sky = layer == geometry::Layer::Sky;
                 let held = layer == geometry::Layer::Equipment;
+                if held {
+                    fx(&mut encoder);
+                }
                 if sky && (outdoor || !world.geometry.has_sky) || held && o.held.is_none() {
                     continue;
                 }
@@ -1237,6 +1260,8 @@ impl Renderer {
                 p.set_bind_group(0, &world.blend_group, &[]);
                 world.geometry.draw_transparent(&mut p, layer);
             }
+        } else {
+            fx(&mut encoder);
         }
         let pair = self
             .targets

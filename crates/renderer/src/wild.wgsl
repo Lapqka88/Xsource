@@ -208,7 +208,9 @@ fn ground_vertex(index:u32,id:u32,water:bool)->View{
             let ocean=1.-smoothstep(0.018,0.09,still_level);
             let curved=xy+vec2f(lateral*(0.082+noise(xy*0.31)*0.038),0.);
             let follow=zone(curved,flow_offset);
-            let join=mix(sheet,follow.x+region.shore.z,smoothstep(0.,1.,lateral));
+            let link=follow.x+region.shore.z;
+            let adjacent=mix(min(levels.y,link-0.002),link,smoothstep(0.00005,0.008,follow.y));
+            let join=mix(sheet,adjacent,smoothstep(0.,1.,lateral));
             let correction=ramp*mix(1.-smoothstep(0.,1.54,-edge),1.-smoothstep(0.,6.,off),ocean);
             let foam_noise=noise(xy*3.1+region.size.w*0.85);
             let white=grid.z*wet*min(1.,grid.y*14.)*(foam_noise-0.5)*0.053;
@@ -224,7 +226,7 @@ fn ground_vertex(index:u32,id:u32,water:bool)->View{
         let step=vec2f(max(0.84,0.58*d),0.);
         n=normalize(vec3f(heights(xy-step).x-heights(xy+step).x,heights(xy-step.yx).x-heights(xy+step.yx).x,step.x*2.));
     }
-    if water && exact<0.5{levels.y+=wave;}
+    if water && exact<0.5{levels.y+=wave-select(0.,min(d*0.22,0.52),any(st!=local));}
     let pos=vec3f(xy,select(levels.x-down,levels.y,water));
     var hollow=0.;
     if exact>0.5 && !water {hollow=select(0.,1.,soil_tag(xy)>=16u);}
@@ -325,6 +327,37 @@ fn blend_ground(a:Surface,b:Surface,t:f32)->Surface{
     return Surface(mix(a.albedo,b.albedo,t),mix(a.normal,b.normal,t),
         mix(a.ao,b.ao,t),mix(a.r,b.r,t),mix(a.h,b.h,t));
 }
+// Point lights from active effects use the same metre-to-Hammer scale
+// as the forward pass. Unoccupied slots have zero power.
+const ash_header=691319u;
+fn soot(i:u32)->f32{
+    return shore_data[ash_header+1u+i/4u][i%4u];
+}
+fn ash_cover(xy:vec2f)->f32{
+    let base=shore_data[ash_header];
+    if base.z<0.5 {return 0.;}
+    let grid=(xy-base.xy)*4.;
+    if any(grid<vec2f(0.)) || any(grid>=vec2f(255.)) {return 0.;}
+    let idx=u32(grid.y)*256u+u32(grid.x);
+    let uv=fract(grid);
+    let value=mix(mix(soot(idx),soot(idx+1u),uv.x),mix(soot(idx+256u),soot(idx+257u),uv.x),uv.y);
+    return smoothstep(0.01,0.42,value*(0.51+noise(xy*6.37)));
+}
+fn field_glow(p:vec3f,n:vec3f)->vec3f{
+    var glow=vec3f(0.);
+    for(var j=0u;j<4u;j++){
+        let lamp=frame.lights[j];
+        if lamp.position.w<=0. {break;}
+        let d=lamp.position.xyz*metre-p;
+        let r=lamp.position.w*metre;
+        let range=length(d);
+        if range<r{
+            let fall=1.-range/r;
+            glow+=lamp.color.xyz*fall*fall*(0.21+max(0.,dot(n,d)/max(0.01,range)));
+        }
+    }
+    return glow;
+}
 fn shade_floor(p:vec3f,n:vec3f,albedo:vec3f,ao:f32,roughness:f32,shade:f32,occl:f32)->vec3f{
     let l=frame.sun.xyz;
     let v=normalize(frame.eye.xyz*metre-p);
@@ -334,7 +367,7 @@ fn shade_floor(p:vec3f,n:vec3f,albedo:vec3f,ao:f32,roughness:f32,shade:f32,occl:
     let den=nh*nh*(a2-1.)+1.;
     let spec=0.035*a2/max(0.0001,12.566*den*den*max(nl,0.097)*nv);
     let ambient=mix(vec3f(0.216,0.21,0.156),vec3f(0.498,0.569,0.647),n.z*0.5+0.5)*occl*ao*day();
-    return albedo*ambient+(albedo*0.627+min(spec,1.43))*nl*direct_sun(p)*shade*mix(0.63,1.,ao);
+    return albedo*(ambient+field_glow(p,n))+(albedo*0.627+min(spec,1.43))*nl*direct_sun(p)*shade*mix(0.63,1.,ao);
 }
 // Beyond the cascades march towards the light through the height and
 // crown fields. This is also the contact shadow at the edge of a stand.
@@ -546,6 +579,8 @@ fn hill_light(p:vec3f,far:f32)->f32{
         xy+=vec2f(pores,sparkle*grain_weight-0.5*grain_weight)*(0.205-0.139*wet);
         grit=clamp(grit+pores*0.22-wet*0.14,0.18,1.);
     }
+    let ash=ash_cover(p.xy);
+    col=mix(col,vec3f(0.027,0.018,0.014)*(0.47+noise(p.xy*15.3))+col*0.077,ash);
     col*=(0.772+0.429*fleck)*(1.-wet*0.417);
     col*=mix(vec3f(1.),vec3f(0.86,0.75,0.63),churn);
     if dry< -0.005 && sand<0.5 {
@@ -617,7 +652,7 @@ fn canopy_light(p:vec3f,view:vec3f,n:vec3f,macro_n:vec3f,albedo:vec3f,h:f32,shel
     let sun=direct*(0.656*max(0.,nl)+scatter);
     let gloss=pow(max(0.,dot(n,normalize(l+view))),17.+wet*19.);
     let shine=direct*(0.028+0.04*forward+0.044*wet)*gloss;
-    return ((sky+sun)*albedo*(1.-wet*0.207)+shine)*(0.394+canopy*0.699);
+    return ((sky+sun+field_glow(p,n))*albedo*(1.-wet*0.207)+shine)*(0.394+canopy*0.699);
 }
 fn crown_face(i:u32,j:u32,axis:vec3f)->View{
     let t=instances[j];

@@ -261,6 +261,15 @@ fn wild_hud(p: &Painter, view: Rect, sim: &Simulation, w: &xsource::sim::Wildern
         draw_badge_centered(p, position - egui::vec2(0., 51.), &lines, BORDER_HUD);
         return;
     }
+    if let Some(kind) = sim.ordnance.selected {
+        let text = format!(
+            "{}    /    ЛКМ  Выстрел     ПКМ  Сменить     F7  Выйти     •     {:.1} м",
+            kind.label(),
+            sim.ordnance.last_distance
+        );
+        draw_badge_centered(p, position, &text, BORDER_HUD);
+        return;
+    }
     if w.message_time > 0. {
         draw_badge_centered(p, position, &w.message, BORDER_HUD);
     } else if let Some(material) = w.earth.material() {
@@ -486,7 +495,7 @@ pub fn draw_play_hud(
     let c = rect.center();
     if let Some(s) = sim
         && !paused
-        && (!s.combat.flashes.is_empty() || s.combat.blast.is_some())
+        && !s.combat.flashes.is_empty()
     {
         gun_effects(painter, rect, s, scene.camera.fov);
     }
@@ -1158,30 +1167,6 @@ fn gun_effects(p: &Painter, view: Rect, sim: &Simulation, fov: f32) {
     };
     let tint =
         |r, g, b, a: f32| Color32::from_rgba_unmultiplied(r, g, b, (a.clamp(0., 1.) * 255.) as u8);
-    if let Some((pos, born)) = sim.combat.blast
-        && let Some(at) = screen(pos)
-    {
-        let t = ((sim.time - born) / 0.72).clamp(0., 1.);
-        let size = (view.height() * 48. / cam.pos.distance(pos).max(10.)).min(view.height() * 0.43);
-        for n in 0..32 {
-            let v = egui::Vec2::angled(n as f32 * 2.39);
-            let d = at + v * (0.2 + t.sqrt()) * size * (0.3 + (n % 7) as f32 * 0.1)
-                - egui::vec2(0., t * size * 0.88);
-            p.circle_filled(
-                d,
-                (0.14 + t * 0.28) * size,
-                tint(63, 57, 51, (1. - t) * 0.27),
-            );
-            if t < 0.24 {
-                p.circle_filled(d, 0.24 * size, tint(255, 154, 61, 0.54 - t * 2.25));
-            }
-            let spark = d + v * t * size * 2.;
-            p.line_segment(
-                [spark, spark + v * size * 0.08],
-                Stroke::new(1., tint(255, 202, 122, 1. - t * 1.65)),
-            );
-        }
-    }
     for flash in &sim.combat.flashes {
         let local = flash.source.is_none() && !sim.third_person;
         let age = flash.age;

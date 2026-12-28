@@ -36,8 +36,15 @@ impl Sward {
                     w.swaths(x, y, |a| b.push(a));
                     b
                 });
+                let burns = state.map(|s| s.burn_marks(p, 4.)).unwrap_or_default();
                 for herb in patch.iter() {
                     let mut root = herb.root;
+                    if burns
+                        .iter()
+                        .any(|b| b.truncate().distance_squared(root.truncate()) < b.z * b.z)
+                    {
+                        continue;
+                    }
                     let delta = root - eye;
                     let d = delta.length();
                     let rosette = herb.kind >= 48;

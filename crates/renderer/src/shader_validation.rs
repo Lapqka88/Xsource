@@ -31,6 +31,7 @@ fn check(prefix: &str, source: &str) {
 }
 #[test]
 fn both_world_paths_match_host_layout() {
+    check("", include_str!("ordnance.wgsl"));
     check(
         "",
         concat!(

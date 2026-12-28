@@ -68,7 +68,6 @@ pub struct Flash {
 pub struct Combat {
     pub guards: BTreeMap<usize, Guard>,
     pub flashes: Vec<Flash>,
-    pub blast: Option<(Vec3, f32)>,
     pub(super) bait: Option<(Vec3, f32)>,
 }
 impl Combat {
@@ -139,13 +138,6 @@ impl Combat {
 }
 impl Simulation {
     pub(super) fn advance_guards(&mut self, s: &Scene) {
-        if self
-            .combat
-            .blast
-            .is_some_and(|(_, time)| self.time - time > 0.72)
-        {
-            self.combat.blast = None;
-        }
         self.combat.flashes.retain_mut(|f| {
             f.age += FIXED_STEP;
             f.age < 0.44

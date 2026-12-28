@@ -67,6 +67,11 @@ pub struct Wilderness {
     active: BTreeMap<u32, Active>,
     pub moved: BTreeMap<u32, FieldBody>,
     pub cuts: BTreeMap<u32, f32>,
+    // Short-lived simulation islands around remote events.
+    pub(super) action_sites: Vec<Vec2>,
+    /// Burnt fuel cells in world coordinates. Components are x, y and
+    /// radius in metres. Shared by spread, the ground and the herb layer.
+    pub burns: BTreeMap<(i32, i32), Vec3>,
     pub held: Option<u32>,
     pub focus: Option<Object>,
     pub distance: f32,
@@ -112,6 +117,8 @@ impl Wilderness {
             active: BTreeMap::new(),
             moved: BTreeMap::new(),
             cuts: BTreeMap::new(),
+            action_sites: Vec::new(),
+            burns: BTreeMap::new(),
             held: None,
             focus: None,
             distance: 0.,
@@ -141,6 +148,19 @@ impl Wilderness {
         result.shift_shore(to_meters(feet), false);
         result.sync_shore(r);
         Some(result)
+    }
+    /// Burn mask for a patch of the ground cover. Query once per patch.
+    pub fn burn_marks(&self, center: Vec2, half: f32) -> Vec<Vec3> {
+        if self.burns.is_empty() {
+            return Vec::new();
+        }
+        let reach = half + 2.55;
+        let lo = (center.x - reach).floor() as i32;
+        let hi = (center.x + reach).floor() as i32;
+        self.burns
+            .range((lo, i32::MIN)..=(hi, i32::MAX))
+            .filter_map(|(_, b)| ((b.y - center.y).abs() <= reach).then_some(*b))
+            .collect()
     }
     pub fn resident_tiles(&self) -> usize {
         self.chunks.len()

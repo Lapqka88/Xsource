@@ -56,6 +56,7 @@ struct Args {
     take: Option<xsource::coast::Take>,
     surge: bool,
     swell: bool,
+    range: Option<xsource::sim::ballistics::Payload>,
     sun: Option<f32>,
     target: Option<PathBuf>,
     mounts: Vec<PathBuf>,
@@ -97,6 +98,7 @@ impl Default for Args {
             take: None,
             surge: false,
             swell: false,
+            range: None,
             sun: None,
             target: None,
             mounts: Vec::new(),
@@ -154,6 +156,15 @@ fn parse_args() -> Result<Args> {
             "--take" => a.take = Some(value()?.parse().map_err(anyhow::Error::msg)?),
             "--surge" => a.surge = true,
             "--swell" => a.swell = true,
+            "--range" => {
+                use xsource::sim::ballistics::Payload::*;
+                a.range = Some(match value()?.as_str() {
+                    "shell" => Shell,
+                    "tracer" => Tracer,
+                    "flare" => Flare,
+                    _ => anyhow::bail!("Для --range укажите shell, tracer или flare"),
+                });
+            }
             "--sun" => {
                 let v: f32 = value()?.parse()?;
                 ensure!(v.is_finite(), "Некорректная высота солнца");
@@ -205,7 +216,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--swell] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--swell] [--range shell|tracer|flare] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -233,8 +244,13 @@ fn parse_args() -> Result<Args> {
         "Для --ambush укажите --walk или --actors и --forest"
     );
     ensure!(
-        !a.fire_frame || ((a.actors.is_some() || a.ambush) && a.capture_time.is_some()),
-        "Для --fire-frame укажите --actors или --ambush вместе с --at и --ui-capture"
+        a.range.is_none() || (a.terrain.enabled && a.actors.is_none() && !a.earthwork),
+        "Полигон --range требует --forest без --actors и --earthwork"
+    );
+    ensure!(
+        !a.fire_frame
+            || ((a.actors.is_some() || a.ambush || a.range.is_some()) && a.capture_time.is_some()),
+        "Для --fire-frame укажите --actors, --range или --ambush вместе с --at и --ui-capture"
     );
     if a.actors.is_some() {
         ensure!(
@@ -612,6 +628,13 @@ impl PlayerApp {
                 coast.water.trigger_surge();
             }
         }
+        if let Some(kind) = args.range {
+            sim.ordnance.selected = Some(kind);
+            sim.pitch = 10.5;
+            if args.fire_frame {
+                sim.launch(&mut scene, kind);
+            }
+        }
         if args.swell {
             let at = xsource::sim::units::to_meters(sim.player_pos).truncate();
             if !sim
@@ -693,7 +716,20 @@ impl PlayerApp {
                 );
             }
         }
-        if args.fire_frame {
+        if args.range.is_some() && args.fire_frame {
+            let o = &sim.ordnance;
+            eprintln!(
+                "Полигон • контактов {} • взрывов {} • путь {:.3} м • выемка {:.6} м³ • остаток {:.8} м³ • очагов {} • частиц {}",
+                o.impacts,
+                o.detonations,
+                o.last_distance,
+                o.excavated_m3,
+                o.escaped_m3,
+                o.fires.len(),
+                o.particles.len()
+            );
+        }
+        if args.fire_frame && args.range.is_none() {
             let cmd = xsource::sim::PlayerInput {
                 primary_action: true,
                 aim: args.aim,
@@ -1180,6 +1216,31 @@ impl eframe::App for PlayerApp {
                 input.yaw = self.sim.yaw;
                 input.pitch = self.sim.pitch;
                 self.skip_motion = true;
+            }
+            if self.sim.wilderness.is_some() && self.sim.trial.is_none() {
+                if ctx.input(|i| i.key_pressed(Key::F7)) {
+                    self.sim.ordnance.selected = if self.sim.ordnance.selected.is_some() {
+                        None
+                    } else {
+                        Some(xsource::sim::ballistics::Payload::Shell)
+                    };
+                }
+                if let Some(mut kind) = self.sim.ordnance.selected {
+                    if input.coast.tap {
+                        kind = kind.next();
+                        self.sim.ordnance.selected = Some(kind);
+                    }
+                    if input.primary_action {
+                        self.sim.yaw = yaw;
+                        self.sim.pitch = pitch;
+                        self.sim.launch(&mut self.scene, kind);
+                    }
+                    input.primary_action = false;
+                    input.secondary_action = false;
+                    input.coast.grab = false;
+                    input.coast.tap = false;
+                    input.coast.press = false;
+                }
             }
             self.sim.step(&mut self.scene, input, dt);
             if let Some(out) = self.audio_out.as_mut() {

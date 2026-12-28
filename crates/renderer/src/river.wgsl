@@ -77,7 +77,7 @@ fn river_reflect(p:vec3f,r:vec3f,far_color:vec3f,dist:f32)->vec3f{
     let xy=p.xy;
     let edge=margin(xy);
     let foot=max(length(dpdx(p)),length(dpdy(p)));
-    if !exact && region.shore.w>0.5 && edge> -16.58 {discard;}
+    if !exact && region.shore.w>0.5 && edge> -15.1 {discard;}
     let coarse=heights(xy);
     let regional=travelling(xy);
     var depth=coarse.y-coarse.x;
@@ -127,6 +127,7 @@ fn river_reflect(p:vec3f,r:vec3f,far_color:vec3f,dist:f32)->vec3f{
         slope+=ripples(xy*vec2f(1.58,0.57)+noise(xy*0.22)-t*0.54)*0.074*deep*exp(-0.0031*dist);
     }
     if rain>0. {slope+=ripples(xy*43.+t*13.)*rain*0.056;}
+    slope*=mix(1.,0.06,smoothstep(0.13,3.8,foot));
     let n=normalize(vec3f(slope,1.));
     let ray=reflect(-view,n);
     let incidence=clamp(dot(n,view),0.,1.);

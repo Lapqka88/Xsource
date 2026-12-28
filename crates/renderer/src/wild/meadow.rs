@@ -117,8 +117,15 @@ impl Meadow {
                     w.litter(x, y, |a| plants.push(a));
                     plants
                 });
+                let scars = state.map(|s| s.burn_marks(p, 2.)).unwrap_or_default();
                 for herb in patch.iter() {
                     let root = herb.root;
+                    if scars.iter().any(|b| {
+                        b.truncate().distance_squared(root.truncate())
+                            < (b.z * (0.9 + 0.38 * herb.seed)).powi(2)
+                    }) {
+                        continue;
+                    }
                     let delta = root - eye;
                     let d = delta.length();
                     if herb.kind == 4 {

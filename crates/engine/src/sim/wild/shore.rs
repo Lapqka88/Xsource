@@ -32,13 +32,7 @@ impl Shore {
         a.surface += self.origin.z;
         a
     }
-    fn create(
-        world: &Landscape,
-        memory: &SoilMemory,
-        center: Vec2,
-        old: Option<&Self>,
-        waves: &Waves,
-    ) -> Self {
+    fn load_bed(world: &Landscape, memory: &SoilMemory, center: Vec2) -> (Vec3, Ground) {
         let site = world.at(center);
         let base = (site.water.max(site.h - 4.) / 8.).round() * 8.;
         let origin = center.extend(base);
@@ -49,6 +43,16 @@ impl Shore {
             let wet = ((0.36 - d) * 2.65).clamp(0., 1.).max(a.wet * 0.17);
             (a.h - base, wet, film, crate::coast::Soil::habitat(a))
         });
+        (origin, ground)
+    }
+    fn create(
+        world: &Landscape,
+        memory: &SoilMemory,
+        center: Vec2,
+        old: Option<&Self>,
+        waves: &Waves,
+    ) -> Self {
+        let (origin, ground) = Self::load_bed(world, memory, center);
         // Precompute the grade and tangent once per grid column.
         let mut discharge = [Vec2::ZERO; FLOW_WIDTH];
         for (i, velocity) in discharge.iter_mut().enumerate() {
@@ -75,7 +79,7 @@ impl Shore {
                     (discharge[col.min(FLOW_WIDTH - 1)] * a.depth().min(1.7).sqrt())
                         .clamp_length_max(2.3)
                 };
-                (a.water - base, u, ocean)
+                (a.water - origin.z, u, ocean)
             },
             |p| waves.sample(p),
         );
@@ -245,6 +249,8 @@ impl Simulation {
         w.sync_shore(&mut self.rigids);
         w.shore = prior.shore.take();
         w.waves = std::mem::take(&mut prior.waves);
+        w.burns = std::mem::take(&mut prior.burns);
+        self.ordnance = std::mem::take(&mut old.ordnance);
         w.memory = std::mem::take(&mut prior.memory);
         w.earth = std::mem::take(&mut prior.earth);
         w.grains = std::mem::take(&mut prior.grains);
@@ -276,6 +282,62 @@ impl Wilderness {
         }
         self.outer_water(p).1
     }
+    // A hit outside the camera patch edits the same persistent soil pages.
+    // Publish before loading an overlapping patch and refresh the intersection
+    // afterwards, without resetting the running water solver.
+    pub(in crate::sim) fn crater(&mut self, hit: Vec3, power: f32, seed: f32) -> (f64, f64) {
+        let p = hit.truncate();
+        let cut = |origin: Vec3, g: &mut Ground| {
+            let at = p - origin.truncate();
+            let wet = g.wetness(at);
+            let law = g.material(at).law();
+            let radius = (power.sqrt() * (10200. / law.bearing_pa).powf(0.31) * (1. - 0.22 * wet))
+                .clamp(0.10, 1.28);
+            let offset = hit.z - origin.z - g.elevation(at);
+            if offset > radius || offset < -radius {
+                return (0., 0.);
+            }
+            let mut spoil = crate::coast::EarthLoad::default();
+            let center = at.extend(g.elevation(at) + offset.max(0.) + radius * 0.28);
+            let removed = g.excavate(center, radius, &mut spoil);
+            // The fan carries the original strata and pore water. Keep any
+            // material that cannot fit under a roof in the return value.
+            for k in 0..96 {
+                let left = spoil.volume_m3();
+                if left < 1e-8 {
+                    break;
+                }
+                let u = Vec2::from_angle(seed + k as f32 * 2.399963);
+                let d = 1.16 + 0.36 * (k as f32 * 1.517 + seed).sin().abs() + 0.014 * k as f32;
+                g.pour_earth(
+                    at + u * (radius * d),
+                    (radius * 0.51).max(0.16),
+                    &mut spoil,
+                    left / (25 - k.min(24)) as f64,
+                );
+            }
+            (removed, spoil.volume_m3())
+        };
+        if let Some(s) = self.shore.as_mut() {
+            if (s.local(p).abs() + Vec2::splat(4.)).cmplt(EXTENT).all() {
+                return cut(s.origin, &mut s.ground);
+            }
+            self.memory.store(s.origin.truncate(), &s.ground);
+        }
+        let center = SoilMemory::snap(p);
+        let (origin, mut g) = Shore::load_bed(&self.world, &self.memory, center);
+        let report = cut(origin, &mut g);
+        if report.0 > 0. {
+            self.memory.store(center, &g);
+            if let Some(s) = self.shore.as_mut()
+                && s.local(p).abs().cmplt(EXTENT + Vec2::splat(4.)).all()
+            {
+                s.ground = Shore::load_bed(&self.world, &self.memory, s.origin.truncate()).1;
+            }
+        }
+        report
+    }
+
     pub fn soil_pages(&self) -> usize {
         self.memory.len()
     }
@@ -283,6 +345,11 @@ impl Wilderness {
         self.shore.as_mut().is_some_and(|s| s.water.trigger_surge())
     }
 
+    pub(in crate::sim) fn prepare_crater(&mut self, feet: Vec3, p: Vec3) {
+        if self.shore.is_none() && feet.distance(p) < 11. {
+            self.shift_shore(feet, true);
+        }
+    }
     pub(super) fn shift_shore(&mut self, feet: Vec3, force: bool) {
         let p = feet.truncate();
         let active = self

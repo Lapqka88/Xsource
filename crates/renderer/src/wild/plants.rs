@@ -74,7 +74,22 @@ impl GroundCover {
                     w.herbs(x, y, |a| out.push(a));
                     out
                 });
+                let burns = visible
+                    .state
+                    .map(|s| s.burn_marks(p, 4.))
+                    .unwrap_or_default();
                 for &h in patch.iter() {
+                    let xy = h.pos.truncate();
+                    if burns
+                        .iter()
+                        .any(|b| b.truncate().distance_squared(xy) < b.z * b.z)
+                        || visible
+                            .state
+                            .and_then(|s| s.shore.as_ref())
+                            .is_some_and(|s| s.contains(xy) && s.ground.disturbed(s.local(xy)))
+                    {
+                        continue;
+                    }
                     let v = h.pos - eye;
                     let d = v.length();
                     if d > 26. + h.height * 18. || !(visible.inside)(v, 1.3 * h.height) {

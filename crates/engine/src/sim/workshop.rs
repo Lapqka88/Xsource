@@ -886,6 +886,13 @@ impl Trial {
                         * (0.022 - 0.003 * sim.aim_fraction)
                         * (i as f32).sqrt())
                 .normalize_or_zero();
+                if self.kind == "gun" && sim.wilderness.is_some() {
+                    if i == 0 {
+                        sim.combat.flash(None, eye, eye + ray * 10., seed, false);
+                    }
+                    sim.fire_workshop(to_meters(eye), ray, damage, to_meters(range));
+                    continue;
+                }
                 let hit = trace(sim, s, eye, ray, range);
                 let end = eye + ray * hit.map_or(range, |h| h.distance);
                 if i == 0 && self.kind == "gun" {
@@ -921,20 +928,12 @@ impl Trial {
             sim.field_sound(s, "weapons/bugbait/bugbait_squeeze1", Some(pos), 0.45, 0.7);
             return;
         }
-        let blast = self.kind == "blast" || self.secondary_flight;
-        if blast {
-            sim.combat.blast = Some((pos, sim.time));
+        if self.kind == "blast" || self.secondary_flight {
+            sim.detonate(s, to_meters(pos), damage);
+            return;
         }
         let n = sim.inventory.shot;
-        if blast {
-            sim.field_sound(
-                s,
-                &format!("weapons/explode{}", 3 + n % 2),
-                Some(pos),
-                0.9,
-                1.,
-            );
-        } else if self.flash <= 0. {
+        if self.flash <= 0. {
             let flesh = direct.is_some_and(|id| sim.motion_states().any(|m| m.npc == Some(id)));
             let stem = if flesh {
                 "physics/flesh/flesh_impact_bullet"
@@ -950,26 +949,17 @@ impl Trial {
             );
         }
         if let Some(w) = &mut sim.wilderness
-            && (blast || direct == Some(usize::MAX))
-            && w.impact(&mut sim.rigids, to_meters(pos), dir, damage, blast)
+            && direct == Some(usize::MAX)
+            && w.impact(&mut sim.rigids, to_meters(pos), dir, damage)
         {
             self.hits += 1;
             sim.inventory.hit_feedback = 0.16;
         }
-        if blast {
-            let range = to_meters(sim.player_pos + Vec3::Z * 32. - pos).length();
-            if range < 4.5 {
-                sim.inventory.damage(
-                    &mut sim.health,
-                    damage.min(120.) * 0.45 * (1. - range / 4.5),
-                );
-            }
-        }
         if let Some(e) = self.impact.and_then(|i| s.entities.get_mut(i)) {
             e.pos = pos;
-            e.power = if blast { 210. } else { 18. };
+            e.power = 18.;
             e.hidden = false;
-            self.flash = if blast { 0.14 } else { 0.06 };
+            self.flash = 0.06;
         }
         if let Some(id) = direct.filter(|id| {
             *id < s.entities.len() && s.entities[*id].property("xsource_drop").is_some()
@@ -986,34 +976,16 @@ impl Trial {
                     .map(|(id, _)| (id, to_meters(s.entities[id].pos) + Vec3::Z)),
             )
             .collect::<Vec<_>>();
-        for (id, center) in targets {
-            let delta = center - to_meters(pos);
-            let (axis, factor) = if blast {
-                let distance = delta.length();
-                if distance > 4.5 {
-                    continue;
-                }
-                (
-                    (delta.normalize_or_zero() + Vec3::Z * 0.25).normalize_or_zero(),
-                    1. - distance / 4.5,
-                )
-            } else if direct == Some(id) {
-                (dir, 1.)
-            } else {
+        for (id, _) in targets {
+            if direct != Some(id) {
                 continue;
-            };
-            let strength = if blast {
-                (damage * 2.7).clamp(150., 410.)
-            } else {
-                (damage * 1.6).clamp(26., 165.)
-            };
+            }
+            let axis = dir;
+            let factor = 1.;
+            let strength = (damage * 1.6).clamp(26., 165.);
             if let Some(g) = sim.combat.guards.get_mut(&id) {
                 if g.hp > 0. && self.kind != "gravity" {
-                    sim.spray.emit(
-                        if blast { to_hammer(center) } else { pos },
-                        axis,
-                        damage * factor,
-                    );
+                    sim.spray.emit(pos, axis, damage * factor);
                 }
                 g.wounded(damage * factor);
             }
@@ -1021,11 +993,7 @@ impl Trial {
                 .motions
                 .iter()
                 .any(|a| a.clip_state().is_some_and(|(target, _)| target == id))
-                || sim.apply_impulse_at(
-                    id,
-                    axis * factor * strength,
-                    if blast { to_hammer(center) } else { pos },
-                )
+                || sim.apply_impulse_at(id, axis * factor * strength, pos)
             {
                 self.hits += 1;
                 self.points += damage * factor;

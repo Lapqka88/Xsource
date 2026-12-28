@@ -202,10 +202,18 @@ impl Wilderness {
     pub(super) fn stream(&mut self, r: &mut RigidWorld, p: Vec3) {
         let w = &self.world;
         let mut wanted: BTreeSet<_> = w.tile_ids(p.truncate(), 24.).collect();
+        for &p in &self.action_sites {
+            wanted.extend(w.tile_ids(p, 8.));
+        }
         for f in self.moved.values() {
             // Loose bed stones stream with their underlying sediment. Their
             // pose and velocities persist in FieldBody across a teleport.
-            if !f.sleeping && (f.source.stone_id().is_none() || self.held == Some(f.source.id)) {
+            if !f.sleeping
+                && (f.source.stone_id().is_none()
+                    || self.held == Some(f.source.id)
+                    || f.linvel.length_squared() > 2.25
+                    || f.angvel.length() * f.source.radius > 1.3)
+            {
                 wanted.extend(w.tile_ids(f.pos.truncate(), f.source.height + 3.));
             }
         }
@@ -436,24 +444,51 @@ impl Wilderness {
         pos: Vec3,
         dir: Vec3,
         damage: f32,
-        blast: bool,
     ) -> bool {
-        let radius = if blast { 4.5 } else { 0.12 };
-        let objects =
-            self.active
+        self.pressure(r, pos, dir, damage, 0.12, &mut BTreeSet::new())
+    }
+
+    pub(in crate::sim) fn pressure(
+        &mut self,
+        r: &mut RigidWorld,
+        pos: Vec3,
+        dir: Vec3,
+        damage: f32,
+        radius: f32,
+        seen: &mut BTreeSet<u32>,
+    ) -> bool {
+        let blast = radius > 0.12;
+        let mut objects = Vec::new();
+        for (o, h) in self.active.values().map(|a| (a.object, a.handle)).chain(
+            self.moved
                 .values()
-                .map(|a| (a.object, a.handle))
-                .chain(self.moved.values().filter_map(|f| {
-                    Some((f.source, *r.world.bodies[f.handle?].colliders().first()?))
-                }))
-                .filter(|&(_, h)| {
-                    let c = &r.world.colliders[h];
-                    c.shape().distance_to_point(c.position(), pos, true) < radius
-                })
-                .take(24)
-                .collect::<Vec<_>>();
+                .filter_map(|f| Some((f.source, *r.world.bodies[f.handle?].colliders().first()?))),
+        ) {
+            if seen.contains(&o.id) || matches!(o.kind, Species::Stump | Species::Shrub) {
+                continue;
+            }
+            let c = &r.world.colliders[h];
+            let point = c.shape().project_point(c.position(), pos, true).point;
+            let d = pos.distance(point);
+            if d > radius {
+                continue;
+            }
+            seen.insert(o.id);
+            let factor = if blast {
+                let occluded =
+                    d > 0.27 && self.shot(r, pos, (point - pos) / d, d - 0.085).is_some();
+                (1. - d / 6.5).clamp(0., 1.).powf(1.37) * if occluded { 0.12 } else { 1. }
+            } else {
+                1.
+            };
+            objects.push((o, point, factor));
+            if objects.len() >= 64 {
+                break;
+            }
+        }
         let mut hit = false;
-        for (o, _) in objects {
+        for (o, point, factor) in objects {
+            let damage = damage * factor;
             if matches!(o.kind, Species::Stump | Species::Shrub) {
                 continue;
             }
@@ -476,11 +511,27 @@ impl Wilderness {
                     dir
                 };
                 let impulse = (damage * if blast { 2.8 } else { 0.42 }).min(b.mass() * 15.);
-                b.apply_impulse_at_point(axis * impulse, pos, true);
+                b.apply_impulse_at_point(axis * impulse, point, true);
                 hit = true;
             }
         }
         hit
+    }
+
+    pub(in crate::sim) fn burn_roots(&mut self, r: &mut RigidWorld, p: Vec3, heat: f32) {
+        let candidates = self
+            .active
+            .values()
+            .map(|a| a.object)
+            .filter(|o| o.kind.tree() && o.pos.distance_squared(p) < 2.56)
+            .collect::<Vec<_>>();
+        for o in candidates {
+            let loss = self.cuts.entry(o.id).or_default();
+            *loss = (*loss + heat / (0.18 + o.radius)).min(1.);
+            if *loss >= 1. {
+                self.release_object(r, o);
+            }
+        }
     }
 
     pub(in crate::sim) fn simulating(&self) -> bool {
@@ -718,7 +769,7 @@ mod tests {
         w.release_object(&mut sim.rigids, o);
         let h = w.moved[&o.id].handle.unwrap();
         let p = sim.rigids.world.bodies[h].translation();
-        assert!(w.impact(&mut sim.rigids, p, Vec3::X, 44., false));
+        assert!(w.impact(&mut sim.rigids, p, Vec3::X, 44.));
         assert!(sim.rigids.world.bodies[h].linvel().x > 0.);
     }
 
