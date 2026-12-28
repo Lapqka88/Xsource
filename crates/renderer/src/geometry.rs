@@ -183,6 +183,7 @@ struct Span {
     indices: Range<u32>,
     ranges: [Range<u32>; 4],
     version: u64,
+    blas_version: u64,
     dynamic: bool,
     has_blend: bool,
     only_blend: bool,
@@ -250,6 +251,7 @@ impl Geometry {
                 indices: start..idx.len() as u32,
                 ranges: Default::default(),
                 version: m.version,
+                blas_version: m.version,
                 dynamic: m.skeleton.is_some(),
                 has_blend: m
                     .vertices
@@ -280,8 +282,23 @@ impl Geometry {
 
         let rt = if rt_enabled {
             let mut descs = Vec::with_capacity(spans.len());
-            for span in &mut spans {
-                if span.indices.is_empty() || span.vertex_count == 0 {
+            let mut first_person_only = vec![false; spans.len()];
+            for e in &s.entities {
+                if e.property("xsource_first_person").is_some()
+                    && let Some(slot) = e.mesh.and_then(|m| first_person_only.get_mut(m))
+                {
+                    *slot = true;
+                }
+            }
+            for e in &s.entities {
+                if e.property("xsource_first_person").is_none()
+                    && let Some(slot) = e.mesh.and_then(|m| first_person_only.get_mut(m))
+                {
+                    *slot = false;
+                }
+            }
+            for (index, span) in spans.iter_mut().enumerate() {
+                if first_person_only[index] || span.indices.is_empty() || span.vertex_count == 0 {
                     descs.push(None);
                     continue;
                 }
@@ -416,7 +433,20 @@ impl Geometry {
     ) -> bool {
         let mut dirty_blas = Vec::new();
         for (idx, (span, mesh)) in self.spans.iter_mut().zip(s.meshes.iter()).enumerate() {
-            if span.version == mesh.version || span.vertex_count as usize != mesh.vertices.len() {
+            if span.vertex_count as usize != mesh.vertices.len() {
+                continue;
+            }
+            // Raster updates can occur for many frames while RT is off. A
+            // different revision tracks which pose the GPU actually built.
+            if encoder.is_some()
+                && span.blas_version != mesh.version
+                && span.blas.is_some()
+                && span.size_desc.is_some()
+            {
+                dirty_blas.push(idx);
+                span.blas_version = mesh.version;
+            }
+            if span.version == mesh.version {
                 continue;
             }
             let verts: Vec<Vertex> = mesh
@@ -434,9 +464,6 @@ impl Geometry {
             let byte_offset = (span.first as u64) * (size_of::<Vertex>() as u64);
             q.write_buffer(&self.vertices, byte_offset, bytemuck::cast_slice(&verts));
             span.version = mesh.version;
-            if span.blas.is_some() && span.size_desc.is_some() {
-                dirty_blas.push(idx);
-            }
         }
         if dirty_blas.is_empty() {
             return false;

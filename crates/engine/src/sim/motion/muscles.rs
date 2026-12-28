@@ -117,6 +117,20 @@ impl Controller {
                     _ => Vec3::new(-reach.y * 1.14, -fold + reach.x * 1.16, 0.),
                 }
             };
+            let aim = if matches!(self.phase, Phase::Walking | Phase::Balancing) {
+                self.walker.as_ref().map_or(0., |w| w.aim)
+            } else {
+                0.
+            };
+            let raised = match i {
+                3 => Vec3::new(0.10, -1.06, -0.31),
+                4 => Vec3::Y * -0.84,
+                9 => Vec3::new(-0.15, -0.67, 0.12),
+                10 => Vec3::Y * -1.42,
+                5 | 11 => Vec3::Y * 0.32,
+                _ => target,
+            };
+            let target = target.lerp(raised, aim);
             let joint = &mut world.impulse_joints.get_mut(handle, true).unwrap().data;
             let k = if gait.is_some() && matches!(i,6..=8|12..=14) {
                 2400.

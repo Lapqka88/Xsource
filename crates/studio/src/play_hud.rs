@@ -464,11 +464,49 @@ pub fn draw_play_hud(
 ) {
     let c = rect.center();
     if let Some(s) = sim
+        && !paused
+        && (!s.combat.flashes.is_empty() || s.combat.blast.is_some())
+    {
+        gun_effects(painter, rect, s, scene.camera.fov);
+    }
+    if let Some(s) = sim
         && let Some(w) = &s.wilderness
         && s.health > 0.
     {
         if !paused {
             wild_hud(painter, rect, s, w);
+            if s.inventory.hit_feedback > 0. {
+                for n in 0..4 {
+                    let v = egui::Vec2::angled((n as f32 + 0.5) * std::f32::consts::FRAC_PI_2);
+                    painter
+                        .line_segment([c + v * 7., c + v * 12.], Stroke::new(1.7, Color32::WHITE));
+                }
+            }
+            if s.inventory.hurt_feedback > 0.
+                && let Some(origin) = s.inventory.attacker
+            {
+                let v = origin - s.player_pos;
+                let bearing = s.yaw.to_radians() - v.y.atan2(v.x) - std::f32::consts::FRAC_PI_2;
+                let arc = (0..23)
+                    .map(|i| {
+                        c + egui::Vec2::angled(bearing - 0.44 + i as f32 * 0.04)
+                            * rect.height()
+                            * 0.13
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(
+                    arc,
+                    Stroke::new(
+                        4.,
+                        Color32::from_rgba_unmultiplied(
+                            245,
+                            73,
+                            45,
+                            (s.inventory.hurt_feedback * 960.) as u8,
+                        ),
+                    ),
+                ));
+            }
         }
         return;
     }
@@ -576,6 +614,31 @@ pub fn draw_play_hud(
     {
         if !paused {
             motion_hud(painter, rect, state, sim.prompt.as_deref(), exit_hint);
+            if let Some(weapon) = sim
+                .inventory
+                .active()
+                .filter(|w| w.class == "weapon_trainer")
+                && let Some(g) = sim.combat.guards.values().next()
+            {
+                let ammo = if sim.inventory.reloading() {
+                    "Зарядка".into()
+                } else {
+                    format!("{} / {}", weapon.clip, sim.inventory.reserve())
+                };
+                let status = if g.hp == 0. {
+                    "Цель повержена".into()
+                } else {
+                    format!("Цель   {:.0}", g.hp)
+                };
+                glass::telemetry(
+                    painter,
+                    rect.left_top() + egui::vec2(16., 16.),
+                    &format!(
+                        "ТК-4     {ammo}     •     ОЗ   {:.0}     •     {status}",
+                        sim.health
+                    ),
+                );
+            }
         }
         return;
     }
@@ -626,7 +689,7 @@ pub fn draw_play_hud(
                 Color32::from_rgba_unmultiplied(146, 5, 2, (inv.hurt_feedback * 245.) as u8),
             );
         }
-        if inv.flash > 0. {
+        if inv.flash > 0. && sim.trial.is_none() {
             painter.circle_filled(
                 c + egui::vec2(4., 16.),
                 11.,
@@ -1051,6 +1114,150 @@ fn draw_beach_trials(p: &Painter, view: Rect, scene: &Scene, sim: &Simulation) {
                         p.line_segment([at + axis * side * 12., at + axis * side * 18.], s);
                     }
                 }
+            }
+        }
+    }
+}
+
+// Centered on the skin attachment. The light is evaluated separately in HDR.
+fn gun_effects(p: &Painter, view: Rect, sim: &Simulation, fov: f32) {
+    let cam = sim.render_camera(fov);
+    let vp = cam.matrix(view.width() / view.height());
+    let screen = |point: xsource::Vec3| {
+        let q = vp * point.extend(1.);
+        if q.w <= 0.8 || !q.is_finite() {
+            return None;
+        }
+        let xy = egui::vec2(q.x * view.width(), -q.y * view.height()) * (0.5 / q.w);
+        Some(view.center() + xy)
+    };
+    let tint =
+        |r, g, b, a: f32| Color32::from_rgba_unmultiplied(r, g, b, (a.clamp(0., 1.) * 255.) as u8);
+    if let Some((pos, born)) = sim.combat.blast
+        && let Some(at) = screen(pos)
+    {
+        let t = ((sim.time - born) / 0.72).clamp(0., 1.);
+        let size = (view.height() * 48. / cam.pos.distance(pos).max(10.)).min(view.height() * 0.43);
+        for n in 0..32 {
+            let v = egui::Vec2::angled(n as f32 * 2.39);
+            let d = at + v * (0.2 + t.sqrt()) * size * (0.3 + (n % 7) as f32 * 0.1)
+                - egui::vec2(0., t * size * 0.88);
+            p.circle_filled(
+                d,
+                (0.14 + t * 0.28) * size,
+                tint(63, 57, 51, (1. - t) * 0.27),
+            );
+            if t < 0.24 {
+                p.circle_filled(d, 0.24 * size, tint(255, 154, 61, 0.54 - t * 2.25));
+            }
+            let spark = d + v * t * size * 2.;
+            p.line_segment(
+                [spark, spark + v * size * 0.08],
+                Stroke::new(1., tint(255, 202, 122, 1. - t * 1.65)),
+            );
+        }
+    }
+    for flash in &sim.combat.flashes {
+        let local = flash.source.is_none() && !sim.third_person;
+        let age = flash.age;
+        let seed = (flash.seed % 101) as f32 * 1.713;
+        if flash.impact
+            && age < 0.18
+            && let Some(point) = screen(flash.end)
+        {
+            let fade = 1. - age / 0.18;
+            let scale =
+                (view.height() * 0.35 / cam.pos.distance(flash.end).max(5.)).clamp(0.18, 1.8);
+            for j in 0..7 {
+                let v = egui::Vec2::angled(seed + j as f32 * 2.4);
+                let d = point + v * scale * (2. + age * (55. + j as f32 * 15.))
+                    - egui::vec2(0., age * 38.);
+                p.circle_filled(
+                    d,
+                    scale * (1.5 + age * 35.),
+                    tint(181, 156, 127, 0.34 * fade),
+                );
+            }
+        }
+        let pos = if local {
+            sim.muzzle(&cam).unwrap_or(flash.origin)
+        } else {
+            flash.origin
+        };
+        let Some(at) = screen(pos) else { continue };
+        if !view.expand(64.).contains(at) {
+            continue;
+        }
+        let scale = view.height() / 720.
+            * if local {
+                1.
+            } else {
+                (55. / pos.distance(cam.pos)).clamp(0.10, 0.64)
+            };
+        let axis = (view.center() - at).normalized();
+        let k = (1. - age / 0.062).max(0.);
+        if k > 0. {
+            // Radially interpolated flame core, split by the vents of the muzzle.
+            let mut mesh = egui::Mesh::default();
+            let c = at + axis * (8. * scale * k);
+            mesh.colored_vertex(c, tint(255, 255, 242, k.sqrt()));
+            const N: u32 = 54;
+            for ring in 0..3 {
+                for i in 0..N {
+                    let a = std::f32::consts::TAU * i as f32 / N as f32;
+                    let ray = egui::Vec2::angled(a);
+                    let noise = 0.76 + 0.13 * (17. * a + seed).sin() + 0.11 * (9. * a - seed).cos();
+                    let lobe = (3. * a + seed).cos().max(0.).powi(8);
+                    let extent = (18. + lobe * 36. + ray.dot(axis).max(0.).powi(10) * 51.) * noise;
+                    let (r, col) = match ring {
+                        0 => (extent * 0.24, tint(255, 246, 191, k)),
+                        1 => (extent * 0.68, tint(255, 164, 50, k * 0.69)),
+                        _ => (extent * 1.28, tint(243, 69, 9, 0.)),
+                    };
+                    mesh.colored_vertex(c + ray * r * scale * (0.58 + 0.42 * k), col);
+                    let b = 1 + ring * N + i;
+                    let next = 1 + ring * N + (i + 1) % N;
+                    if ring == 0 {
+                        mesh.add_triangle(0, b, next);
+                    } else {
+                        mesh.add_triangle(b - N, b, next);
+                        mesh.add_triangle(b - N, next, next - N);
+                    }
+                }
+            }
+            for i in 1..=12 {
+                p.circle_filled(c, scale * (i as f32 * 5.4), tint(255, 147, 44, 0.042 * k));
+            }
+            p.add(egui::Shape::mesh(mesh));
+            if let Some(end) = screen(flash.end) {
+                let v = end - at;
+                if v.length() < view.width() {
+                    p.line_segment(
+                        [at + v * 0.38, at + v * 0.88],
+                        Stroke::new(0.87, tint(255, 216, 143, 0.46 * k)),
+                    );
+                }
+            }
+        }
+        let life = age / 0.44;
+        for i in 0..8 {
+            let a = i as f32 * 2.39 + seed;
+            let v = egui::Vec2::angled(a);
+            let d = at
+                + (axis * (12. + life * 33.) + v * (6. + life * 18.)
+                    - egui::vec2(life * -17., life * 65.))
+                    * scale;
+            p.circle_filled(
+                d,
+                (4. + 20. * life) * scale,
+                tint(185, 188, 183, 0.049 * (1. - life)),
+            );
+            if age < 0.12 {
+                let spark = at + v * (13. + age * (284. + i as f32 * 36.)) * scale;
+                p.line_segment(
+                    [spark, spark + v * 7. * scale],
+                    Stroke::new(1., tint(255, 188, 79, 0.92 - age * 7.5)),
+                );
             }
         }
     }

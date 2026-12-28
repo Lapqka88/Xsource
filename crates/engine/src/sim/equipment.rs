@@ -25,6 +25,7 @@ pub(super) struct ViewState {
     raise: f32,
     recoil: f32,
     fists: bool,
+    muzzle: Option<Vec3>,
 }
 
 impl ViewState {
@@ -70,6 +71,10 @@ impl ViewState {
             return;
         };
         if switched {
+            self.muzzle = (scene.entities[id].property("xsource_first_person")
+                == Some("weapon_trainer"))
+            .then(|| super::units::to_hammer(Vec3::new(0.682, -0.137, -0.086)));
+            self.player = None;
             self.fists = scene.entities[id].property("xsource_fists").is_some();
             self.raise = if dt == 0. { 0. } else { 1. };
             self.recoil = 0.;
@@ -106,6 +111,13 @@ impl ViewState {
             find(&[
                 "ACT_VM_PRIMARYATTACK",
                 "fire",
+                "fire01",
+                "fire1",
+                "shoot1",
+                "shoot01",
+                "fire_1",
+                "primary",
+                "ACT_VM_HITCENTER",
                 "shoot",
                 "attack",
                 "swing",
@@ -120,12 +132,21 @@ impl ViewState {
             None
         };
         if let Some((seq, length)) = action {
+            // A repeated shot restarts even if its predecessor has not ended.
+            p.finished = true;
             p.set_sequence(seq, false, 0.035);
+            let duration = AnimPlayer::sequence_duration(&rig, seq);
+            p.rate = if duration > 0. && reload {
+                (duration / length).clamp(0.1, 5.)
+            } else {
+                1.
+            };
             p.time = 0.;
             p.finished = false;
             self.time_left = length;
         } else if p.finished || (self.time_left == 0. && p.sequence != self.idle) {
             p.set_sequence(self.idle, true, 0.09);
+            p.rate = 1.;
         }
         p.advance(dt, &rig);
         if p.sequence == self.idle
@@ -160,16 +181,32 @@ impl ViewState {
                 *mat = Mat4::from_rotation_translation(turn, dest - turn * wrist) * *mat;
             }
         }
+        self.muzzle = rig
+            .attachments
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().contains("muzzle"))
+            .and_then(|a| {
+                pose.get(a.bone as usize)
+                    .map(|m| (*m * a.bind_transform).transform_point3(Vec3::ZERO))
+            })
+            .filter(|p| p.is_finite() && p.x > 3.);
         let m = Arc::make_mut(mesh);
         m.bounds = skin_mesh(&rig, &pose, &mut m.vertices);
         m.version = m.version.wrapping_add(1);
     }
 }
 impl Simulation {
+    pub fn muzzle(&self, camera: &Camera) -> Option<Vec3> {
+        let view = self.held_view(camera)?;
+        Some(
+            view.transform
+                .transform_point3(self.equipment.muzzle.unwrap_or(Vec3::new(31., -5.7, -4.2))),
+        )
+    }
     pub fn held_view(&self, camera: &Camera) -> Option<HeldView> {
         if self.third_person
             || self.in_cutscene_camera()
-            || self.held_prop.is_some()
+            || self.held_prop.is_some() && self.trial.as_ref().is_none_or(|t| t.kind != "gravity")
             || self.health <= 0.
             || self.noclip
         {

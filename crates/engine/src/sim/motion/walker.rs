@@ -26,7 +26,55 @@ pub(super) struct Walker {
     pub(super) paused: bool,
     pub(super) run: bool,
     pub(super) attention: f32,
-    next_attack: f32,
+    home: Vec3,
+    pub(super) aim: f32,
+    pitch: f32,
+    pub(super) down: bool,
+}
+
+fn grip_target(pitch: f32) -> Vec3 {
+    Vec3::new(0., -0.113, 1.46) + Quat::from_rotation_y(pitch) * Vec3::new(0.31, 0., -0.08)
+}
+
+// Solve the hand contacts after the physical shoulder pose. The two
+// segments keep their lengths, even at the edge of the reachable volume.
+pub(super) fn grip_pose(parts: &mut [Mat4; SEGMENTS], blend: f32, pitch: f32) {
+    if blend < 0.001 {
+        return;
+    }
+    let aim = Quat::from_rotation_y(pitch);
+    for (upper, side) in [(3, 1.), (9, -1.)] {
+        let start = to_meters(
+            parts[CHEST].transform_point3(to_hammer(link(upper).pivot - link(CHEST).center)),
+        );
+        let hand = grip_target(pitch)
+            + if upper == 3 {
+                aim * Vec3::new(0.185, 0.063, 0.015)
+            } else {
+                Vec3::ZERO
+            };
+        let wrist = hand - aim * Vec3::X * 0.075;
+        let delta = wrist - start;
+        let length = delta.length().clamp(0.055, 0.549);
+        let dir = delta.normalize_or_zero();
+        let pole = Vec3::new(0., side * 0.58, -1.);
+        let bend = (pole - dir * dir.dot(pole)).normalize_or_zero();
+        let x = (0.30 * 0.30 - 0.25 * 0.25 + length * length) / (2. * length);
+        let elbow = start + dir * x + bend * (0.30 * 0.30 - x * x).max(0.).sqrt();
+        let mut joint = start;
+        for (i, d) in [
+            (upper, elbow - start),
+            (upper + 1, start + dir * length - elbow),
+            (upper + 2, aim * Vec3::X),
+        ] {
+            let orig = Quat::from_mat4(&parts[i]);
+            let rot = orig.slerp(Quat::from_rotation_arc(Vec3::NEG_Z, d.normalize()), blend);
+            let l = link(i);
+            let pos = joint + rot * (l.center - l.pivot);
+            parts[i] = Mat4::from_rotation_translation(rot, to_hammer(pos));
+            joint += rot * Vec3::NEG_Z * l.size.z;
+        }
+    }
 }
 
 const ROUTE: [Vec3; 4] = [
@@ -198,7 +246,10 @@ pub(in crate::sim) fn spawn_walkers(
             paused: false,
             run: false,
             attention: 0.,
-            next_attack: 0.,
+            home: origin,
+            aim: 0.,
+            pitch: 0.,
+            down: false,
         }));
         controllers.push(actor);
     }
@@ -220,10 +271,11 @@ impl Controller {
             return;
         }
         let inv = e.transform().inverse();
-        let segments = self.handles.map(|h| {
+        let mut segments = self.handles.map(|h| {
             let b = &world.bodies[h];
             inv * Mat4::from_rotation_translation(*b.rotation(), to_hammer(b.translation()))
         });
+        grip_pose(&mut segments, w.aim, w.pitch);
         w.rig.apply(skeleton, pose, &segments);
     }
     pub(in crate::sim) fn strike(
@@ -345,6 +397,14 @@ impl Simulation {
             }
             let w = actor.walker.as_mut().unwrap();
             w.suspended = suspended;
+            let guard = self.combat.guards.get(&id);
+            w.down = guard.is_some_and(|g| g.hp <= 0.);
+            let desired = if !w.paused && guard.is_some_and(|g| g.aiming()) {
+                1.
+            } else {
+                0.
+            };
+            w.aim += (desired - w.aim) * 0.15;
             agent.recovering =
                 !suspended && !matches!(actor.phase, Phase::Balancing | Phase::Walking);
             if suspended || agent.recovering {
@@ -361,35 +421,24 @@ impl Simulation {
                 {
                     *n = (*n + 1) % ROUTE.len();
                 }
-                let pursuit = e.property("xsource_pursuit") == Some("1");
-                let goal = if pursuit {
-                    let delta = self.player_pos - e.pos;
-                    if delta.length_squared() < to_hammer(1.25_f32).powi(2) {
+                let goal = if let Some(g) =
+                    guard.filter(|g| g.intent != crate::sim::combat::Intent::Patrol)
+                {
+                    let Some(dest) = g.goal else {
                         agent.set_state(NpcState::Idle);
-                        if self.time >= w.next_attack
-                            && self.collision.clear_path(
-                                scene,
-                                e.pos + Vec3::Z * 48.,
-                                self.player_pos + Vec3::Z * 48.,
-                                Some(id),
-                            )
-                        {
-                            self.inventory.damage(&mut self.health, 8.);
-                            w.next_attack = self.time + 1.3;
-                        }
                         continue;
-                    }
-                    self.player_pos - delta.normalize_or_zero() * to_hammer(0.7)
+                    };
+                    dest
                 } else if self.wilderness.is_some() {
                     let offset = ROUTE[*n] - ROUTE[3];
                     if to_meters(e.pos)
                         .truncate()
-                        .distance(actor.origin.truncate() + offset.truncate())
+                        .distance(w.home.truncate() + offset.truncate())
                         < 0.29
                     {
                         *n = (*n + 1) % ROUTE.len();
                     }
-                    to_hammer(actor.origin + ROUTE[*n] - ROUTE[3])
+                    to_hammer(w.home + ROUTE[*n] - ROUTE[3])
                 } else {
                     to_hammer(ROUTE[*n])
                 };
@@ -435,7 +484,15 @@ impl Simulation {
                 0.
             };
             w.attention += (attention - w.attention) * (dt * 4.).min(1.);
-            w.gait.look = if w.paused {
+            w.gait.look = if let Some(target) = self
+                .combat
+                .guards
+                .get(&a.entities[0])
+                .and_then(|g| g.focus)
+                .filter(|_| !w.paused)
+            {
+                (target - w.saved).truncate().to_angle()
+            } else if w.paused {
                 (a.facing * Vec3::X).truncate().to_angle()
             } else {
                 e.angles.y.to_radians()
@@ -455,6 +512,24 @@ impl Simulation {
             e.pos = to_hammer(p);
             e.angles = Vec3::Y * (a.facing * Vec3::X).truncate().to_angle().to_degrees();
             w.saved = e.pos;
+            if let Some(g) = self.combat.guards.get(&a.entities[0])
+                && let Some(i) = g.weapon
+            {
+                let grip = self.rigids.world.bodies[a.handles[11]].translation();
+                let mut angle = e.angles;
+                if let Some(target) = g.focus {
+                    let dir = (target - to_hammer(grip)).normalize_or_zero();
+                    angle.x = -dir.z.clamp(-1., 1.).asin().to_degrees();
+                }
+                w.pitch = angle.x.to_radians().clamp(-0.74, 0.82);
+                let world_grip = e
+                    .transform()
+                    .transform_point3(to_hammer(grip_target(w.pitch)));
+                angle.x += 55. * (1. - w.aim);
+                let gun = &mut scene.entities[i];
+                gun.pos = to_hammer(grip).lerp(world_grip, w.aim);
+                gun.angles = angle;
+            }
         }
     }
 }

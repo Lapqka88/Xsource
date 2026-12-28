@@ -145,6 +145,10 @@ impl Controller {
         let horizontal = velocity.with_z(0.);
         let deviation = horizontal - self.walker.as_ref().map_or(Vec3::ZERO, |w| w.gait.velocity);
         let push = hit.with_z(0.);
+        let down = self.walker.as_ref().is_some_and(|w| w.down);
+        if down && self.phase != Phase::Fallen {
+            self.enter(Phase::Fallen);
+        }
         let recover = self.phase == Phase::Recovering;
         if matches!(
             self.phase,
@@ -180,7 +184,7 @@ impl Controller {
             {
                 self.enter(Phase::Fallen);
             }
-            Phase::Fallen => {
+            Phase::Fallen if !down => {
                 if contacts.floor.is_some()
                     && velocity.length() < 0.42
                     && chest.angvel().length() < 1.6

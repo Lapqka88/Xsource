@@ -163,14 +163,15 @@ pub fn room(fs: &mut Content, key: &str, d: &Item) -> Result<Scene> {
                 .iter_mut()
                 .find(|e| e.property("xsource_walk_route").is_some())
         {
-            npc.properties.push(("xsource_pursuit".into(), "1".into()));
+            npc.properties.push(("xsource_raider".into(), "1".into()));
+            super::field_audio::prepare(&mut s, fs, false);
         }
         return Ok(s);
     }
     ensure!(
         matches!(
             kind,
-            "rotor" | "gun" | "bow" | "blast" | "melee" | "hands" | "heal"
+            "rotor" | "gun" | "bow" | "blast" | "melee" | "hands" | "heal" | "gravity" | "bait"
         ),
         "Неизвестный тип опыта"
     );
@@ -188,6 +189,8 @@ pub fn room(fs: &mut Content, key: &str, d: &Item) -> Result<Scene> {
 fn equip(fs: &mut Content, mut s: Scene, key: &str, d: &Item, arms: Option<&str>) -> Result<Scene> {
     let kind = d.kind.as_str();
     s.name = format!("Мастерская • {}", d.title);
+    let field = crate::wild::Config::from_scene(&s).is_some();
+    super::field_audio::prepare(&mut s, fs, field);
     let marker = s
         .entities
         .iter_mut()
@@ -195,6 +198,7 @@ fn equip(fs: &mut Content, mut s: Scene, key: &str, d: &Item, arms: Option<&str>
         .context("Нет старта")?;
     marker.properties.extend([
         ("xsource_trial".into(), kind.into()),
+        ("xsource_tool".into(), d.class.clone()),
         ("heal".into(), d.heal.to_string()),
         ("regen".into(), d.regen.to_string()),
         ("delay".into(), d.delay.to_string()),
@@ -204,7 +208,8 @@ fn equip(fs: &mut Content, mut s: Scene, key: &str, d: &Item, arms: Option<&str>
         ("rocket".into(), d.class.contains("rocket").to_string()),
         (
             "sticky".into(),
-            (d.class.ends_with("_c4") || d.class.ends_with("_satchel")).to_string(),
+            (d.class.ends_with("_c4") || d.class.ends_with("_satchel") || d.class == "slam")
+                .to_string(),
         ),
     ]);
     if kind == "rotor" {
@@ -215,7 +220,8 @@ fn equip(fs: &mut Content, mut s: Scene, key: &str, d: &Item, arms: Option<&str>
         e.properties.push(("xsource_craft".into(), "1".into()));
         e.pos.z = -s.meshes[e.mesh.unwrap()].bounds.min.z;
     } else {
-        let class = if matches!(kind, "melee" | "hands" | "heal") {
+        let native = key.starts_with("models/weapons/") && d.view.starts_with("models/weapons/v_");
+        let class = if !native && matches!(kind, "melee" | "hands" | "heal") {
             "weapon_melee".to_string()
         } else {
             format!("weapon_{}", d.class)
@@ -229,7 +235,8 @@ fn equip(fs: &mut Content, mut s: Scene, key: &str, d: &Item, arms: Option<&str>
             s.entities[id]
                 .properties
                 .push(("xsource_fists".into(), "1".into()));
-        } else if let Some(path) = arms
+        } else if !native
+            && let Some(path) = arms
             && fs.exists(path)
         {
             merge_hands(&mut s, id, fs.preview_model(path)?)?;
@@ -260,8 +267,15 @@ fn equip(fs: &mut Content, mut s: Scene, key: &str, d: &Item, arms: Option<&str>
             weapon.properties.push(("xsource_fire_sound".into(), path));
         }
         s.entities.push(weapon);
-        if matches!(kind, "melee" | "bow" | "blast") {
-            let projectile = if kind == "bow" {
+        let auxiliary = native && matches!(d.class.as_str(), "ar2" | "smg1");
+        if auxiliary || matches!(kind, "bow" | "blast" | "bait") || kind == "melee" && !native {
+            let projectile = if auxiliary {
+                Some("models/weapons/ar2_grenade.mdl".to_owned())
+            } else if d.class == "rocket_launcher" && native {
+                Some("models/weapons/w_missile.mdl".to_owned())
+            } else if d.class == "crossbow" {
+                Some("models/crossbow_bolt.mdl".to_owned())
+            } else if kind == "bow" {
                 key.rsplit_once('/')
                     .map(|(dir, _)| format!("{dir}/wood_arrow.mdl"))
             } else if d.class.contains("launcher") {
@@ -287,12 +301,8 @@ fn equip(fs: &mut Content, mut s: Scene, key: &str, d: &Item, arms: Option<&str>
                 .properties
                 .push(("xsource_projectile".into(), "1".into()));
         }
-        let mat = s.materials.len() as u32;
-        let mut glow = Material::new("Импульс", 0xff9a27);
-        glow.emission = 3.;
-        s.materials.push(glow);
-        let mut impact = Entity::block("Вспышка", Vec3::ZERO, Vec3::ONE, mat);
-        impact.kind = Kind::Prop;
+        let mut impact = Entity::new("Импульс", Kind::Light, Vec3::ZERO);
+        impact.tint = Vec3::new(1., 0.46, 0.12);
         impact.solid = false;
         impact.hidden = true;
         impact
@@ -311,6 +321,20 @@ pub struct Kit {
     pub tool: String,
     pub props: Vec<(String, Vec3, f32, bool)>,
 }
+/// Optional local training sounds. Never pulls in game models or scripts.
+pub fn training_audio(s: &mut Scene, fs: &Content) {
+    super::field_audio::prepare(s, fs, false);
+    if let Some(e) = s
+        .entities
+        .iter_mut()
+        .find(|e| e.property("classname") == Some("weapon_trainer"))
+    {
+        e.properties.push((
+            "xsource_fire_sound".into(),
+            "sound/weapons/smg1/smg1_fire1.wav".into(),
+        ));
+    }
+}
 impl Kit {
     pub fn new(items: &crate::import::workshop::Items) -> Self {
         let find = |suffix: &str| {
@@ -322,7 +346,11 @@ impl Kit {
         };
         Self {
             suit: find("/hazmat.mdl"),
-            tool: find("/w_ak47u.mdl"),
+            tool: if items.contains_key("models/weapons/w_smg1.mdl") {
+                "models/weapons/w_smg1.mdl".into()
+            } else {
+                find("/w_ak47u.mdl")
+            },
             props: Vec::new(),
         }
     }
@@ -357,6 +385,18 @@ impl Kit {
                 craft.angles.y = yaw;
             }
         }
+        if suit.is_some()
+            && let Some(d) = items.get(&self.tool)
+            && matches!(
+                d.kind.as_str(),
+                "gun" | "bow" | "melee" | "gravity" | "blast"
+            )
+        {
+            let id = place(&mut s, fs.preview_model(&self.tool)?)?;
+            s.entities[id]
+                .properties
+                .push(("xsource_carried".into(), "1".into()));
+        }
         if suit.is_some() {
             let id = place(&mut s, fs.preview_model(&self.suit)?)?;
             let e = &mut s.entities[id];
@@ -377,8 +417,19 @@ impl Kit {
                     ("xsource_active_ragdoll".into(), "1".into()),
                     ("DefaultAnim".into(), "idle".into()),
                 ];
-                if path.ends_with("/scientist.mdl") {
-                    e.properties.push(("xsource_pursuit".into(), "1".into()));
+                if hostile(path) {
+                    e.properties.push(("xsource_raider".into(), "1".into()));
+                    if let Ok(model) = fs.preview_model("models/weapons/w_smg1.mdl") {
+                        let weapon = place(&mut s, model)?;
+                        let gun = &mut s.entities[weapon];
+                        gun.hidden = false;
+                        gun.pos = *pos + Vec3::Z * 48.;
+                        gun.properties
+                            .push(("xsource_attachment".into(), "1".into()));
+                        s.entities[id]
+                            .properties
+                            .push(("xsource_rifle".into(), weapon.to_string()));
+                    }
                 }
             } else {
                 e.solid = true;
@@ -392,6 +443,16 @@ impl Kit {
     }
 }
 
+pub fn hostile(path: &str) -> bool {
+    path.ends_with("/scientist.mdl")
+        || matches!(
+            path,
+            "models/combine_soldier.mdl"
+                | "models/combine_super_soldier.mdl"
+                | "models/combine_soldier_prisonguard.mdl"
+                | "models/police.mdl"
+        )
+}
 fn airfield() -> Scene {
     let mut s = Scene::new("Лётная площадка");
     let base = s.materials.len() as u32;
@@ -445,6 +506,11 @@ fn airfield() -> Scene {
 #[derive(Clone, Debug)]
 pub struct Trial {
     pub kind: String,
+    pub tool: String,
+    secondary: bool,
+    pub alternate_ammo: u8,
+    secondary_flight: bool,
+    pub(super) zoom: bool,
     pub hits: u32,
     pub height: f32,
     pub speed: f32,
@@ -500,6 +566,11 @@ impl Trial {
         let num = |key| prop_f32(marker, key, 0.).clamp(0., 8192.);
         Some(Self {
             kind,
+            tool: marker.property("xsource_tool").unwrap_or("").into(),
+            secondary: false,
+            alternate_ammo: 3,
+            secondary_flight: false,
+            zoom: false,
             hits: 0,
             height: 0.,
             speed: 0.,
@@ -625,7 +696,8 @@ impl Trial {
                 trace(sim, s, shot.pos, dir, dt * speed)
             };
             shot.age += dt;
-            let mut end = shot.age > 6.;
+            let mut end =
+                shot.age > 6. || self.tool == "slam" && input.secondary_action && shot.age > 0.18;
             if let Some(hit) = hit {
                 shot.pos += dir * hit.distance;
                 if self.kind == "blast" && !self.launcher && self.delay > 0. {
@@ -637,7 +709,7 @@ impl Trial {
                 }
             } else if !shot.stuck {
                 shot.pos += shot.vel * dt;
-                if !self.rocket {
+                if !self.rocket && !(self.secondary_flight && self.tool == "ar2") {
                     shot.vel.z -= to_hammer(9.81) * dt;
                 }
             }
@@ -657,31 +729,109 @@ impl Trial {
             }
             if end {
                 self.strike(sim, s, shot.pos, dir, hit.map(|h| h.entity), shot.damage);
+                self.secondary_flight = false;
             } else {
                 self.flight = Some(shot);
             }
         }
 
-        let trigger = input.primary_action || input.secondary_action && self.kind == "melee";
+        let eye = sim.player_pos + Vec3::Z * sim.eye_height;
+        let mut dir = rotation(Vec3::new(sim.pitch, sim.yaw, 0.)) * Vec3::X;
+        if sim.third_person {
+            let cam = sim.camera(s.camera.fov);
+            let p =
+                cam.pos + dir * trace(sim, s, cam.pos, dir, 8192.).map_or(8192., |h| h.distance);
+            if (p - eye).dot(dir) > 0. {
+                dir = (p - eye).normalize_or_zero();
+            }
+        }
+        if self.kind == "gravity" {
+            if input.secondary_action && !self.secondary {
+                if sim.held_prop.take().is_some() {
+                    sim.field_sound(s, "weapons/physcannon/physcannon_drop", None, 0.4, 1.);
+                } else if let Some(hit) = trace(sim, s, eye, dir, to_hammer(6.))
+                    && sim.body_state(hit.entity).is_some()
+                {
+                    sim.held_prop = Some(hit.entity);
+                    sim.field_sound(s, "weapons/physcannon/physcannon_pickup", None, 0.42, 1.);
+                }
+            }
+            if input.primary_action && sim.held_prop.is_some() {
+                sim.throw_held_prop(s);
+                input.primary_action = false;
+            }
+        }
+        let secondary = input.secondary_action && !self.secondary;
+        self.secondary = input.secondary_action;
+        self.zoom = self.tool == "crossbow" && input.secondary_action;
+        if secondary
+            && matches!(self.tool.as_str(), "smg1" | "ar2")
+            && self.alternate_ammo > 0
+            && self.flight.is_none()
+            && sim.inventory.fire_auxiliary()
+        {
+            self.alternate_ammo -= 1;
+            self.secondary_flight = true;
+            let pulse = self.tool == "ar2";
+            sim.field_sound(
+                s,
+                if pulse {
+                    "weapons/ar2/ar2_altfire"
+                } else {
+                    "weapons/grenade_launcher1"
+                },
+                None,
+                0.65,
+                1.,
+            );
+            sim.combat
+                .flash(None, eye, eye + dir * 350., sim.inventory.shot, false);
+            self.flight = Some(Shot {
+                pos: eye,
+                vel: to_hammer(dir * if pulse { 45. } else { 27. }),
+                age: 0.,
+                damage: if pulse { 175. } else { 120. },
+                stuck: false,
+            });
+            return;
+        }
+        let double = self.tool == "shotgun"
+            && input.secondary_action
+            && sim.inventory.active().is_some_and(|w| w.clip > 1);
+        let trigger = input.primary_action
+            || double
+            || input.secondary_action && self.kind == "melee" && self.projectile.is_some();
         input.primary_action =
             trigger && (self.automatic || !self.pressed) && self.flight.is_none();
         self.pressed = trigger;
         let Some((damage, range, sound)) = sim.inventory.advance(input, dt) else {
             return;
         };
-        if !sound.is_empty() {
-            sim.play_sound_ref(s, &sound, None, None, 0.65, 1., 600., false, None);
+        if double {
+            sim.inventory.weapons[sim.inventory.selected].clip -= 1;
+            sim.field_sound(s, "weapons/shotgun/shotgun_dbl_fire", None, 0.76, 1.);
+        } else if !sound.is_empty() {
+            sim.play_sound_ref(
+                s,
+                &sound,
+                None,
+                None,
+                0.65,
+                0.982 + (sim.inventory.shot % 5) as f32 * 0.009,
+                600.,
+                false,
+                None,
+            );
         }
         if self.kind == "heal" {
             sim.health = (sim.health + self.heal).min(100.);
             self.remaining = self.regen;
             return;
         }
-        let eye = sim.player_pos + Vec3::Z * sim.eye_height;
-        let dir = rotation(Vec3::new(sim.pitch, sim.yaw, 0.)) * Vec3::X;
         if self.kind == "blast"
+            || self.kind == "bait"
             || self.kind == "bow"
-            || self.kind == "melee" && input.secondary_action
+            || self.kind == "melee" && input.secondary_action && self.projectile.is_some()
         {
             let speed = if self.kind == "bow" {
                 38.
@@ -698,25 +848,48 @@ impl Trial {
                 damage,
                 stuck: false,
             });
-        } else if let Some(hit) = trace(
-            sim,
-            s,
-            eye,
-            dir,
-            if self.reach > 0. {
+        } else {
+            let range = if self.kind == "gravity" {
+                to_hammer(14.)
+            } else if self.reach > 0. {
                 self.reach.min(range)
             } else {
                 range
-            },
-        ) {
-            self.strike(
-                sim,
-                s,
-                eye + dir * hit.distance,
-                dir,
-                Some(hit.entity),
-                damage,
-            );
+            };
+            let count = if double {
+                14
+            } else if self.tool == "shotgun" {
+                7
+            } else {
+                1
+            };
+            let seed = sim.inventory.shot;
+            let right = dir.cross(Vec3::Z).normalize_or_zero();
+            for i in 0..count {
+                let angle = i as f32 * 2.4 + seed as f32 * 1.35;
+                let ray = (dir
+                    + (right * angle.cos() + right.cross(dir) * angle.sin())
+                        * 0.022
+                        * (i as f32).sqrt())
+                .normalize_or_zero();
+                let hit = trace(sim, s, eye, ray, range);
+                let end = eye + ray * hit.map_or(range, |h| h.distance);
+                if i == 0 && self.kind == "gun" {
+                    let muzzle = if sim.third_person {
+                        s.entities
+                            .iter()
+                            .find(|e| e.property("xsource_carried").is_some())
+                            .map(|e| e.pos + dir * 14.)
+                            .unwrap_or(eye)
+                    } else {
+                        eye
+                    };
+                    sim.combat.flash(None, muzzle, end, seed, hit.is_some());
+                }
+                if let Some(hit) = hit {
+                    self.strike(sim, s, end, ray, Some(hit.entity), damage);
+                }
+            }
         }
     }
 
@@ -729,7 +902,39 @@ impl Trial {
         direct: Option<usize>,
         damage: f32,
     ) {
-        let blast = self.kind == "blast";
+        if self.kind == "bait" {
+            sim.combat.bait = Some((pos, sim.time + 6.));
+            sim.field_sound(s, "weapons/bugbait/bugbait_squeeze1", Some(pos), 0.45, 0.7);
+            return;
+        }
+        let blast = self.kind == "blast" || self.secondary_flight;
+        if blast {
+            sim.combat.blast = Some((pos, sim.time));
+        }
+        let n = sim.inventory.shot;
+        if blast {
+            sim.field_sound(
+                s,
+                &format!("weapons/explode{}", 3 + n % 2),
+                Some(pos),
+                0.9,
+                1.,
+            );
+        } else if self.flash <= 0. {
+            let flesh = direct.is_some_and(|id| sim.motion_states().any(|m| m.npc == Some(id)));
+            let stem = if flesh {
+                "physics/flesh/flesh_impact_bullet"
+            } else {
+                "weapons/fx/rics/ric"
+            };
+            sim.field_sound(
+                s,
+                &format!("{stem}{}", 1 + n % 5),
+                Some(pos),
+                0.26,
+                0.97 + 0.016 * (n % 5) as f32,
+            );
+        }
         if let Some(w) = &mut sim.wilderness
             && (blast || direct == Some(usize::MAX))
             && w.impact(&mut sim.rigids, to_meters(pos), dir, damage, blast)
@@ -748,7 +953,7 @@ impl Trial {
         }
         if let Some(e) = self.impact.and_then(|i| s.entities.get_mut(i)) {
             e.pos = pos;
-            e.scale = Vec3::splat(if blast { 21. } else { 1.8 });
+            e.power = if blast { 210. } else { 18. };
             e.hidden = false;
             self.flash = if blast { 0.14 } else { 0.06 };
         }
@@ -782,6 +987,9 @@ impl Trial {
             } else {
                 (damage * 1.6).clamp(26., 165.)
             };
+            if let Some(g) = sim.combat.guards.get_mut(&id) {
+                g.wounded(damage * factor);
+            }
             if sim.apply_impulse_at(
                 id,
                 axis * factor * strength,
@@ -796,8 +1004,21 @@ impl Trial {
 }
 
 fn trace(sim: &Simulation, s: &Scene, eye: Vec3, dir: Vec3, reach: f32) -> Option<crate::RayHit> {
-    let direct = s.trace(eye, dir, reach, |_, e| {
-        !e.hidden && e.mesh.is_some() && (e.solid || e.property("xsource_walk_route").is_some())
+    trace_except(sim, s, eye, dir, reach, None)
+}
+pub(super) fn trace_except(
+    sim: &Simulation,
+    s: &Scene,
+    eye: Vec3,
+    dir: Vec3,
+    reach: f32,
+    ignore: Option<usize>,
+) -> Option<crate::RayHit> {
+    let direct = s.trace(eye, dir, reach, |id, e| {
+        Some(id) != ignore
+            && !e.hidden
+            && e.mesh.is_some()
+            && (e.solid || e.property("xsource_walk_route").is_some())
     });
     if let Some(w) = &sim.wilderness
         && let Some((t, normal)) = w.shot(

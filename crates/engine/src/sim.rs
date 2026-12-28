@@ -23,6 +23,8 @@ mod equipment;
 mod facial;
 mod gear;
 pub use equipment::HeldView;
+pub mod combat;
+mod field_audio;
 mod locomotion;
 pub mod materials;
 pub mod motion;
@@ -406,6 +408,8 @@ pub struct Simulation {
     pub health: f32,
     pub inventory: Inventory,
     pub trial: Option<workshop::Trial>,
+    pub combat: combat::Combat,
+    field_audio: field_audio::Soundscape,
     avatar: Option<motion::Avatar>,
     pub third_person: bool,
     equipment: equipment::ViewState,
@@ -776,6 +780,8 @@ impl Simulation {
             health: 100.0,
             inventory: Inventory::default(),
             trial: None,
+            combat: combat::Combat::new(scene),
+            field_audio: Default::default(),
             avatar: motion::Avatar::new(scene),
             third_person: false,
             equipment: equipment::ViewState::default(),
@@ -952,7 +958,11 @@ impl Simulation {
         self.trial.as_ref().is_some_and(|t| t.kind == "rotor")
     }
     pub fn camera(&self, fov: f32) -> Camera {
-        let fov = self.view_fov(fov);
+        let fov = if self.trial.as_ref().is_some_and(|t| t.zoom) {
+            self.view_fov(fov) * 0.43
+        } else {
+            self.view_fov(fov)
+        };
         if let Some(camera) = self.trial.as_ref().and_then(|t| t.camera(fov)) {
             return camera;
         }
@@ -1087,6 +1097,9 @@ impl Simulation {
         }
         self.equipment.advance(scene, &self.inventory, FIXED_STEP);
         self.update_avatar(scene, FIXED_STEP);
+        if self.trial.is_some() {
+            self.field_ambience(scene);
+        }
     }
 
     fn init_runtime(&mut self, scene: &mut Scene) {
@@ -1433,6 +1446,7 @@ impl Simulation {
         self.update_choreos(scene, dt);
         self.update_scripted_seqs(scene, dt);
         self.direct_actors();
+        self.advance_guards(scene);
         self.walker_intents(scene);
         self.update_npcs(scene, dt);
         self.walker_targets(scene, dt);

@@ -45,6 +45,8 @@ struct Args {
     workshop: Option<PathBuf>,
     definitions: Option<PathBuf>,
     third_person: bool,
+    ambush: bool,
+    fire_frame: bool,
     coast: bool,
     camp: bool,
     game: Option<xsource::sim::BeachGame>,
@@ -79,6 +81,8 @@ impl Default for Args {
             workshop: None,
             definitions: None,
             third_person: false,
+            ambush: false,
+            fire_frame: false,
             coast: false,
             camp: false,
             game: None,
@@ -122,6 +126,8 @@ fn parse_args() -> Result<Args> {
         }
         match arg.as_str() {
             "--third-person" => a.third_person = true,
+            "--ambush" => a.ambush = true,
+            "--fire-frame" => a.fire_frame = true,
             "--workshop" => a.workshop = Some(value()?.into()),
             "--definitions" => a.definitions = Some(value()?.into()),
             "--actors" => a.actors = Some(value()?.into()),
@@ -180,7 +186,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk    Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -201,17 +207,22 @@ fn parse_args() -> Result<Args> {
         a.definitions.is_none() || a.workshop.is_some(),
         "Для --definitions нужен --workshop"
     );
+    ensure!(
+        !a.ambush
+            || (a.actors.is_some() && a.terrain.enabled)
+            || a.motion.lab == Some(motion_lab::Lab::Walk),
+        "Для --ambush укажите --walk или --actors и --forest"
+    );
+    ensure!(
+        !a.fire_frame || ((a.actors.is_some() || a.ambush) && a.capture_time.is_some()),
+        "Для --fire-frame укажите --actors или --ambush вместе с --at и --ui-capture"
+    );
     if a.actors.is_some() {
         ensure!(
             a.motion.lab.is_none() && a.motion.shove.is_none(),
             "Не совмещайте --actors с --motion, --walk или --shove"
         );
-        if a.terrain.enabled {
-            ensure!(
-                a.definitions.is_some(),
-                "Для спавна в лесу нужны --workshop и --definitions"
-            );
-        } else {
+        if !a.terrain.enabled {
             a.motion.lab = Some(motion_lab::Lab::Mannequin);
             a.start_paused |= a.actor.is_none();
         }
@@ -278,7 +289,20 @@ fn discover_initial(args: &Args) -> Result<(Option<LoadedProject>, Scene, usize,
             !args.terrain.enabled && !args.coast && args.target.is_none() && args.level.is_none(),
             "Для --motion и --walk не указывайте другой уровень или параметры генератора"
         );
-        return Ok((None, lab.scene(), 0, mounted_maps));
+        let scene = if args.ambush {
+            let mut duel = xsource::sim::motion::duel_scene();
+            if !args.mounts.is_empty() {
+                let mut fs = xsource::import::Content::default();
+                for m in &args.mounts {
+                    fs.mount(m)?;
+                }
+                xsource::sim::workshop::training_audio(&mut duel, &fs);
+            }
+            duel
+        } else {
+            lab.scene()
+        };
+        return Ok((None, scene, 0, mounted_maps));
     }
     if args.terrain.enabled {
         return Ok((
@@ -473,7 +497,8 @@ impl PlayerApp {
         if let Some(r) = &mut roster
             && args.terrain.enabled
         {
-            scene = r.start_field(scene, args.actor.as_deref())?;
+            scene = r.start_field(scene, args.actor.as_deref(), args.ambush)?;
+            r.opened = args.start_paused;
         } else if let (Some(r), Some(path)) = (&mut roster, &args.actor) {
             scene = r.select_path(path)?;
         }
@@ -506,7 +531,14 @@ impl PlayerApp {
         }
         scene.camera.fov = settings.fov;
         let rt_avail = renderer.capabilities().ray_tracing;
-        let rtx_on = args.rtx && rt_avail && !beach;
+        let rtx_on = args.rtx
+            && rt_avail
+            && !xsource::coast::is_beach(&scene)
+            && (!beach
+                || scene
+                    .entities
+                    .iter()
+                    .any(|e| e.mesh.is_some() && e.property("xsource_first_person").is_none()));
         let upscale = args.upscale.unwrap_or(if rtx_on || beach {
             UpscaleMode::TaauNative
         } else {
@@ -573,10 +605,34 @@ impl PlayerApp {
                 sim.seek_preview(&mut scene, t);
             }
         }
+        if args.fire_frame {
+            let cmd = xsource::sim::PlayerInput {
+                primary_action: true,
+                pitch: sim.pitch,
+                yaw: sim.yaw,
+                ..Default::default()
+            };
+            sim.step(&mut scene, cmd, xsource::sim::FIXED_STEP);
+        }
         if args.third_person {
             sim.set_third_person(&mut scene, true);
         }
         renderer.resize_scaled([800, 600], options.upscale);
+        if args.rtx || args.ambush {
+            eprintln!(
+                "Гибридная трассировка мешей {} • адаптер {} • противников {} • звуков {} • очереди {:?} • ОЗ {}",
+                rtx_on,
+                gpu_name,
+                sim.combat.guards.len(),
+                scene.audio_clips.len(),
+                sim.combat
+                    .guards
+                    .values()
+                    .map(|g| (g.intent, g.shots))
+                    .collect::<Vec<_>>(),
+                sim.health
+            );
+        }
         renderer.upload(&scene)?;
         let tex_id = render_state.renderer.write().register_native_texture(
             &render_state.device,
@@ -1004,8 +1060,11 @@ impl eframe::App for PlayerApp {
                 &self.scene,
                 &cam,
                 self.options,
-                (!self.fixed_capture || self.sim.coast.is_some() || self.sim.wilderness.is_some())
-                    .then_some(&self.sim),
+                (!self.fixed_capture
+                    || self.sim.coast.is_some()
+                    || self.sim.wilderness.is_some()
+                    || self.sim.trial.is_some())
+                .then_some(&self.sim),
             );
 
             let painter = ui.painter_at(rect);

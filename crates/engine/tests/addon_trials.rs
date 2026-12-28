@@ -113,3 +113,125 @@ fn forest_shot_hits_ground_without_dynamic_bodies() {
     assert!(!e.hidden);
     assert!(e.pos.z < eye.z && e.pos.distance(eye) < to_hammer(4.));
 }
+
+fn armed_room(blocked: bool) -> (xsource::Scene, usize) {
+    let mut scene = motion::walk_scene();
+    fire_test(&mut scene);
+    let id = scene
+        .entities
+        .iter()
+        .position(|e| e.property("xsource_walk_route").is_some())
+        .unwrap();
+    let target = scene.spawn().unwrap().pos;
+    let e = &mut scene.entities[id];
+    e.properties.push(("xsource_raider".into(), "1".into()));
+    e.angles.y = (target - e.pos).truncate().to_angle().to_degrees();
+    if blocked {
+        let wall = Entity::block(
+            "Укрытие",
+            (target + e.pos) * 0.5 + Vec3::Z * 56.,
+            Vec3::new(500., 16., 160.),
+            0,
+        );
+        scene.entities.push(wall);
+    }
+    (scene, id)
+}
+#[test]
+fn sentry_aims_checks_cover_and_stops_firing_while_down() {
+    for blocked in [true, false] {
+        let (mut scene, id) = armed_room(blocked);
+        let mut sim = Simulation::start(&scene);
+        for tick in 0..154 {
+            sim.step(&mut scene, PlayerInput::default(), FIXED_STEP);
+            if tick < 28 {
+                assert_eq!(sim.combat.guards[&id].shots, 0);
+            }
+        }
+        let guard = &sim.combat.guards[&id];
+        if blocked {
+            assert_eq!(guard.shots, 0);
+            assert_eq!(sim.health, 100.);
+            continue;
+        }
+        assert!(
+            guard.shots >= 3 && sim.health < 100.,
+            "{guard:?}, hp {}",
+            sim.health
+        );
+        let shots = guard.shots;
+        let pos = scene.entities[id].pos + Vec3::Z * 50.;
+        assert!(sim.apply_impulse_at(id, Vec3::X * 230., pos));
+        for _ in 0..40 {
+            sim.step(&mut scene, PlayerInput::default(), FIXED_STEP);
+        }
+        assert_ne!(
+            sim.motion_states().next().unwrap().phase,
+            motion::Phase::Walking
+        );
+        assert!(sim.combat.guards[&id].shots <= shots + 1);
+    }
+}
+
+#[test]
+fn duel_bursts_can_bring_down_a_shooter_without_removing_the_rig() {
+    let mut scene = motion::duel_scene();
+    let mut sim = Simulation::start(&scene);
+    let id = sim.motion_states().next().unwrap().npc.unwrap();
+    for _ in 0..400 {
+        let target = sim.motion_states().next().unwrap().center_m;
+        let mut cam = sim.camera(49.);
+        cam.look_at(to_hammer(target));
+        sim.step(
+            &mut scene,
+            PlayerInput {
+                yaw: cam.yaw,
+                pitch: cam.pitch,
+                primary_action: true,
+                ..Default::default()
+            },
+            FIXED_STEP,
+        );
+    }
+    let g = &sim.combat.guards[&id];
+    assert_eq!(g.hp, 0., "{g:?}");
+    assert_eq!(
+        sim.motion_states().next().unwrap().phase,
+        motion::Phase::Fallen
+    );
+    assert!(!scene.entities[id].hidden);
+    scene.validate().unwrap();
+}
+
+#[test]
+fn alternate_shots_consume_the_right_ammo_and_obey_edges() {
+    for tool in ["smg1", "ar2", "shotgun", "crossbow"] {
+        let mut s = motion::walk_scene();
+        fire_test(&mut s);
+        s.entities
+            .iter_mut()
+            .find(|e| e.kind == Kind::Spawn)
+            .unwrap()
+            .properties
+            .push(("xsource_tool".into(), tool.into()));
+        let mut sim = Simulation::start(&s);
+        let before = sim.camera(60.).fov;
+        for _ in 0..12 {
+            sim.step(
+                &mut s,
+                PlayerInput {
+                    secondary_action: true,
+                    ..Default::default()
+                },
+                FIXED_STEP,
+            );
+        }
+        let active = sim.inventory.active().unwrap();
+        assert_eq!(active.clip, if tool == "shotgun" { 2 } else { 4 });
+        assert_eq!(
+            sim.trial.as_ref().unwrap().alternate_ammo,
+            if matches!(tool, "smg1" | "ar2") { 2 } else { 3 }
+        );
+        assert_eq!(sim.camera(60.).fov < before, tool == "crossbow");
+    }
+}

@@ -89,7 +89,7 @@ impl Roster {
             .map(|dir| xsource::import::workshop::mount(&mut fs, dir))
             .transpose()?
             .unwrap_or_default();
-        let items = defs
+        let mut items = defs
             .map(|file| xsource::import::workshop::definitions(file, &keys))
             .transpose()?
             .unwrap_or_default();
@@ -100,11 +100,13 @@ impl Roster {
         }
         fs.mount(root)
             .context("Не удалось открыть папку игровых данных")?;
+        xsource::import::workshop::arsenal(&fs, &mut items);
         let mut entries = catalog(&fs)
             .into_iter()
             .map(|path| {
                 let item = items.get(&path);
                 let section = match item.map(|i| i.kind.as_str()) {
+                    Some(_) if path.starts_with("models/weapons/") && !plugins.contains(&path) => 7,
                     Some("actor" | "hands") => 1,
                     Some("gun" | "bow") => 2,
                     Some("melee") => 3,
@@ -117,14 +119,14 @@ impl Roster {
                         .map(|d| d.title.clone())
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| label(&path)),
-                    workshop: plugins.contains(&path),
+                    workshop: plugins.contains(&path) || section == 7,
                     section,
                     group: group(&path),
                     path,
                 }
             })
             .collect::<Vec<_>>();
-        let workshop = !plugins.is_empty();
+        let workshop = !plugins.is_empty() || !items.is_empty();
         if workshop {
             entries.sort_by_key(|e| (!e.workshop, e.section));
         }
@@ -147,7 +149,7 @@ impl Roster {
         })
     }
 
-    pub fn start_field(&mut self, base: Scene, path: Option<&str>) -> Result<Scene> {
+    pub fn start_field(&mut self, base: Scene, path: Option<&str>, ambush: bool) -> Result<Scene> {
         let mut kit = xsource::sim::workshop::Kit::new(&self.items);
         if let Some(path) = path {
             let item = self
@@ -160,12 +162,46 @@ impl Roster {
                 kit.tool = path.into()
             }
         }
-        let scene = kit.assemble(&mut self.fs, &self.items, base.clone())?;
+        anyhow::ensure!(
+            !kit.tool.is_empty(),
+            "Нет доступного снаряжения в папке игры и аддонах"
+        );
+        if ambush {
+            let spawn = base.spawn().context("Нет старта")?;
+            let config = xsource::wild::Config::from_scene(&base).context("Нужен лес")?;
+            let world = xsource::wild::Landscape::shared(config).map_err(anyhow::Error::msg)?;
+            let feet = xsource::sim::units::to_meters(spawn.pos);
+            let dir = xsource::rotation(xsource::Vec3::Y * spawn.angles.y) * xsource::Vec3::X;
+            let position = feet + dir * 7.2;
+            let p = position.with_z(world.at(position.truncate()).h + 0.05);
+            kit.props.push((
+                "models/combine_soldier.mdl".into(),
+                xsource::sim::units::to_hammer(p),
+                spawn.angles.y + 180.,
+                true,
+            ));
+        }
+        let mut scene = kit.assemble(&mut self.fs, &self.items, base.clone())?;
+        if ambush
+            && let Some((_, target, _, _)) = kit.props.first()
+            && let Some(spawn) = scene
+                .entities
+                .iter_mut()
+                .find(|e| e.kind == xsource::Kind::Spawn)
+        {
+            let mut cam = scene.camera;
+            cam.pos = spawn.pos + xsource::Vec3::Z * 64.;
+            cam.look_at(*target + xsource::Vec3::Z * 50.);
+            spawn.angles.x = cam.pitch;
+        }
         self.selected = self
             .entries
             .iter()
             .position(|e| e.path == kit.tool)
             .map_or(0, |n| n + 2);
+        if kit.tool.starts_with("models/weapons/") {
+            self.section = 7;
+        }
         self.field = Some((base, kit));
         self.opened = false;
         Ok(scene)
@@ -224,14 +260,33 @@ impl Roster {
                     let npc =
                         kind == "actor" || matches!(entry.group, Group::Cast | Group::Citizens);
                     let forward = xsource::rotation(Vec3::Y * sim.yaw) * Vec3::X;
-                    let mut pos = feet + forward * if npc { 4.5 } else { 2.6 };
+                    let mut pos = feet
+                        + forward
+                            * if xsource::sim::workshop::hostile(key) {
+                                7.2
+                            } else if npc {
+                                4.5
+                            } else {
+                                2.6
+                            };
                     pos.z = w.surface(pos.truncate()).h + if npc { 0.05 } else { 1.1 };
                     kit.props
                         .push((key.clone(), to_hammer(pos), sim.yaw + 180., npc));
                 }
             }
         }
-        let result = kit.assemble(&mut self.fs, &self.items, base)?;
+        let mut result = kit.assemble(&mut self.fs, &self.items, base)?;
+        // Placement appends, undoes the last item or clears everything.
+        // Surviving actors therefore retain their order even when gear changes indices.
+        for (e, g) in result
+            .entities
+            .iter_mut()
+            .filter(|e| e.property("xsource_raider") == Some("1"))
+            .zip(sim.combat.guards.values())
+        {
+            e.properties
+                .push(("xsource_remaining_hp".into(), g.hp.to_string()));
+        }
         self.field.as_mut().unwrap().1 = kit;
         Ok(result)
     }
@@ -360,9 +415,20 @@ impl Roster {
                 _ => format!(
                     "{}     Попадания {}    Очки {:.0}",
                     match t.kind.as_str() {
+                        "gravity" => "ЛКМ   Толкнуть    ПКМ   Взять / отпустить предмет",
+                        "bait" => "ЛКМ   Бросить приманку",
+                        "melee" if matches!(t.tool.as_str(), "crowbar" | "stunstick") =>
+                            "ЛКМ   Удар",
                         "melee" => "ЛКМ   Удар    ПКМ   Бросок",
                         "hands" => "ЛКМ   Удар",
+                        "blast" if t.tool == "slam" => "ЛКМ   Заряд    ПКМ   Подрыв    R   Ещё",
                         "blast" => "ЛКМ   Пуск    R   Перезарядка",
+                        "bow" if t.tool == "crossbow" =>
+                            "ЛКМ   Стрельба    ПКМ   Прицел    R   Зарядить",
+                        "gun" if t.tool == "shotgun" =>
+                            "ЛКМ   Выстрел    ПКМ   Дуплет    R   Зарядить",
+                        "gun" if t.tool == "smg1" => "ЛКМ   Огонь    ПКМ   Граната    R   Зарядить",
+                        "gun" if t.tool == "ar2" => "ЛКМ   Огонь    ПКМ   Импульс    R   Зарядить",
                         _ => "ЛКМ   Стрельба    R   Перезарядка",
                     },
                     t.hits,
@@ -394,6 +460,9 @@ impl Roster {
             let ammo = if let Some(w) = inv.active().filter(|w| w.capacity > 0) {
                 if inv.reloading() {
                     "Перезарядка".into()
+                } else if let Some(t) = trial.filter(|t| matches!(t.tool.as_str(), "smg1" | "ar2"))
+                {
+                    format!("{} / {}  +{}", w.clip, inv.reserve(), t.alternate_ammo)
                 } else {
                     format!("{} / {}", w.clip, inv.reserve())
                 }
@@ -476,6 +545,20 @@ impl Roster {
                         }
                     });
                     ui.add_space(2.);
+                    if self.field.is_some()
+                        && let Some(n) = self
+                            .entries
+                            .iter()
+                            .position(|e| e.path == "models/combine_soldier.mdl")
+                        && ui
+                            .add_sized(
+                                [ui.available_width(), 30.],
+                                egui::Button::new("＋   Противник с SMG1     ·     7 м впереди"),
+                            )
+                            .clicked()
+                    {
+                        choice = Some(n + 2);
+                    }
                     let search = ui.add(
                         egui::TextEdit::singleline(&mut self.search)
                             .hint_text("Поиск по имени или файлу MDL")
@@ -485,7 +568,7 @@ impl Roster {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 3.;
                         for (tab, name) in [
-                            (Some(Group::Other), "Аддоны"),
+                            (Some(Group::Other), "Арсенал и аддоны"),
                             (Some(Group::Cast), "Герои"),
                             (Some(Group::Citizens), "Жители"),
                             (Some(Group::Creatures), "Существа"),
@@ -510,18 +593,19 @@ impl Roster {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 3.;
                             for (i, name) in [
-                                "Играть",
-                                "Тело",
-                                "Стрельба",
-                                "Бой",
-                                "Взрывы",
-                                "Ещё",
-                                "Модели",
-                            ]
-                            .iter()
-                            .enumerate()
-                            {
-                                ui.selectable_value(&mut self.section, i, *name);
+                                (0, "Все"),
+                                (7, "HL2"),
+                                (1, "Тело"),
+                                (2, "Огонь"),
+                                (3, "Бой"),
+                                (4, "Взрыв"),
+                                (5, "Ещё"),
+                                (6, "Модели"),
+                            ] {
+                                if i == 7 && !self.entries.iter().any(|e| e.section == 7) {
+                                    continue;
+                                }
+                                ui.selectable_value(&mut self.section, i, name);
                             }
                         });
                     }
@@ -589,7 +673,7 @@ impl Roster {
                                             .map(|d| match d.kind.as_str() {
                                                 "heal" => "Лечение   /   восстановление",
                                                 "actor" if d.class.contains("scientist") => {
-                                                    "NPC   /   преследование"
+                                                    "NPC   /   поиск и огонь очередями"
                                                 }
                                                 "actor" => {
                                                     if self.field.is_some() {
@@ -599,8 +683,16 @@ impl Roster {
                                                     }
                                                 }
                                                 "rotor" => "Миникоптер   /   полёт",
+                                                "gravity" => "Гравипушка   /   толчок и захват",
+                                                "bait" => "Приманка   /   отвлечь преследователя",
+                                                "melee" if e.section == 7 => {
+                                                    "Ближний бой   /   удар"
+                                                }
                                                 "melee" => "Ближний бой   /   бросок",
                                                 "hands" => "Без оружия   /   удар",
+                                                "bow" if d.class == "crossbow" => {
+                                                    "Арбалет   /   прицел и болт"
+                                                }
                                                 "bow" => "Лук   /   полёт стрелы",
                                                 "blast" => "Снаряд   /   взрыв",
                                                 _ => "Тир   /   стрельба",

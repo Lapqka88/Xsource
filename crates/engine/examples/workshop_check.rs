@@ -16,8 +16,9 @@ fn main() -> Result<()> {
     let json = args.next().context("Укажите файл описаний")?;
     let mut content = Content::default();
     let keys = mount(&mut content, &root)?;
-    let items = definitions(&json, &keys)?;
+    let mut items = definitions(&json, &keys)?;
     content.mount(&game)?;
+    xsource::import::workshop::arsenal(&content, &mut items);
     let mut failed = 0;
     for (key, d) in &items {
         let mut scene = match workshop::room(&mut content, key, d) {
@@ -58,7 +59,8 @@ fn main() -> Result<()> {
             }
             input.jump = d.kind == "rotor";
             input.forward = if input.jump { 0.6 } else { 0. };
-            input.primary_action = i == 10 && d.kind != "melee";
+            input.primary_action =
+                i == 10 && (d.kind != "melee" || key.starts_with("models/weapons/"));
             input.secondary_action = i == 10 && d.kind == "melee";
             sim.step(&mut scene, input, FIXED_STEP);
             peak = peak.max(sim.inventory.flash);
@@ -72,6 +74,9 @@ fn main() -> Result<()> {
             "rotor" => state.is_some_and(|t| t.height > 1. && t.speed > 1.),
             "heal" => held && sim.health > 35.,
             "gun" => held && hits > 0 && peak > 0.,
+            "melee" if key.starts_with("models/weapons/") => held && sim.trial.is_some(),
+            "gravity" => held && hits > 0,
+            "bait" => held && sim.trial.is_some(),
             "bow" | "melee" => held && hits > 0,
             "blast" => {
                 held && peak > 0.
@@ -140,6 +145,10 @@ fn main() -> Result<()> {
         ));
         let mut field = kit.assemble(&mut content, &items, base.clone())?;
         let mut sim = Simulation::start(&field);
+        let mut mix_peak = 0i32;
+        let mut clipped = 0usize;
+        let mut spatial = false;
+        sim.audio.external_pull = true;
         let drop = field
             .entities
             .iter()
@@ -163,6 +172,24 @@ fn main() -> Result<()> {
                 ..Default::default()
             };
             sim.step(&mut field, input, FIXED_STEP);
+            let mut pcm = [0i16; 1600];
+            sim.audio
+                .mix_stereo_i16(&field.audio_clips, cam.pos, cam.right(), 48000, &mut pcm);
+            spatial |= pcm.as_chunks::<2>().0.iter().any(|p| p[0] != p[1]);
+            for v in pcm {
+                mix_peak = mix_peak.max(i32::from(v).abs());
+                clipped += usize::from(v == i16::MIN || v == i16::MAX);
+            }
+        }
+        println!(
+            "Стерео 48 кГц • пиковый отсчёт {mix_peak} • насыщение {clipped} • разные каналы {spatial} • клипов {}",
+            field.audio_clips.len()
+        );
+        if field
+            .audio_clips
+            .contains_key("sound/ambient/wind/wind1.wav")
+        {
+            ensure!(mix_peak > 0 && spatial, "Нет звука окружения");
         }
         let hits = sim.trial.as_ref().unwrap().hits;
         println!(

@@ -20,7 +20,13 @@ impl Weapon {
         let short = class.trim_start_matches("weapon_");
         let melee = matches!(
             short,
-            "crowbar" | "stunstick" | "knife" | "melee" | "physcannon" | "bugbait"
+            "crowbar"
+                | "stunstick"
+                | "knife"
+                | "melee"
+                | "physcannon"
+                | "superphyscannon"
+                | "bugbait"
         );
         let ammo = match e
             .property("xsource_primary_ammo")
@@ -200,6 +206,15 @@ impl Inventory {
             self.reload = 0.;
             self.selected = next;
         }
+    }
+    pub(super) fn fire_auxiliary(&mut self) -> bool {
+        if self.cooldown > 0. || self.reloading() {
+            return false;
+        }
+        self.cooldown = 0.82;
+        self.shot = self.shot.wrapping_add(1);
+        self.flash = 0.06;
+        true
     }
     pub(super) fn advance(&mut self, input: PlayerInput, dt: f32) -> Option<(f32, f32, String)> {
         self.cooldown = (self.cooldown - dt).max(0.);

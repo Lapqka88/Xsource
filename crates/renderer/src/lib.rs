@@ -262,6 +262,7 @@ pub struct Renderer {
     scene: Option<World>,
     prev_vp: Mat4,
     history_valid: bool,
+    last_rt: [bool; 4],
     frame_index: u32,
 }
 
@@ -621,6 +622,7 @@ impl Renderer {
             scene: None,
             prev_vp: Mat4::IDENTITY,
             history_valid: false,
+            last_rt: [false; 4],
             frame_index: 0,
         }
     }
@@ -702,7 +704,12 @@ impl Renderer {
             d,
             q,
             s,
-            self.capabilities.ray_tracing && coast.is_none() && valley.is_none(),
+            self.capabilities.ray_tracing
+                && coast.is_none()
+                && (valley.is_none()
+                    || s.entities
+                        .iter()
+                        .any(|e| e.mesh.is_some() && e.property("xsource_first_person").is_none())),
         )?;
         let (atlas, normals, records) = atlas::pack(d, q, &s.materials)?;
         let ambient_cubes = probes::storage(d, s);
@@ -907,6 +914,14 @@ impl Renderer {
             camera.matrix(out_w / out_h)
         };
         if !backdrop {
+            let mode = [o.rtx_shadows, o.rtx_reflections, o.rtx_gi, o.rtx_relight];
+            if self.last_rt != mode {
+                // A raster history cannot reproject ray-query lighting or
+                // the reverse. Restart the stochastic sample sequence too.
+                self.history_valid = false;
+                self.frame_index = 0;
+                self.last_rt = mode;
+            }
             if let Some((pos, dir, fov, view)) = self.last_view
                 && (camera.pos.distance_squared(pos) > 250_f32.powi(2)
                     || camera.forward().dot(dir) < 0.87
@@ -1011,7 +1026,33 @@ impl Renderer {
             lights: [[[0.; 4]; 2]; LIGHTS],
             grade: o.grading(),
         };
-        for (dst, (_, light)) in u.lights.iter_mut().zip(&lights) {
+        let mut slots = u.lights.iter_mut();
+        if let Some(sim) = frame.simulation {
+            for flash in sim
+                .combat
+                .flashes
+                .iter()
+                .rev()
+                .filter(|f| f.age < 0.064)
+                .take(4)
+            {
+                let pos = if flash.source.is_none() {
+                    sim.muzzle(camera).unwrap_or(flash.origin)
+                } else {
+                    flash.origin
+                };
+                let intensity = (1. - flash.age / 0.064).powi(2);
+                if let Some(dst) = slots.next() {
+                    *dst = [
+                        pos.extend(124.).to_array(),
+                        (Vec3::new(3.2, 1.48, 0.43) * intensity)
+                            .extend(1.)
+                            .to_array(),
+                    ];
+                }
+            }
+        }
+        for (dst, (_, light)) in slots.zip(&lights) {
             *dst = [
                 light.pos.extend(light.power).to_array(),
                 light.tint.extend(1.).to_array(),

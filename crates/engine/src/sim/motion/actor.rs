@@ -635,3 +635,97 @@ pub(super) fn spawn(scene: &mut Scene, feet_m: Vec3, yaw_deg: f32) -> usize {
     scene.entities.push(npc);
     id
 }
+
+// Matching training carbine for the procedural suit. Dimensions in millimetres.
+pub(super) fn trainer(scene: &mut Scene, view: bool) -> usize {
+    let c = Palette::new(scene);
+    let mut m = Suit::default();
+    let mut plate = |material, x, y, z, w, d, h| {
+        let p = if view {
+            vec3(328., -137., -146.)
+        } else {
+            Vec3::ZERO
+        };
+        m.plate(0, material, p + vec3(x, y, z), vec3(w, d, h))
+    };
+    plate(c.graphite, 24., 0., 60., 132., 31., 40.);
+    plate(c.sole, -9., 0., -13., 26., 20., 60.);
+    plate(c.sole, -155., 0., 54., 54., 19., 14.);
+    plate(c.graphite, -226., 0., 43., 32., 26., 44.);
+    plate(c.sole, -257., 0., 36., 9., 28., 56.);
+    plate(c.shell, 42., 0., 73., 108., 35., 21.);
+    plate(c.graphite, 200., 0., 55., 60., 31., 32.);
+    plate(c.graphite, 84., 0., -25., 34., 18., 65.);
+    plate(c.orange, 84., 0., -85., 36., 20., 9.);
+    plate(c.graphite, 273., 0., 60., 53., 13., 13.);
+    plate(c.sole, 328., 0., 60., 26., 20., 20.);
+    plate(c.orange, 301., 0., 60., 5., 18., 18.);
+    for side in [-1., 1.] {
+        for j in 0..5 {
+            plate(c.sole, 168. + j as f32 * 18., side * 30., 61., 4., 3., 15.);
+        }
+        for j in 0..3 {
+            plate(
+                c.graphite,
+                75. + j as f32 * 22.,
+                side * 35.,
+                74.,
+                6.,
+                2.,
+                9.,
+            );
+        }
+        plate(c.graphite, 12., side * 22., 118., 22., 5., 23.);
+        plate(c.orange, -35., side * 35., 70., 13., 3., 16.);
+    }
+    plate(c.graphite, 13., 0., 141., 23., 26., 6.);
+    plate(c.lens, 12., 0., 116., 4., 18., 17.);
+    plate(c.glow, 7., 0., 116., 1., 3., 3.);
+    for i in 0..8 {
+        plate(c.sole, 55. + i as f32 * 12., 0., 99., 4., 22., 4.);
+    }
+    if view {
+        // Glove and sleeve on the handguard, matching the training suit.
+        plate(c.graphite, 181., 21., -4., 52., 39., 37.);
+        for n in 0..4 {
+            plate(
+                c.sole,
+                143. + n as f32 * 22.,
+                39.,
+                28.,
+                10.,
+                14.,
+                31. - n as f32 * 2.,
+            );
+        }
+        plate(c.graphite, 145., 47., 9., 34., 12., 16.);
+        plate(c.shell, 144., 51., 8., 23., 10., 10.);
+        plate(c.knit, 112., 58., -45., 56., 45., 41.);
+        plate(c.graphite, 92., 69., -61., 38., 49., 42.);
+        plate(c.orange, 94., 71., -62., 24., 51., 42.);
+        for i in 0..9 {
+            let f = i as f32;
+            plate(
+                c.knit,
+                75. - f * 20.,
+                84. + f * 17.,
+                -81. - f * 12.,
+                55.,
+                51.,
+                49.,
+            );
+        }
+    }
+    let mut entity = Entity::new("Импульс • ТК-4", Kind::Prop, Vec3::ZERO);
+    entity.solid = false;
+    entity.hidden = view;
+    entity.mesh = Some(scene.meshes.len());
+    entity.properties = if view {
+        vec![("xsource_first_person".into(), "weapon_trainer".into())]
+    } else {
+        vec![("xsource_attachment".into(), "1".into())]
+    };
+    scene.meshes.push(m.mesh.into());
+    scene.entities.push(entity);
+    scene.entities.len() - 1
+}

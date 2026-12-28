@@ -78,6 +78,50 @@ impl Simulation {
     }
 }
 
+/// Playable firefight without external models or scripts.
+pub fn duel_scene() -> Scene {
+    let mut s = walk_scene();
+    s.name = "Вектор 02 • Дуэль".into();
+    let gun = actor::trainer(&mut s, false);
+    actor::trainer(&mut s, true);
+    let start = s.spawn().unwrap().pos;
+    let npc = s
+        .entities
+        .iter_mut()
+        .find(|e| e.property("xsource_walk_route").is_some())
+        .unwrap();
+    npc.angles.y = (start - npc.pos).truncate().to_angle().to_degrees();
+    npc.properties.extend([
+        ("xsource_raider".into(), "1".into()),
+        ("xsource_rifle".into(), gun.to_string()),
+    ]);
+    let target = npc.pos + Vec3::Z * to_hammer(1.34);
+    let spawn = s
+        .entities
+        .iter_mut()
+        .find(|e| e.kind == Kind::Spawn)
+        .unwrap();
+    spawn.properties.extend([
+        ("xsource_trial".into(), "gun".into()),
+        ("automatic".into(), "true".into()),
+    ]);
+    let mut cam = s.camera;
+    cam.pos = start + Vec3::Z * super::STAND_EYE;
+    cam.look_at(target);
+    spawn.angles = Vec3::new(cam.pitch, cam.yaw, 0.);
+    let mut weapon = Entity::new("ТК-4", Kind::Point, Vec3::ZERO);
+    weapon.hidden = true;
+    weapon.properties = vec![
+        ("classname".into(), "weapon_trainer".into()),
+        ("xsource_equipped".into(), "1".into()),
+        ("xsource_clip_size".into(), "24".into()),
+        ("xsource_fire_rate".into(), "0.12".into()),
+        ("ammo".into(), "120".into()),
+    ];
+    s.entities.push(weapon);
+    s
+}
+
 pub fn test_scene() -> Scene {
     let mut scene = visual::stage(false);
     if let Some(spawn) = scene.entities.iter_mut().find(|e| e.kind == Kind::Spawn) {

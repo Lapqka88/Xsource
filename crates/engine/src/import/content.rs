@@ -373,7 +373,8 @@ impl Content {
             } else if ty.is_file()
                 && let Some(key) = clean(&path.strip_prefix(base).unwrap().to_string_lossy())
                 && accepted(&key)
-                && (!key.ends_with(".bsp") || entry.metadata().is_ok_and(|m| m.len() > 0))
+                // Some installs leave empty loose MDL placeholders above valid VPK entries.
+                && (!(key.ends_with(".bsp") || key.ends_with(".mdl")) || entry.metadata().is_ok_and(|m| m.len() > 0))
             {
                 self.entries.entry(key).or_insert(Entry::File(path));
             }
