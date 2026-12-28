@@ -510,7 +510,15 @@ impl Sea {
             let soil = ground.soil_response(j, ground.skin[j].wet);
             let shear = ((speed - soil.erosion_speed_mps).max(0.) * 0.76).min(1.7);
             let shallow = (1. - c.depth / 0.75).clamp(0., 1.);
-            let capacity = 0.009 * shear * shallow * c.depth.min(0.17) * (0.12 + loose);
+            let mut capacity = 0.009 * shear * shallow * c.depth.min(0.17) * (0.12 + loose);
+            // Excess bed stress relative to the water column weight.
+            // The mobile layer can support a dense sediment plume, bounded
+            // below the solids limit used for individual entrained clumps.
+            if shear > 0. && c.depth >= 0.002 && self.cover[i] < 0.012 {
+                let excess = (speed * speed - soil.erosion_speed_mps.powi(2))
+                    / (GRAVITY * c.depth.max(0.04));
+                capacity += 0.16 * ground.mobile_fill(j) * excess.min(1.) * c.depth.min(0.18);
+            }
             let v = if c.depth < 0.002 {
                 c.sediment
             } else if c.sediment > capacity {
@@ -519,8 +527,11 @@ impl Sea {
                 (c.sediment - capacity) * (dt * 0.59).min(1.)
             };
             if v.abs() > 0.000002 {
-                let moved = ground.exchange_layer(j, v);
+                let (moved, pores) = ground.exchange_layer(j, v, c.depth);
                 c.sediment = (c.sediment - moved).max(0.);
+                if pores != 0. {
+                    self.seep(i, pores * 4.);
+                }
             }
         }
     }

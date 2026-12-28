@@ -12,6 +12,7 @@ fn main() -> anyhow::Result<()> {
     let frames = args.next().map_or(Ok(240_u32), |s| s.parse())?;
     anyhow::ensure!((1..=36000).contains(&frames), "Нужно от 1 до 36000 шагов");
     let mode = args.next().unwrap_or_else(|| "far".into());
+    let trace = args.next().as_deref() == Some("--trace");
     let config = Config {
         span: 2048,
         seed: 731,
@@ -39,6 +40,28 @@ fn main() -> anyhow::Result<()> {
         sim.step(&mut scene, input, FIXED_STEP);
         if frame >= WARMUP {
             timings.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+        if trace && (frame + 1) % 60 == 0 {
+            let s = sim.wilderness.as_ref().unwrap().reach_at(p).unwrap();
+            let x = s.local(p);
+            let a = s.water_at(p);
+            let layer = s.ground.layers(x).pop().unwrap();
+            let crest = (-20..=20)
+                .map(|i| s.elevation(p + Vec2::X * i as f32 * 0.04))
+                .fold(f32::NEG_INFINITY, f32::max);
+            println!(
+                "t={} kind={:?} dz={:.4} crest={:.4} wet={:.3} pore={:.3} depth={:.4} speed={:.3} conc={:.5} export={:.6}",
+                (frame + 1) / 60,
+                layer.kind,
+                bed - s.elevation(p),
+                crest - config.channel(0.).level,
+                s.ground.wetness(x),
+                layer.saturation,
+                a.depth,
+                a.velocity.length(),
+                a.sediment,
+                s.water.sediment_out_m3()
+            );
         }
     }
     let w = sim.wilderness.as_ref().unwrap();

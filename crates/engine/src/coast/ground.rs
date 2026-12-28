@@ -239,10 +239,11 @@ impl Ground {
         self.removed - self.deposited
     }
 
-    // Four sand samples per water column. Return the actual mean thickness
-    // exchanged; local and ledger updates use the same rounded height change.
-    pub(super) fn exchange_layer(&mut self, j: usize, amount: f32) -> f32 {
+    // Four sand samples per water column. Return the changes of bulk
+    // material and pore fluid as equivalent depths over the water cell.
+    pub(super) fn exchange_layer(&mut self, j: usize, amount: f32, depth: f32) -> (f32, f32) {
         let mut delta = 0.;
+        let mut pores = 0.;
         for i in [j, j + 1, j + WIDTH, j + WIDTH + 1] {
             let before = self.z[i];
             let dz = amount.clamp(
@@ -252,7 +253,9 @@ impl Ground {
             self.z[i] += dz.min(self.room(i));
             let moved = self.z[i] - before;
             if moved.abs() > 0. {
-                self.shift_layer(i, moved, self.surface_kind(i));
+                if let Some(core) = self.strata.cores.get_mut(i) {
+                    pores += core.exchange_sediment(moved, depth);
+                }
                 let t = (i / WIDTH / TILE) * COLS + i % WIDTH / TILE;
                 self.dirty[t] = true;
                 self.active[t] = self.active[t].max(2);
@@ -268,7 +271,7 @@ impl Ground {
                 self.deposited += v;
             }
         }
-        delta * 0.25
+        (delta * 0.25, pores * 0.25)
     }
 
     pub(crate) fn take_changes(&mut self, mut visit: impl FnMut(usize, usize, usize)) {

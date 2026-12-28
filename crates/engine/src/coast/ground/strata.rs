@@ -374,6 +374,25 @@ impl Ground {
     pub fn material(&self, p: Vec2) -> Soil {
         self.surface_kind(Self::nearest(p))
     }
+
+    /// Extra entrainment from saturated, uncompressed fill. The mobile
+    /// layer ends at the original bed. Cohesive fines and coarse aggregate
+    /// resist pickup even after surface scuff marks have washed away.
+    pub(in crate::coast) fn mobile_fill(&self, i: usize) -> f32 {
+        let thickness = self.z[i] - self.initial[i];
+        if thickness <= 0. {
+            return 0.;
+        }
+        let Some(core) = self.strata.cores.get(i) else {
+            return 0.;
+        };
+        let b = core.0[core.floor_count() - 1];
+        let loose = (1. - self.skin[i].packed / 0.045).clamp(0., 1.);
+        let law = b.kind.law();
+        let mobility = 1. / (1. + law.cohesion_pa / 640. + law.permeability_mps / 0.006);
+        let wet = b.wet.min(self.skin[i].wet);
+        (thickness / CELL).min(1.) * loose * loose * wet * wet * mobility
+    }
     pub fn layers(&self, p: Vec2) -> Vec<Stratum> {
         let i = Self::nearest(p);
         let core = self

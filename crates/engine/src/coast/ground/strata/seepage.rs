@@ -5,6 +5,21 @@ use super::*;
 use crate::coast::{FLOW_WIDTH, Sea};
 
 impl Core {
+    // Return the actual signed change of water column in the pores. A
+    // scour may cut through several layers with different saturations.
+    // Newly settled grains can only trap water still present at this face.
+    pub(in crate::coast::ground) fn exchange_sediment(&mut self, dz: f32, available: f32) -> f32 {
+        let before = self.water();
+        let kind = self.top_kind();
+        let saturation = if dz > 0. {
+            (available / (dz * kind.law().porosity)).clamp(0., 1.)
+        } else {
+            0.
+        };
+        self.surface_shift(dz, kind, saturation);
+        ((self.water() - before) / f64::from(AREA)) as f32
+    }
+
     fn water(&self) -> f64 {
         self.0
             .iter()

@@ -6,6 +6,43 @@ fn flat(host: Soil, wet: f32) -> Ground {
 }
 
 #[test]
+fn scour_releases_pore_water_and_dry_deposition_does_not_create_it() {
+    let mut g = flat(Soil::RiverSand, 1.);
+    let j = (HEIGHT / 2) * WIDTH + WIDTH / 2;
+    let area = f64::from(4. * AREA);
+    for i in [j, j + 1, j + WIDTH, j + WIDTH + 1] {
+        g.init_core(i);
+    }
+    // Cut through the saturated sandy layer into gravel. The liquid
+    // released must equal the integral over both removed layers.
+    let (cut, released) = g.exchange_layer(j, -0.56, 0.22);
+    assert!(cut < -0.55 && released < -0.19);
+    assert!((g.pore_delta_m3() - f64::from(released) * area).abs() < 1e-9);
+    let (_, dry) = g.exchange_layer(j, 0.04, 0.);
+    assert!(dry.abs() < 1e-7);
+    let (_, damp) = g.exchange_layer(j, 0.10, 0.001);
+    assert!((damp - 0.001).abs() < 1e-7);
+    assert!((g.pore_delta_m3() - f64::from(released + damp) * area).abs() < 1e-9);
+}
+
+#[test]
+fn compaction_and_soil_control_mobility_of_fresh_fill() {
+    let mut g = flat(Soil::RiverSand, 1.);
+    let j = (HEIGHT / 2) * WIDTH + WIDTH / 2;
+    assert_eq!(g.mobile_fill(j), 0.);
+    g.z[j] = 0.18;
+    g.init_core(j);
+    let sand = g.mobile_fill(j);
+    assert!(sand > 0.5);
+    g.skin[j].packed = 0.04;
+    assert!(g.mobile_fill(j) < 0.05 * sand);
+    g.skin[j].packed = 0.;
+    let top = g.strata.cores.get_mut(j).unwrap().0.last_mut().unwrap();
+    top.kind = Soil::Clay;
+    assert!(g.mobile_fill(j) < 0.2 * sand);
+}
+
+#[test]
 fn tamp_follows_pit_floor_without_losing_water_or_bulk_material() {
     let mut g = flat(Soil::Topsoil, 0.32);
     let mut stock = EarthLoad::default();
