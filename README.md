@@ -37,6 +37,12 @@ cargo run --release --locked --bin xsource
 
 `cargo run --release --locked --bin xsource-world` открывает [интерактивную карту](docs/guide.md#карта-мира) с выбором рельефа, густоты деревьев и номера мира. Пример `cargo run --release --locked -p xsource --example forest -- --seed 731 --span 4096` выводит статистику без окна. [Материалы 4K для ландшафта](docs/world-materials.md).
 
+### Sandbox 1.4
+
+Откройте поляну с меню через `cargo run --release --locked --bin xsource-player -- --sandbox --start meadow --menu`. **Esc** возвращает в игру. Для стрельбы без внешних ресурсов нажмите **F7**. С подключённым [Workshop](docs/guide.md#sandbox-14) откройте **F2**, выберите оружие, удерживайте **ПКМ** и меняйте кратность клавишей **O**. **Ё** или **F3** открывает консоль.
+
+Для [опыта с насыпью](docs/devlog/22-player.md#насыпь-в-русле) запустите Player с `--forest --start river --span 2048 --seed 731 --weir`. **F6** записывает грунт и воду активных участков, **F10** читает их из файла.
+
 ### Общая песочница и Range 2
 
 `cargo run --release --locked --bin xsource-player -- --sandbox --start meadow --range shell --seed 731 --span 1024 --sun 37`
@@ -125,6 +131,8 @@ cargo run --release --locked --bin xsource-player -- "$game" --level d1_trainsta
 ![Меню паузы Xsource Player на встроенной сцене «Док 07»](docs/images/player.png)
 
 ## Дневник разработки
+
+[22 · Sandbox 1.4](docs/devlog/22-player.md) — главное меню, консоль, отдача, прицелы и течение вдали от игрока.
 
 [21 · Щит на берегу](docs/devlog/21-sandbox.md) — Range 2, общая песочница, следы попаданий и 12 новых материалов.
 

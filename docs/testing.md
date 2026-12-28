@@ -1,5 +1,21 @@
 # Проверка сборки и диагностика
 
+## Sandbox 1.4
+
+Для кадров с местной коллекцией задайте `$game`, `$workshop` и `$items` — каталог с gameinfo.txt, корень Workshop и подготовленный JSON. Создайте каталог `.local` для результатов. Уберите `--definitions $items`, если дополнительного каталога нет.
+
+```powershell
+cargo run -p xsource --release --locked --example workshop_check -- "$game" "$workshop" "$items" --field
+$common = @('--sandbox','--seed','731','--span','1024','--sun','37','--start','meadow','--size','1600x900','--defaults','--upscale','native','--at','1.25','--actors',$game,'--workshop',$workshop,'--definitions',$items)
+xsource-player @common --actor models/weapons/w_iwp_ak103.mdl --menu --ui-capture .local/menu.png
+xsource-player @common --actor models/weapons/w_iwp_ak103.mdl --console --ui-capture .local/console.png
+xsource-player @common --actor models/weapons/w_iwp_ak103.mdl --ui-capture .local/hip.png
+xsource-player @common --actor models/weapons/w_iwp_ak103.mdl --aim --ui-capture .local/aim.png
+xsource-player @common --actor models/weapons/w_iwp_awm.mdl --aim --ui-capture .local/scope.png
+```
+
+Сравните положение рук и прицела на двух кадрах АК-103. Для AWM проверьте отметку **10×**. Прослушивание меню проверяйте отдельно в интерактивном окне. Строка «Звуки меню из локальных ресурсов 3/3» подтверждает декодирование. Проверьте повторный вход в игру через **Esc**, вызов консоли на паузе и в игре, ввод `help`, историю и возврат через **F9** после **F5**. [Опыт без игровых файлов](simulation/testing.md#насыпь-и-течение).
+
 ## Общая песочница
 
 `cargo test --release --locked -p xsource --test structures --test ordnance --test wild_play` проверяет соединения, полёт и взаимодействие с долиной. Для проверки следов выполните также `cargo test --release --locked -p xsource --lib surf_washes` и `cargo test --release --locked -p xsource --lib generated_stone`.
