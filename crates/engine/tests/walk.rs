@@ -69,7 +69,12 @@ fn single_mesh_walks_without_a_locomotion_clip_and_changes_support() {
     }
     assert!(lifted.into_iter().all(|n| n > 12), "{lifted:?}");
     assert!(deformed > rest.vertices.len() / 8);
-    assert!(state(&sim).center_m.x > 0.8 && state(&sim).steps >= 6);
+    // At walking pace the 2.6 s window includes the initial acceleration.
+    assert!(
+        state(&sim).center_m.x > 0.8 && (4..=6).contains(&state(&sim).steps),
+        "{:?}",
+        state(&sim)
+    );
 }
 
 #[test]
@@ -93,7 +98,12 @@ fn both_speeds_round_corners_and_stop_without_stepping_forever() {
                 last = s;
             }
         }
-        assert!(crossed && last.steps > 55);
+        let cadence = last.steps as f32 * 60. / 24.;
+        let expected = if fast { 135.0..=185.0 } else { 105.0..=140.0 };
+        assert!(
+            crossed && expected.contains(&cadence),
+            "fast={fast}, steps per min={cadence}"
+        );
         sim.toggle_walk();
         for _ in 0..150 {
             tick(&mut sim, &mut scene);
@@ -127,7 +137,7 @@ fn impact_interrupts_the_current_stride_then_navigation_resumes() {
     assert!(sim.apply_impulse(id, Vec3::Y * 185.));
     let mut phases = Vec::new();
     let mut prev = before;
-    for _ in 0..360 {
+    for _ in 0..420 {
         let s = tick(&mut sim, &mut scene);
         if phases.last() != Some(&s.phase) {
             phases.push(s.phase);

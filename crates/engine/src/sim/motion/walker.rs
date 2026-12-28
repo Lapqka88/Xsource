@@ -25,6 +25,7 @@ pub(super) struct Walker {
     route: Option<usize>,
     pub(super) paused: bool,
     pub(super) run: bool,
+    pub(super) attention: f32,
 }
 
 const ROUTE: [Vec3; 4] = [
@@ -195,6 +196,7 @@ pub(in crate::sim) fn spawn_walkers(
             route: prop_bool(e, "xsource_walk_route", false).then_some(0),
             paused: false,
             run: false,
+            attention: 0.,
         }));
         controllers.push(actor);
     }
@@ -388,6 +390,16 @@ impl Simulation {
             } else {
                 Vec3::ZERO
             };
+            // A stopped lab walker can follow the observer with the neck,
+            // without turning the feet or twisting to look behind the back.
+            let toward = (a.facing.inverse() * (self.player_pos - e.pos)).truncate();
+            let attention = if w.paused && toward.length_squared() > 0.001 {
+                let bearing = toward.to_angle();
+                bearing.clamp(-0.74, 0.74) * ((2.3 - bearing.abs()) / 0.75).clamp(0., 1.)
+            } else {
+                0.
+            };
+            w.attention += (attention - w.attention) * (dt * 4.).min(1.);
             w.gait.look = if w.paused {
                 (a.facing * Vec3::X).truncate().to_angle()
             } else {

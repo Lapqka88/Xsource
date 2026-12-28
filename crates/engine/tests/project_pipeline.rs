@@ -231,3 +231,34 @@ fn new_project_templates_and_changelevel_sim() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn actor_catalog_combines_a_local_gma_with_game_data_and_excludes_lua() {
+    let root = temp_dir("actors");
+    let game = root.join("game");
+    fs::create_dir_all(game.join("models")).unwrap();
+    fs::write(game.join("models/example.vvd"), b"synthetic vertices").unwrap();
+    let addon = root.join("model.gma");
+    fs::write(
+        &addon,
+        build_synthetic_gma("models/example.mdl", b"synthetic model"),
+    )
+    .unwrap();
+    let script = root.join("script.gma");
+    fs::write(
+        &script,
+        build_synthetic_gma("lua/autorun/example.lua", b"placeholder"),
+    )
+    .unwrap();
+    let mut fs = Content::default();
+    fs.mount(&addon).unwrap();
+    fs.mount(&script).unwrap();
+    fs.mount(&game).unwrap();
+    assert_eq!(
+        xsource::import::actors::catalog(&fs),
+        ["models/example.mdl"]
+    );
+    assert!(!fs.keys().any(|k| k.ends_with(".lua")));
+    assert_eq!(fs.read("models/example.mdl").unwrap(), b"synthetic model");
+    std::fs::remove_dir_all(root).unwrap();
+}

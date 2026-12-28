@@ -15,7 +15,9 @@ pub(super) struct Gait {
     swing: Option<Swing>,
     pub(super) feet: [Vec3; 2],
     pub(super) speed: [Vec3; 2],
+    slope: [f32; 2],
     pub(super) tilt: [f32; 2],
+    pub(super) gaze: f32,
     pub(super) sway: f32,
     pub(super) height: f32,
     pub(super) drive: f32,
@@ -37,9 +39,11 @@ fn smooth(t: f32) -> f32 {
 
 impl Gait {
     pub(super) fn stop(&mut self) {
-        let steps = self.steps;
+        // Keep the frame's heading through the second solver substep.
+        // Clearing it here turns a stopped actor toward world +X again.
         *self = Self {
-            steps,
+            steps: self.steps,
+            look: self.look,
             ..Default::default()
         };
     }
@@ -103,6 +107,7 @@ impl Controller {
         let yaw = forward.truncate().angle_to(desired.truncate());
         let speed = g.request.length();
         let moving = speed > 0.02 || yaw.abs() > 0.07;
+        g.gaze += (yaw.clamp(-0.54, 0.54) - g.gaze) * dt * 9.;
         if self.phase != Phase::Walking {
             if !moving || !support.contains(&true) {
                 return;
@@ -155,21 +160,25 @@ impl Controller {
                 side = usize::from(errors[1] > errors[0]);
             }
             let span = if lifting {
-                (0.46 - 0.085 * travel - 0.04 * run).clamp(0.23, 0.46)
+                // A full cycle is two steps. Shorten it on pivots where
+                // the trailing foot needs to clear the stance leg quickly.
+                let cruise = 0.57 - 0.38 * ((desired_speed - 1.42) / 0.8).clamp(0., 0.55);
+                let stride = (travel / 1.26).clamp(0., 1.) * (1. - yaw.abs().min(1.));
+                0.36 + (cruise - 0.36) * stride
             } else {
                 0.25
             };
             let drift = (pelvis - self.origin).with_z(0.).clamp_length_max(0.07);
             let lead = (g.velocity.lerp(axis * desired_speed, 0.55) * (1.43 * span))
-                .clamp_length_max(0.72);
+                .clamp_length_max(1.02);
             let wanted = active(side) + lead * room.max(0.38) + drift * 0.5;
             if let Some((goal, tilt)) = Gait::floor(world, wanted, axis) {
-                g.tilt[side] = tilt;
+                g.slope[side] = tilt;
                 g.side = side;
                 let start = body(FEET[side]);
                 let mid = Gait::floor(world, start.lerp(goal, 0.5), axis).map_or(goal.z, |p| p.0.z);
                 let clearance =
-                    0.105 + 0.075 * run + ((mid - start.z.min(goal.z)).max(0.) * 0.85).min(0.19);
+                    0.080 + 0.056 * run + ((mid - start.z.min(goal.z)).max(0.) * 0.85).min(0.19);
                 g.swing = Some(Swing {
                     time: 0.,
                     span,
@@ -189,6 +198,7 @@ impl Controller {
         next = (pelvis + offset).with_z(self.origin.z);
         let previous = g.feet;
         g.feet = g.planted;
+        g.tilt = g.slope;
         if let Some(s) = &mut g.swing {
             let i = g.side;
             s.time += dt;
@@ -199,18 +209,23 @@ impl Controller {
                 let lead = g.velocity.lerp(axis * desired_speed, 0.65) * ((1.43 - u) * s.span);
                 if let Some((goal, tilt)) = Gait::floor(world, active(i) + lead, axis) {
                     s.goal += (goal - s.goal).clamp_length_max(dt * 2.7);
-                    g.tilt[i] = tilt;
+                    g.slope[i] = tilt;
                 }
             }
             let arc = (std::f32::consts::PI * u).sin().max(0.);
+            // Roll over the trailing toes, clear the ground and approach
+            // heel first. Settle the sole in the next double support.
+            let roll = (std::f32::consts::TAU * u).sin();
+            g.tilt[i] += roll * (0.18 + 0.07 * roll) * g.drive;
             let progress = smooth(u);
-            g.feet[i] = s.start.lerp(s.goal, progress) + Vec3::Z * (arc * s.clearance);
+            g.feet[i] =
+                s.start.lerp(s.goal, progress) + Vec3::Z * (arc * s.clearance * (1.20 - 0.40 * u));
             let sign = if i == 0 { 1. } else { -1. };
             let outward = self.facing * Vec3::Y * sign;
             let gap = (g.feet[i] - body(FEET[1 - i])).dot(outward);
             let lateral = (0.22 - gap).clamp(0., 0.19);
             g.feet[i] += outward * lateral;
-            g.sway = -sign * arc * 0.032;
+            g.sway = -sign * arc * 0.039;
             let actual = body(FEET[i]);
             s.lifted |= !support[i] && actual.z > s.start.z + 0.018;
             if u >= 0.88 && support[i] && s.lifted {
@@ -233,10 +248,13 @@ impl Controller {
         g.speed = std::array::from_fn(|i| ((g.feet[i] - previous[i]) / dt).clamp_length_max(6.5));
         let stride = g.feet[0] - g.feet[1];
         g.drive = (travel / 1.36).clamp(0., 1.5);
-        let wave = (stride.dot(axis) / 0.58).clamp(-1., 1.);
+        // Lead the arm motors by their settling time, so that the hand
+        // reaches its forward extreme as the opposite heel arrives.
+        let swing_speed = (g.speed[0] - g.speed[1]).dot(axis);
+        let wave = ((stride.dot(axis) + swing_speed.clamp(-4., 4.) * 0.09) / 0.64).clamp(-1., 1.);
         g.arms += (wave - g.arms) * dt * 17.;
-        let reach = (g.planted[1 - g.side] - next).dot(axis).abs();
-        let target = 0.925 - 0.054 * run - (reach * reach * 0.62).min(0.097);
+        let reach = ((g.planted[1 - g.side] - next).dot(axis) - 0.052).abs();
+        let target = 0.943 - 0.018 * run - (reach * reach * 0.56).min(0.091);
         g.height += (target - g.height) * (dt * 21.);
         self.origin = next;
     }

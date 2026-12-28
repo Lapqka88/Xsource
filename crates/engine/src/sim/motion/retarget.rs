@@ -8,6 +8,7 @@ pub(in crate::sim) struct Rig {
     bone: [usize; SEGMENTS],
     // Nearest driven ancestor, including the bone itself.
     driver: Vec<Option<usize>>,
+    structural: Vec<bool>,
     pivot: [Vec3; SEGMENTS],
     align: [Quat; SEGMENTS],
 }
@@ -120,6 +121,22 @@ impl Rig {
         if bone.contains(&usize::MAX) {
             return None;
         }
+        // A clip may turn the upper spine or raise a clavicle to aim.
+        // Never blend that rotation into a chain between two physical
+        // joints: it would pull armour and shoulders away from the arms.
+        let mut structural = vec![false; driver.len()];
+        for &idx in &bone {
+            let mut j = idx;
+            while j < driver.len() && !structural[j] {
+                structural[j] = true;
+                j = skeleton.bones[j].parent as usize;
+            }
+        }
+        // Holsters, armour flaps and pouches on the trunk are often posed
+        // for the original weapon clip. Keep them with the physical torso.
+        for (fixed, owner) in structural.iter_mut().zip(&driver) {
+            *fixed |= matches!(*owner, Some(PELVIS | CHEST));
+        }
         let mut pivot = bone.map(|i| skeleton.bones[i].inverse_bind.inverse().w_axis.truncate());
         if pivot.iter().any(|v| !v.is_finite()) || pivot[HEAD].z <= pivot[PELVIS].z {
             return None;
@@ -129,12 +146,19 @@ impl Rig {
         let waist = (link(CHEST).pivot.z - link(PELVIS).center.z)
             / (link(HEAD).pivot.z - link(PELVIS).center.z);
         pivot[CHEST] = pivot[PELVIS].lerp(pivot[HEAD], waist);
-        let mut align = [Quat::IDENTITY; SEGMENTS];
+        // MDL geometry is often authored facing -Y. Resolve the common
+        // bind frame first, before folding the limbs. Otherwise one arm is
+        // driven in front of the sternum and the other through the back.
+        let shoulders = (pivot[3] - pivot[9]).truncate().try_normalize()?;
+        let hips = (pivot[6] - pivot[12]).truncate().try_normalize()?;
+        let left = (shoulders + hips).try_normalize()?;
+        let basis = Quat::from_rotation_z(left.angle_to(glam::Vec2::Y));
+        let mut align = [basis; SEGMENTS];
         for i in [3, 4, 6, 7, 9, 10, 12, 13] {
             let axis = (pivot[i + 1] - pivot[i]).try_normalize()?;
             // Minimal swing folds both T and A poses down, preserving bind
             // roll. Axial twists from Rapier are then applied on top.
-            align[i] = Quat::from_rotation_arc(axis, Vec3::NEG_Z);
+            align[i] = Quat::from_rotation_arc(basis * axis, Vec3::NEG_Z) * basis;
         }
         for i in [5, 11] {
             align[i] = align[i - 1];
@@ -142,6 +166,7 @@ impl Rig {
         Some(Self {
             bone,
             driver,
+            structural,
             pivot,
             align,
         })
@@ -207,7 +232,7 @@ impl Rig {
             std::array::from_fn(|i| skin[i] * pose[self.bone[i]].inverse());
         for (index, (m, &driver)) in pose.iter_mut().zip(&self.driver).enumerate() {
             if let Some(i) = driver {
-                *m = if index == self.bone[i] {
+                *m = if self.structural[index] {
                     skin[i]
                 } else {
                     delta[i] * *m
@@ -254,6 +279,32 @@ mod tests {
         let wrist = pose[5].transform_point3(rig.pivot[5]);
         assert!(wrist.distance(to_hammer(link(5).pivot)) < 0.001);
         assert!(pose[SEGMENTS].abs_diff_eq(pose[5] * extra, 0.001));
+    }
+
+    #[test]
+    fn sideways_bind_still_faces_the_walk_and_keeps_left_and_right_apart() {
+        let mut skel = skeleton();
+        let authored = Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2);
+        for b in &mut skel.bones {
+            b.inverse_bind *= authored.inverse();
+        }
+        let rig = Rig::bind(&skel).unwrap();
+        let facing = Mat4::from_rotation_z(0.52);
+        let parts =
+            std::array::from_fn(|i| facing * Mat4::from_translation(to_hammer(link(i).center)));
+        let mut pose = vec![Mat4::IDENTITY; SEGMENTS];
+        rig.apply(&skel, &mut pose, &parts);
+        for i in [3, 4, 5, 6, 8, 9, 10, 11, 12, 14] {
+            let expected = facing.transform_point3(to_hammer(link(i).pivot));
+            assert!(
+                pose[i].transform_point3(rig.pivot[i]).distance(expected) < 0.001,
+                "part {i}"
+            );
+        }
+        for i in [PELVIS, CHEST, HEAD, 8, 14] {
+            let forward = pose[i].transform_vector3(Vec3::NEG_Y);
+            assert!(forward.distance(facing.transform_vector3(Vec3::X)) < 0.001);
+        }
     }
 
     #[test]

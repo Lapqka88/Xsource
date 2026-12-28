@@ -72,8 +72,12 @@ fn label(path: &str) -> String {
 }
 
 impl Roster {
-    pub fn open(root: &Path) -> Result<Self> {
+    pub fn open(root: &Path, addons: &[std::path::PathBuf]) -> Result<Self> {
         let mut fs = Content::default();
+        for addon in addons {
+            fs.mount(addon)
+                .with_context(|| format!("Не удалось подключить ресурс {}", addon.display()))?;
+        }
         fs.mount(root)
             .context("Не удалось открыть папку игровых данных")?;
         let entries = catalog(&fs)
@@ -97,6 +101,23 @@ impl Roster {
             search: String::new(),
             inspect: false,
         })
+    }
+    pub fn select_path(&mut self, path: &str) -> Result<Scene> {
+        let key = xsource::import::clean(path).context("Недопустимый путь к модели")?;
+        let index = self
+            .entries
+            .iter()
+            .position(|e| e.path == key)
+            .context("В каталоге нет такой модели с геометрией")?
+            + 2;
+        let scene = self.room(index)?;
+        self.selected = index;
+        self.opened = false;
+        self.tab = match self.entries[index - 2].group {
+            Group::Other => None,
+            g => Some(g),
+        };
+        Ok(scene)
     }
     pub fn room(&mut self, index: usize) -> Result<Scene> {
         match index {

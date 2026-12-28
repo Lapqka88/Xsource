@@ -41,6 +41,7 @@ struct Args {
     terrain: terrain_args::TerrainArgs,
     motion: motion_lab::MotionArgs,
     actors: Option<PathBuf>,
+    actor: Option<String>,
     coast: bool,
     camp: bool,
     game: Option<xsource::sim::BeachGame>,
@@ -71,6 +72,7 @@ impl Default for Args {
             terrain: Default::default(),
             motion: Default::default(),
             actors: None,
+            actor: None,
             coast: false,
             camp: false,
             game: None,
@@ -114,6 +116,7 @@ fn parse_args() -> Result<Args> {
         }
         match arg.as_str() {
             "--actors" => a.actors = Some(value()?.into()),
+            "--actor" => a.actor = Some(value()?),
             "--coast" => a.coast = true,
             "--camp" => {
                 a.coast = true;
@@ -168,7 +171,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk    Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--mount АДДОН.gma] [--actor models/ИМЯ.mdl]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk    Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -177,13 +180,17 @@ fn parse_args() -> Result<Args> {
             _ => bail!("Неизвестный аргумент: {arg}"),
         }
     }
+    ensure!(
+        a.actor.is_none() || a.actors.is_some(),
+        "Для --actor нужна папка игры в --actors"
+    );
     if a.actors.is_some() {
         ensure!(
-            a.motion.lab.is_none() && a.motion.shove.is_none() && a.mounts.is_empty(),
-            "С --actors укажите только папку игры и параметры вывода"
+            a.motion.lab.is_none() && a.motion.shove.is_none(),
+            "Не совмещайте --actors с --motion, --walk или --shove"
         );
         a.motion.lab = Some(motion_lab::Lab::Mannequin);
-        a.start_paused = true;
+        a.start_paused |= a.actor.is_none();
     }
     if let Some(target) = a.target.clone() {
         if let Some(root) = import::map_root(&target) {
@@ -427,6 +434,14 @@ impl PlayerApp {
         args: &Args,
         ngx: bool,
     ) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let mut roster = args
+            .actors
+            .as_deref()
+            .map(|root| actors::Roster::open(root, &args.mounts))
+            .transpose()?;
+        if let (Some(r), Some(path)) = (&mut roster, &args.actor) {
+            scene = r.select_path(path)?;
+        }
         cc.egui_ctx.set_visuals(glass::visuals());
 
         let render_state = cc
@@ -549,11 +564,7 @@ impl PlayerApp {
         cc.egui_ctx.send_viewport_cmd(ViewportCommand::Title(title));
 
         Ok(Self {
-            roster: args
-                .actors
-                .as_deref()
-                .map(actors::Roster::open)
-                .transpose()?,
+            roster,
             render_state,
             renderer,
             tex_id,

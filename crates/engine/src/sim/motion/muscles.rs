@@ -29,6 +29,12 @@ impl Controller {
         } else {
             Vec3::ZERO
         };
+        let resting = self
+            .walker
+            .as_ref()
+            .filter(|_| self.phase == Phase::Balancing);
+        let breath = resting.map_or(0., |_| (t * 1.54).sin() * smooth(t / 0.8));
+        let shift = resting.map_or(0., |_| (t * 0.93).sin() * smooth(t / 1.3));
         let root = self.origin + offset;
         let gait = self
             .walker
@@ -71,10 +77,18 @@ impl Controller {
             let fold = bend + lift * 0.39;
             let target = if let (Some(g), Some(angles)) = (gait, &legs) {
                 match i {
-                    1 => Vec3::new(g.sway * 1.1, 0.11 + 0.07 * g.drive, -g.arms * 0.12),
-                    2 => Vec3::Y * (-0.08 - 0.045 * g.drive),
-                    3 | 9 => Vec3::new(side * 0.13, 0.12 + g.arms * side * 0.55, 0.),
-                    4 | 10 => Vec3::Y * (-0.27 - g.drive * 0.38),
+                    1 => Vec3::new(
+                        g.sway * 0.65,
+                        0.045 + 0.05 * g.drive,
+                        g.arms * 0.14 + g.gaze * 0.42,
+                    ),
+                    2 => Vec3::new(
+                        -g.sway * 0.50,
+                        -0.02 * g.drive,
+                        g.gaze * 0.58 - g.arms * 0.095,
+                    ),
+                    3 | 9 => Vec3::new(side * 0.14, 0.015 + g.arms * side * 0.42, 0.),
+                    4 | 10 => Vec3::Y * (-0.18 - g.drive * 0.28 + g.arms * side * 0.10),
                     5 | 11 => Vec3::Y * 0.09,
                     _ => angles[foot][i - if foot == 0 { 6 } else { 12 }],
                 }
@@ -82,9 +96,12 @@ impl Controller {
                 match i {
                     1 => Vec3::new(
                         local.y * reaction * 0.18,
-                        0.07 + 0.39 * (1. - extension) - local.x * reaction * 0.21,
+                        0.07 + 0.39 * (1. - extension) - local.x * reaction * 0.21 - 0.016 * breath,
                         0.,
                     ),
+                    2 if resting.is_some() => {
+                        Vec3::new(0.012 * shift, 0.012 * breath, resting.unwrap().attention)
+                    }
                     2 if brace => Vec3::Y * (reaction * (0.27 + 0.48 * (-local.x).max(0.))),
                     2 => Vec3::Y * (0.15 * reaction - 0.055),
                     4 | 10 if brace && local.x < -0.25 => Vec3::Y * (-0.15),
@@ -144,7 +161,7 @@ impl Controller {
         let hip = if gait.is_some() {
             gait_hip
         } else {
-            root + Vec3::Z * hip_z
+            root + Vec3::Z * hip_z + self.facing * Vec3::Y * (0.017 * shift)
         };
         let chest = hip
             + self.facing
@@ -208,7 +225,7 @@ impl Controller {
             let pitch = gait.map_or(pitch, |g| match i {
                 8 => g.tilt[0],
                 14 => g.tilt[1],
-                CHEST => 0.12 + 0.07 * g.drive,
+                CHEST => 0.05 + 0.05 * g.drive,
                 _ => 0.,
             });
             let q = self.facing * Quat::from_rotation_y(pitch) * b.rotation().inverse();
