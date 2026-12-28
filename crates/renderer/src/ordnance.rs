@@ -26,7 +26,14 @@ pub(super) fn lights(sim: &Simulation) -> impl Iterator<Item = (Vec3, f32, Vec3)
             Vec3::new(2.2, 0.82, 0.19) * f.heat * (1. + 0.11 * (f.age * 25.).sin()),
         )
     });
-    flash.chain(fire).take(4)
+    let timber = sim.structures.burning().map(|(p, heat)| {
+        (
+            to_hammer(p + Vec3::Z * 0.22),
+            to_hammer(2.4),
+            Vec3::new(1.9, 0.64, 0.16) * heat * (1. + 0.10 * (sim.time * 31. + p.y).sin()),
+        )
+    });
+    flash.chain(timber.take(2)).chain(fire).take(4)
 }
 pub(super) struct Effects {
     pass: RenderPipeline,

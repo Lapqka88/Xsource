@@ -33,7 +33,14 @@ pub struct Fire {
     next_spread: f32,
 }
 impl Ordnance {
-    fn emit(&mut self, kind: Effect, pos: Vec3, velocity: Vec3, radius: f32, life: f32) {
+    pub(in crate::sim) fn emit(
+        &mut self,
+        kind: Effect,
+        pos: Vec3,
+        velocity: Vec3,
+        radius: f32,
+        life: f32,
+    ) {
         if self.particles.len() >= 3072 {
             return;
         }
@@ -90,7 +97,7 @@ impl Ordnance {
             0.59,
         );
     }
-    pub(super) fn splash(&mut self, p: Vec3, k: f32) {
+    pub(in crate::sim) fn splash(&mut self, p: Vec3, k: f32) {
         for i in 0..(340. * k) as usize {
             let dir = self.fan();
             let vel = (dir + Vec3::Z * (0.68 + 0.9 * dir.z)) * (2.5 + 3.1 * self.rand()) * k;
@@ -146,7 +153,7 @@ impl Ordnance {
         }
     }
 
-    pub(super) fn ignite(&mut self, sim: &Simulation, p: Vec3, energy: f32) {
+    pub(in crate::sim) fn ignite(&mut self, sim: &Simulation, p: Vec3, energy: f32) {
         let Some(w) = &sim.wilderness else { return };
         let cell = (p.x.floor() as i32, p.y.floor() as i32);
         if w.burns.contains_key(&cell)

@@ -32,6 +32,7 @@ pub mod materials;
 pub mod motion;
 mod rigid;
 mod scripted;
+pub mod structures;
 mod templates;
 pub mod units;
 pub mod workshop;
@@ -413,6 +414,7 @@ pub struct Simulation {
     pub trial: Option<workshop::Trial>,
     pub combat: combat::Combat,
     pub ordnance: ballistics::Ordnance,
+    pub structures: structures::Structures,
     pub physical_animation: bool,
     pub aim_fraction: f32,
     spray: blood::Spray,
@@ -789,6 +791,7 @@ impl Simulation {
             trial: None,
             combat: combat::Combat::new(scene),
             ordnance: Default::default(),
+            structures: structures::Structures::new(scene, &props),
             physical_animation: true,
             aim_fraction: 0.,
             spray: blood::Spray::new(scene),

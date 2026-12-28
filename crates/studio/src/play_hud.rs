@@ -262,11 +262,19 @@ fn wild_hud(p: &Painter, view: Rect, sim: &Simulation, w: &xsource::sim::Wildern
         return;
     }
     if let Some(kind) = sim.ordnance.selected {
-        let text = format!(
+        let mut text = format!(
             "{}    /    ЛКМ  Выстрел     ПКМ  Сменить     F7  Выйти     •     {:.1} м",
             kind.label(),
             sim.ordnance.last_distance
         );
+        if sim.structures.total() > 0 {
+            text.push_str(&format!(
+                "     •     Оторвано {}/{}    Горит {}",
+                sim.structures.released,
+                sim.structures.total(),
+                sim.structures.burning().count()
+            ));
+        }
         draw_badge_centered(p, position, &text, BORDER_HUD);
         return;
     }

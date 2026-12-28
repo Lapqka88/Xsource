@@ -305,9 +305,15 @@ impl Ordnance {
         } else {
             let actor = sim.combat.guards.contains_key(&hit.entity);
             hard &= !actor;
-            strike_target(sim, s, hit.entity, r.pos, dir, r.damage, false);
+            let damage = if r.kind == Payload::Flare && sim.structures.is_member(hit.entity) {
+                sim.structures.ignite(hit.entity);
+                r.damage * 0.16
+            } else {
+                r.damage
+            };
+            strike_target(sim, s, hit.entity, r.pos, dir, damage, false);
         }
-        if r.kind == Payload::Flare {
+        if r.kind == Payload::Flare && !sim.structures.is_member(hit.entity) {
             self.ignite(sim, p, 1.);
         }
         self.hit_debris(p, n, hard, r.wet);
@@ -394,7 +400,7 @@ fn shelter(sim: &Simulation, s: &Scene, p: Vec3, at: Vec3, ignore: Option<usize>
 }
 
 impl Front {
-    fn advance(&mut self, sim: &mut Simulation, s: &Scene) -> bool {
+    fn advance(&mut self, sim: &mut Simulation, s: &mut Scene) -> bool {
         self.radius = (self.radius + FIXED_STEP * if self.wet { 145. } else { 82. }).min(6.5);
         let p = self.pos;
         let radius = self.radius;
@@ -419,6 +425,17 @@ impl Front {
             .body_states()
             .map(|b| (b.entity, b.center_m))
             .chain(
+                sim.brushes
+                    .iter()
+                    .filter(|b| b.is_breakable && !b.broken)
+                    .map(|b| {
+                        (
+                            b.entity,
+                            to_meters(s.bounds(&s.entities[b.entity]).center()),
+                        )
+                    }),
+            )
+            .chain(
                 sim.motion_states()
                     .filter_map(|m| Some((m.npc?, m.center_m))),
             )
@@ -435,17 +452,37 @@ impl Front {
                 continue;
             }
             let delta = center - p;
-            let axis = (delta.normalize_or_zero() + Vec3::Z * 0.24).normalize_or_zero();
+            let mut axis = (delta.normalize_or_zero() + Vec3::Z * 0.24).normalize_or_zero();
+            let mut point = center - Vec3::Z * 0.19;
             let factor = (1. - delta.length() / 6.5) * shelter(sim, s, p, center, Some(id));
-            strike_target(
-                sim,
-                s,
-                id,
-                center - Vec3::Z * 0.19,
-                axis,
-                damage * factor,
-                true,
-            );
+            let mut load = damage * factor;
+            if sim.structures.is_member(id) {
+                // A short pulse couples most strongly to the panel facing the hit.
+                let e = &s.entities[id];
+                let q = crate::rotation(e.angles);
+                let local = q.conjugate() * delta;
+                let size = to_meters(s.meshes[e.mesh.unwrap()].bounds.size() * e.scale.abs());
+                // Integrate the impulse along the panel normal. Radial-only
+                // pressure wedges thin fragments between their neighbours.
+                let k = if size.x <= size.y.min(size.z) {
+                    0
+                } else if size.y <= size.z {
+                    1
+                } else {
+                    2
+                };
+                let normal = Vec3::AXES[k] * local[k].signum();
+                let tangent = local - local[k] * Vec3::AXES[k];
+                let flatness = 1. - size.min_element() / size.max_element();
+                axis = (axis + q * normal * flatness * 3.6).normalize_or_zero();
+                point = center
+                    - q * (tangent.clamp(-size * 0.22, size * 0.22) + normal * size[k] * 0.48);
+                load /= 1. + 1.68 * delta.length_squared();
+                if load > 84. && !self.wet {
+                    sim.structures.ignite(id);
+                }
+            }
+            strike_target(sim, s, id, point, axis, load, true);
         }
         radius < 6.5
     }
@@ -453,13 +490,14 @@ impl Front {
 
 fn strike_target(
     sim: &mut Simulation,
-    _s: &Scene,
+    s: &mut Scene,
     id: usize,
     p: Vec3,
     dir: Vec3,
     damage: f32,
     blast: bool,
 ) {
+    sim.damage_scenery(s, id, damage);
     if let Some(g) = sim.combat.guards.get_mut(&id) {
         if g.hp > 0. {
             sim.spray.emit(to_hammer(p), dir, damage)
@@ -474,9 +512,14 @@ fn strike_target(
     // Do not discard the entire impact on a light prop when the rigid
     // world's angular-speed guard rejects the full lever arm.
     let mut accepted = false;
+    let speed = if sim.structures.is_member(id) {
+        9.
+    } else {
+        24.
+    };
     let push = sim
         .body_state(id)
-        .map_or(push, |b| push.min(b.mass_kg * 24.));
+        .map_or(push, |b| push.min(b.mass_kg * speed));
     for factor in [1., 0.5, 0.25, 0.125] {
         if sim.apply_impulse_at(id, dir * push * factor, to_hammer(p)) {
             accepted = true;

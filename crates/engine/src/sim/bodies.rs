@@ -234,6 +234,7 @@ impl Simulation {
 
     pub(super) fn update_props(&mut self, scene: &mut Scene, dt: f32) {
         self.contacts.clear();
+        self.update_structures(scene, dt);
         self.update_grains(scene, dt);
         if let Some(coast) = self.coast.as_mut() {
             let start = Instant::now();
@@ -300,6 +301,7 @@ impl Simulation {
                 w.collect_shore(&self.rigids);
             }
         }
+        self.fracture_contacts();
         for p in &self.props {
             let b = &mut self.rigids.world.bodies[p.handle];
             if self.coast.is_some() {

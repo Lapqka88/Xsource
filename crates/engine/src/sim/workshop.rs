@@ -965,9 +965,8 @@ impl Trial {
             sim.inventory.hit_feedback = 0.16;
         }
         self.impact_flash(s, pos);
-        if let Some(id) = direct.filter(|id| {
-            *id < s.entities.len() && s.entities[*id].property("xsource_drop").is_some()
-        }) {
+        if let Some(id) = direct.filter(|id| *id < s.entities.len()) {
+            sim.damage_scenery(s, id, damage);
             sim.apply_impulse_at(id, dir * damage.min(32.), pos);
         }
         let targets = sim

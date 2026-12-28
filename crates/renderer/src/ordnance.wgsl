@@ -22,6 +22,7 @@ struct Burst {
     var center=f.pos.xyz;
     let age=f.clock.y;
     var extent=vec2f(f.pos.w);
+    if kind==4 || kind==7 {extent*=mix(0.14,1.,smoothstep(0.4,4.,distance(center,eye)));}
     if kind<4 {
         extent*=0.69+sqrt(age)*select(2.42,0.87,kind==1);
         if kind==1 {extent.y*=1.31;}
@@ -98,6 +99,7 @@ fn vapour(q:vec3f,phase:f32)->f32{
         a=smoothstep(0.,0.33,1.-d2)*smoothstep(0.,0.33,fade);
         if kind==4 || kind==7 {
             a*=pow(1.-d2,2.)*smoothstep(-1.,0.42,i.uv.y);
+            a*=smoothstep(0.45,1.4,distance(i.center,frame.eye.xyz*0.0254));
             tint=vec3f(7.8,2.11,0.14)+vec3f(7.,4.,1.)*(1.-d2);
         }
         if kind==5 {

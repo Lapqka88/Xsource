@@ -355,13 +355,27 @@ impl Simulation {
             }
             return;
         }
+        self.damage_scenery(scene, id, damage);
         if let Some(body) = self.body_state(id) {
             let impulse =
                 super::units::to_meters(dir * (damage * 90. / body.mass_kg.max(1.)).min(480.))
                     * body.mass_kg;
             self.apply_impulse_at(id, impulse, eye + dir * hit.distance);
         }
-        let e = &scene.entities[id];
+    }
+
+    pub(super) fn damage_scenery(&mut self, scene: &mut Scene, id: usize, damage: f32) {
+        if !damage.is_finite() || damage <= 0. || self.killed.contains(&id) {
+            return;
+        }
+        if self.structures.is_member(id) {
+            self.stress(id, damage);
+            self.inventory.hit_feedback = 0.13;
+            return;
+        }
+        let Some(e) = scene.entities.get(id) else {
+            return;
+        };
         let class = e.property("classname").unwrap_or("");
         let breakable = self
             .brushes

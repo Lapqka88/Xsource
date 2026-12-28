@@ -56,6 +56,7 @@ struct Args {
     take: Option<xsource::coast::Take>,
     surge: bool,
     swell: bool,
+    barricade: bool,
     range: Option<xsource::sim::ballistics::Payload>,
     sun: Option<f32>,
     target: Option<PathBuf>,
@@ -98,6 +99,7 @@ impl Default for Args {
             take: None,
             surge: false,
             swell: false,
+            barricade: false,
             range: None,
             sun: None,
             target: None,
@@ -156,6 +158,7 @@ fn parse_args() -> Result<Args> {
             "--take" => a.take = Some(value()?.parse().map_err(anyhow::Error::msg)?),
             "--surge" => a.surge = true,
             "--swell" => a.swell = true,
+            "--barricade" => a.barricade = true,
             "--range" => {
                 use xsource::sim::ballistics::Payload::*;
                 a.range = Some(match value()?.as_str() {
@@ -216,7 +219,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--swell] [--range shell|tracer|flare] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--swell] [--range shell|tracer|flare] [--barricade] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -246,6 +249,10 @@ fn parse_args() -> Result<Args> {
     ensure!(
         a.range.is_none() || (a.terrain.enabled && a.actors.is_none() && !a.earthwork),
         "Полигон --range требует --forest без --actors и --earthwork"
+    );
+    anyhow::ensure!(
+        !a.barricade || a.range.is_some(),
+        "Для щита --barricade укажите --forest и --range"
     );
     ensure!(
         !a.fire_frame
@@ -616,6 +623,11 @@ impl PlayerApp {
             options.adjust(id, value);
         }
 
+        let panel = if args.barricade {
+            Some(xsource::sim::structures::place_barricade(&mut scene).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
         let original = scene.clone();
         let mut sim = prepare(&mut scene, &settings, None);
         sim.physical_animation = !args.clips;
@@ -631,6 +643,18 @@ impl PlayerApp {
         if let Some(kind) = args.range {
             sim.ordnance.selected = Some(kind);
             sim.pitch = 10.5;
+            if let Some(target) = panel {
+                use xsource::sim::{ballistics::Payload, units::to_hammer};
+                let mut cam = sim.camera(53.);
+                let lift = match kind {
+                    Payload::Flare => 0.47,
+                    Payload::Shell => 0.21,
+                    Payload::Tracer => 0.,
+                };
+                cam.look_at(target + xsource::Vec3::Z * to_hammer(lift));
+                sim.pitch = cam.pitch;
+                sim.yaw = cam.yaw;
+            }
             if args.fire_frame {
                 sim.launch(&mut scene, kind);
             }
@@ -717,6 +741,17 @@ impl PlayerApp {
             }
         }
         if args.range.is_some() && args.fire_frame {
+            if args.barricade {
+                let parts = &sim.structures;
+                eprintln!(
+                    "Щит • свободно {} из {} • от удара тел {} • горит {} • входов в воду {}",
+                    parts.released,
+                    parts.total(),
+                    parts.collision_breaks,
+                    parts.burning().count(),
+                    parts.water_entries
+                );
+            }
             let o = &sim.ordnance;
             eprintln!(
                 "Полигон • контактов {} • взрывов {} • путь {:.3} м • выемка {:.6} м³ • остаток {:.8} м³ • очагов {} • частиц {}",
