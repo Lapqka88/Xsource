@@ -151,12 +151,37 @@ pub fn stream_habitats(
     )
 }
 
+/// Optional four-map ground scans. Indices follow WORLD and UPLAND.
+pub const FIELD_MAGIC: &[u8; 8] = b"XFLD\x01\0\0\0";
+pub const FIELD: [(&str, u32); 12] = [
+    ("coast_sand_01", 4096),
+    ("coast_sand_04", 4096),
+    ("coast_sand_05", 4096),
+    ("coast_sand_rocks_02", 4096),
+    ("gravelly_sand", 4096),
+    ("forest_floor", 4096),
+    ("forrest_ground_01", 4096),
+    ("forest_leaves_02", 4096),
+    ("brown_mud_03", 4096),
+    ("brown_mud_leaves_01", 4096),
+    ("dry_ground_01", 4096),
+    ("rocky_terrain_02", 4096),
+];
+
 pub fn stream_upland(
     input: &mut (impl Read + Seek),
     max_side: u32,
     upload: impl FnMut(usize, usize, u32, u32, &[u8]),
 ) -> Result<()> {
     stream_named(input, max_side, UPLAND_MAGIC, &UPLAND, upload)
+}
+
+pub fn stream_field(
+    input: &mut (impl Read + Seek),
+    max_side: u32,
+    upload: impl FnMut(usize, usize, u32, u32, &[u8]),
+) -> Result<()> {
+    stream_named(input, max_side, FIELD_MAGIC, &FIELD, upload)
 }
 
 pub fn stream_canopy(

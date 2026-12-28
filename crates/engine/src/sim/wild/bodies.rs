@@ -376,11 +376,11 @@ impl Wilderness {
         origin: Vec3,
         dir: Vec3,
         distance: f32,
-    ) -> Option<(f32, Vec3)> {
+    ) -> Option<(f32, Vec3, Option<Object>)> {
         let ray = Ray::new(origin, dir);
         let mut best = distance;
         let mut normal = None;
-        let mut check = |h: ColliderHandle| {
+        let mut check = |h: ColliderHandle, object| {
             let c = &r.world.colliders[h];
             if let Some(hit) = c
                 .shape()
@@ -388,21 +388,21 @@ impl Wilderness {
                 && hit.time_of_impact < best
             {
                 best = hit.time_of_impact;
-                normal = Some(hit.normal);
+                normal = Some((hit.normal, object));
             }
         };
         if let Some(h) = self.bed.ledge {
-            check(h);
+            check(h, None);
         }
         // Ground is handled below, including deformable sand outside the
         // player's current collision tiles.
         for a in self.active.values() {
-            check(a.handle);
+            check(a.handle, Some(a.object));
         }
         for f in self.moved.values() {
             if let Some(h) = f.handle {
                 for &c in r.world.bodies[h].colliders() {
-                    check(c);
+                    check(c, Some(f.source));
                 }
             }
         }
@@ -431,11 +431,12 @@ impl Wilderness {
                 return Some((
                     end,
                     Vec3::new(slope(Vec3::X * 0.08), slope(Vec3::Y * 0.08), 0.16).normalize(),
+                    None,
                 ));
             }
             t = next;
         }
-        normal.map(|n| (best, n))
+        normal.map(|(n, object)| (best, n, object))
     }
 
     pub(in crate::sim) fn impact(
@@ -748,6 +749,49 @@ impl Landscape {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn generated_stone_keeps_its_chip_when_it_moves() {
+        use crate::sim::ballistics::{DecalKind, Payload};
+        let mut scene = Config {
+            span: 1024,
+            ..Default::default()
+        }
+        .scene(Landmark::Meadow)
+        .unwrap();
+        let mut sim = Simulation::start(&scene);
+        let o = Object {
+            id: 0xffe00001,
+            kind: Species::Rock,
+            // Rock coordinates refer to its base, so put the centre on the ray.
+            pos: to_meters(sim.player_pos + Vec3::Z * sim.eye_height) + Vec3::new(1.9, 0., -0.21),
+            yaw: 0.,
+            height: 0.42,
+            radius: 0.41,
+            width: 0.39,
+        };
+        let w = sim.wilderness.as_mut().unwrap();
+        w.release_object(&mut sim.rigids, o);
+        sim.pitch = 0.;
+        sim.yaw = 0.;
+        assert!(sim.launch(&mut scene, Payload::Tracer));
+        sim.advance_ordnance(&mut scene);
+        let mark = sim.ordnance.decals.first().unwrap();
+        assert_eq!(mark.kind, DecalKind::Chip);
+        assert_eq!(mark.object, Some(o));
+        let before = mark.pose(&scene, &sim).unwrap().0;
+        let body = sim
+            .wilderness
+            .as_mut()
+            .unwrap()
+            .moved
+            .get_mut(&o.id)
+            .unwrap();
+        body.pos += Vec3::Y;
+        body.prev_pos = body.pos;
+        let after = mark.pose(&scene, &sim).unwrap().0;
+        assert!(after.distance(before + Vec3::Y) < 0.001);
+    }
+
     #[test]
     fn workshop_strike_accelerates_a_loose_stone() {
         let c = Config {

@@ -414,6 +414,7 @@ pub struct Simulation {
     pub trial: Option<workshop::Trial>,
     pub combat: combat::Combat,
     pub ordnance: ballistics::Ordnance,
+    pub field_tools: bool,
     pub structures: structures::Structures,
     pub physical_animation: bool,
     pub aim_fraction: f32,
@@ -791,6 +792,7 @@ impl Simulation {
             trial: None,
             combat: combat::Combat::new(scene),
             ordnance: Default::default(),
+            field_tools: false,
             structures: structures::Structures::new(scene, &props),
             physical_animation: true,
             aim_fraction: 0.,
@@ -1051,7 +1053,14 @@ impl Simulation {
         }
         if self.wilderness.is_some() {
             if let Some(mut trial) = self.trial.take() {
-                trial.update(self, scene, input);
+                let holstered = self.field_tools || self.ordnance.selected.is_some();
+                let mut gear = input;
+                if holstered {
+                    gear.primary_action = false;
+                    gear.secondary_action = false;
+                    gear.aim = false;
+                }
+                trial.update(self, scene, gear);
                 if trial.kind == "rotor" {
                     input = PlayerInput {
                         yaw: self.yaw,
@@ -1060,18 +1069,20 @@ impl Simulation {
                     };
                 }
                 self.trial = Some(trial);
-                if input.interact && self.try_shove(scene, input.sprint) {
-                    input.interact = false;
+                if !holstered {
+                    if input.interact && self.try_shove(scene, input.sprint) {
+                        input.interact = false;
+                    }
+                    input.coast.grab = false;
+                    input.coast.tap = false;
+                    input.coast.press = false;
+                    if self.can_aim() {
+                        input.coast.push = false;
+                        input.coast.scrape = false;
+                    }
+                    input.coast.spin = false;
+                    input.coast.throw = false;
                 }
-                input.coast.grab = false;
-                input.coast.tap = false;
-                input.coast.press = false;
-                if self.can_aim() {
-                    input.coast.push = false;
-                    input.coast.scrape = false;
-                }
-                input.coast.spin = false;
-                input.coast.throw = false;
             }
             self.wild_controls(scene, input);
         } else if self.coast.is_some() {

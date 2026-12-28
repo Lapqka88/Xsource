@@ -1169,10 +1169,18 @@ impl Renderer {
         let outdoor = world.valley.is_some();
         let fx = |encoder: &mut wgpu::CommandEncoder| {
             if let Some(sim) = frame.simulation
-                && !sim.ordnance.particles.is_empty()
+                && (!sim.ordnance.particles.is_empty() || !sim.ordnance.decals.is_empty())
             {
-                self.effects
-                    .draw(d, q, encoder, &self.targets, &self.uniform, sim, camera.pos);
+                self.effects.draw(
+                    d,
+                    q,
+                    encoder,
+                    &self.targets,
+                    &self.uniform,
+                    sim,
+                    s,
+                    camera.pos,
+                );
             }
         };
         if world.coast.is_none() && (!outdoor || s.entities.iter().any(|e| e.mesh.is_some())) {

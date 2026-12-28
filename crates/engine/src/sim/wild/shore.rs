@@ -248,14 +248,46 @@ impl Simulation {
         w.shore = None;
         w.sync_shore(&mut self.rigids);
         w.shore = prior.shore.take();
+        // Static objects and their handles belong to this new world.
+        // Rebuild the active tiles once, omitting previously felled trees.
+        for (_, chunk) in std::mem::take(&mut w.chunks) {
+            self.rigids.world.remove_collider(chunk.ground);
+        }
+        for (_, object) in std::mem::take(&mut w.active) {
+            self.rigids.world.remove_collider(object.handle);
+        }
+        for (_, object) in std::mem::take(&mut w.moved) {
+            if let Some(handle) = object.handle {
+                self.rigids.world.remove_body(handle);
+            }
+        }
+        w.moved = std::mem::take(&mut prior.moved);
+        for object in w.moved.values_mut() {
+            object.handle = None;
+        }
+        w.cuts = std::mem::take(&mut prior.cuts);
+        w.brush = std::mem::take(&mut prior.brush);
+        w.weather = prior.weather;
+        w.air = prior.air.clone();
+        w.wet = prior.wet;
+        w.wind = prior.wind;
+        w.gusts = prior.gusts;
+        w.time = prior.time;
+        w.action_sites = std::mem::take(&mut prior.action_sites);
+        w.stream(&mut self.rigids, to_meters(self.player_pos));
         w.waves = std::mem::take(&mut prior.waves);
         w.burns = std::mem::take(&mut prior.burns);
         self.ordnance = std::mem::take(&mut old.ordnance);
+        // The optional Workshop kit can reuse entity slots for different models.
+        self.ordnance
+            .decals
+            .retain(|m| m.entity.is_none_or(|id| self.structures.is_member(id)));
         w.memory = std::mem::take(&mut prior.memory);
         w.earth = std::mem::take(&mut prior.earth);
         w.grains = std::mem::take(&mut prior.grains);
         w.shift_shore(to_meters(self.player_pos), false);
         w.sync_shore(&mut self.rigids);
+        self.inherit_structures(old);
     }
 }
 

@@ -4,21 +4,35 @@ param(
     [string] $Cache = ".local/polyhaven-world",
     [string] $Out = ".local/Wilds/materials/world.xmat",
     [switch] $Habitats,
+    [switch] $Field,
+    [switch] $FieldOnly,
     [switch] $VerifyOnly,
     [switch] $Offline
 )
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
-    if (!$VerifyOnly -and (Test-Path -LiteralPath $Out)) {
+    if ($FieldOnly -and $Habitats) { throw 'Для биомов укажите -Field вместо -FieldOnly.' }
+    if ($FieldOnly) { $Field = $true }
+    if (!$FieldOnly -and !$VerifyOnly -and (Test-Path -LiteralPath $Out)) {
         throw "Файл уже существует. Укажите другое имя через -Out."
     }
     $library = Join-Path (Split-Path -Parent $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)) "habitats.xveg"
     $habitatMaps = Join-Path (Split-Path -Parent $library) "habitats.xmat"
+    $fieldMaps = Join-Path (Split-Path -Parent $library) "field.xmat"
+    if ($Field -and !$VerifyOnly -and (Test-Path -LiteralPath $fieldMaps)) {
+        throw 'В этой папке уже есть field.xmat. Укажите новую папку через -Out.'
+    }
     if ($Habitats -and !$VerifyOnly -and ((Test-Path -LiteralPath $library) -or (Test-Path -LiteralPath $habitatMaps))) {
         throw 'В этой папке уже есть библиотека биомов. Укажите новую папку через -Out.'
     }
-    $sources = @(Get-Content -LiteralPath "$PSScriptRoot/world-materials.sha256")
+    $sources = @()
+    if (!$FieldOnly) {
+        $sources += Get-Content -LiteralPath "$PSScriptRoot/world-materials.sha256"
+    }
+    if ($Field) {
+        $sources += Get-Content -LiteralPath "$PSScriptRoot/field-materials.sha256"
+    }
     if ($Habitats) {
         $sources += Get-Content -LiteralPath "$PSScriptRoot/world-habitats.sha256"
     }
@@ -49,8 +63,18 @@ try {
         Write-Output ("Проверены все файлы, " + $sources.Count)
         return
     }
-    & cargo run --release --locked -p xsource-renderer --example pack_beach -- $root.FullName $Out --world
-    if ($LASTEXITCODE -ne 0) { throw "Не удалось собрать материалы" }
+    if (!$FieldOnly) {
+        & cargo run --release --locked -p xsource-renderer --example pack_beach -- $root.FullName $Out --world
+        if ($LASTEXITCODE -ne 0) { throw "Не удалось собрать материалы" }
+    }
+    if ($Field) {
+        & cargo run --release --locked -p xsource-renderer --example pack_beach -- $root.FullName $fieldMaps --field
+        if ($LASTEXITCODE -ne 0) { throw "Не удалось собрать дополнительные поверхности" }
+        if ($FieldOnly) {
+            Write-Output "Для запуска задайте XSOURCE_FIELD_PACK=$fieldMaps"
+            return
+        }
+    }
     if ($Habitats) {
         & cargo run --release --locked -p xsource-renderer --example pack_beach -- $root.FullName $habitatMaps --habitats
         if ($LASTEXITCODE -ne 0) { throw "Не удалось собрать карты биомов" }

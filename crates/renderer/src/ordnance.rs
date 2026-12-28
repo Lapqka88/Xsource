@@ -54,7 +54,7 @@ impl Effects {
                 d,
                 "Ballistic effects",
                 wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                &[[0f32; 12]; 3072],
+                &[[0f32; 12]; 3072 + xsource::sim::ballistics::MAX_DECALS],
             ),
         }
     }
@@ -67,12 +67,29 @@ impl Effects {
         t: &Targets,
         u: &Buffer,
         sim: &Simulation,
+        scene: &xsource::Scene,
         eye: Vec3,
     ) {
         let eye = to_meters(eye);
         let mut order = sim.ordnance.particles.iter().take(3072).collect::<Vec<_>>();
         order.sort_by_cached_key(|m| std::cmp::Reverse(m.pos.distance_squared(eye).to_bits()));
-        let mut data = Vec::with_capacity(order.len() * 3);
+        let mut data = Vec::with_capacity((order.len() + sim.ordnance.decals.len()) * 3);
+        for m in sim
+            .ordnance
+            .decals
+            .iter()
+            .take(xsource::sim::ballistics::MAX_DECALS)
+        {
+            let Some((center, normal, tangent)) = m.pose(scene, sim) else {
+                continue;
+            };
+            if center.distance_squared(eye) > 80. * 80. {
+                continue;
+            }
+            data.push(center.extend(m.radius).to_array());
+            data.push(normal.extend(m.kind as u8 as f32).to_array());
+            data.push(tangent.extend(m.opacity).to_array());
+        }
         for m in order {
             data.push(m.pos.extend(m.radius).to_array());
             data.push(m.velocity.extend(m.kind as u8 as f32).to_array());

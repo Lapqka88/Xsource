@@ -633,7 +633,7 @@ impl Trial {
             let travel = self.velocity.with_z(0.);
             let direction = travel.normalize_or_zero();
             if travel.length() > 0.05
-                && let Some((_, normal)) = w.shot(
+                && let Some((_, normal, _)) = w.shot(
                     &sim.rigids,
                     to_meters(craft.pos) + Vec3::Z * 0.85,
                     direction,
@@ -1017,6 +1017,18 @@ pub(super) fn trace_except(
     reach: f32,
     ignore: Option<usize>,
 ) -> Option<crate::RayHit> {
+    trace_surface(sim, s, eye, dir, reach, ignore).map(|(hit, _)| hit)
+}
+
+// Generated bodies have stable field IDs outside the scene's entity table.
+pub(super) fn trace_surface(
+    sim: &Simulation,
+    s: &Scene,
+    eye: Vec3,
+    dir: Vec3,
+    reach: f32,
+    ignore: Option<usize>,
+) -> Option<(crate::RayHit, Option<crate::wild::Object>)> {
     let direct = s.trace(eye, dir, reach, |id, e| {
         Some(id) != ignore
             && !e.hidden
@@ -1024,19 +1036,22 @@ pub(super) fn trace_except(
             && (e.solid || e.property("xsource_walk_route").is_some())
     });
     if let Some(w) = &sim.wilderness
-        && let Some((t, normal)) = w.shot(
+        && let Some((t, normal, object)) = w.shot(
             &sim.rigids,
             to_meters(eye),
             dir,
             to_meters(direct.map_or(reach, |h| h.distance)),
         )
     {
-        return Some(crate::RayHit {
-            entity: usize::MAX,
-            normal,
-            distance: to_hammer(t),
-            material: None,
-        });
+        return Some((
+            crate::RayHit {
+                entity: usize::MAX,
+                normal,
+                distance: to_hammer(t),
+                material: None,
+            },
+            object,
+        ));
     }
-    direct
+    direct.map(|hit| (hit, None))
 }

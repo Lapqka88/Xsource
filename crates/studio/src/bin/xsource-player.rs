@@ -47,6 +47,7 @@ struct Args {
     third_person: bool,
     ambush: bool,
     fire_frame: bool,
+    check_sandbox: bool,
     earthwork: bool,
     aim: bool,
     clips: bool,
@@ -57,6 +58,7 @@ struct Args {
     surge: bool,
     swell: bool,
     barricade: bool,
+    sandbox: bool,
     range: Option<xsource::sim::ballistics::Payload>,
     sun: Option<f32>,
     target: Option<PathBuf>,
@@ -90,6 +92,7 @@ impl Default for Args {
             third_person: false,
             ambush: false,
             fire_frame: false,
+            check_sandbox: false,
             earthwork: false,
             aim: false,
             clips: false,
@@ -100,6 +103,7 @@ impl Default for Args {
             surge: false,
             swell: false,
             barricade: false,
+            sandbox: false,
             range: None,
             sun: None,
             target: None,
@@ -142,6 +146,7 @@ fn parse_args() -> Result<Args> {
             "--third-person" => a.third_person = true,
             "--ambush" => a.ambush = true,
             "--fire-frame" => a.fire_frame = true,
+            "--check-sandbox" => a.check_sandbox = true,
             "--earthwork" => a.earthwork = true,
             "--aim" => a.aim = true,
             "--clips" => a.clips = true,
@@ -159,6 +164,11 @@ fn parse_args() -> Result<Args> {
             "--surge" => a.surge = true,
             "--swell" => a.swell = true,
             "--barricade" => a.barricade = true,
+            "--sandbox" => {
+                a.sandbox = true;
+                a.terrain.enabled = true;
+                a.barricade = true;
+            }
             "--range" => {
                 use xsource::sim::ballistics::Payload::*;
                 a.range = Some(match value()?.as_str() {
@@ -219,7 +229,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--swell] [--range shell|tracer|flare] [--barricade] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--sandbox [--check-sandbox]] [--swell] [--range shell|tracer|flare] [--barricade] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -247,11 +257,16 @@ fn parse_args() -> Result<Args> {
         "Для --ambush укажите --walk или --actors и --forest"
     );
     ensure!(
-        a.range.is_none() || (a.terrain.enabled && a.actors.is_none() && !a.earthwork),
-        "Полигон --range требует --forest без --actors и --earthwork"
+        !a.check_sandbox || (a.sandbox && a.capture_time.is_some() && !a.start_paused),
+        "Для --check-sandbox укажите --sandbox, --at и --ui-capture без паузы"
+    );
+    ensure!(
+        a.range.is_none()
+            || (a.terrain.enabled && (a.actors.is_none() || a.sandbox) && !a.earthwork),
+        "Для --range нужен --forest без --earthwork. При наличии --actors добавьте --sandbox"
     );
     anyhow::ensure!(
-        !a.barricade || a.range.is_some(),
+        !a.barricade || a.range.is_some() || a.sandbox,
         "Для щита --barricade укажите --forest и --range"
     );
     ensure!(
@@ -470,7 +485,18 @@ fn prepare(
     sim
 }
 
+// A camp has a different world scale and a separate solver. Keep it in
+// memory across visits while only one level owns GPU resources or ticks.
+struct ParkedWorld {
+    roster: Option<actors::Roster>,
+    scene: Scene,
+    original: Scene,
+    sim: Simulation,
+    checkpoint: Option<(Scene, Simulation)>,
+}
 struct PlayerApp {
+    sandbox: bool,
+    parked: Option<Box<ParkedWorld>>,
     roster: Option<actors::Roster>,
     render_state: egui_wgpu::RenderState,
     renderer: Renderer,
@@ -508,6 +534,7 @@ struct PlayerApp {
 
     ui_capture: Option<PathBuf>,
     fixed_capture: bool,
+    check_sandbox: bool,
     frame_count: u32,
     capture_sent: bool,
     capture_done: Arc<AtomicBool>,
@@ -524,6 +551,13 @@ impl PlayerApp {
         args: &Args,
         ngx: bool,
     ) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        // Assemble the immutable field fixtures before appending any variable
+        // Workshop entities. This keeps their IDs stable across gear changes.
+        let panel = if args.barricade {
+            Some(xsource::sim::structures::place_barricade(&mut scene).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
         let mut roster = args
             .actors
             .as_deref()
@@ -623,11 +657,6 @@ impl PlayerApp {
             options.adjust(id, value);
         }
 
-        let panel = if args.barricade {
-            Some(xsource::sim::structures::place_barricade(&mut scene).map_err(|e| e.to_string())?)
-        } else {
-            None
-        };
         let original = scene.clone();
         let mut sim = prepare(&mut scene, &settings, None);
         sim.physical_animation = !args.clips;
@@ -824,6 +853,8 @@ impl PlayerApp {
         cc.egui_ctx.send_viewport_cmd(ViewportCommand::Title(title));
 
         Ok(Self {
+            sandbox: args.sandbox,
+            parked: None,
             roster,
             render_state,
             renderer,
@@ -858,6 +889,7 @@ impl PlayerApp {
 
             ui_capture: args.ui_capture.clone(),
             fixed_capture: args.capture_time.is_some(),
+            check_sandbox: args.check_sandbox,
             frame_count: 0,
             capture_sent: false,
             capture_done: Arc::new(AtomicBool::new(false)),
@@ -882,6 +914,43 @@ impl PlayerApp {
             ctx.send_viewport_cmd(ViewportCommand::CursorVisible(false));
             self.cursor_locked = true;
         }
+    }
+
+    fn switch_camp(&mut self, ctx: &egui::Context) {
+        let next = self.parked.get_or_insert_with(|| {
+            let mut scene = xsource::coast::camp();
+            scene.camera.fov = self.settings.fov;
+            let original = scene.clone();
+            let sim = prepare(&mut scene, &self.settings, None);
+            Box::new(ParkedWorld {
+                scene,
+                original,
+                sim,
+                checkpoint: None,
+                roster: None,
+            })
+        });
+        if let Err(err) = self.renderer.upload(&next.scene) {
+            self.notice = Some((format!("Ошибка перехода — {err:#}"), Instant::now()));
+            return;
+        }
+        next.sim.audio.master_volume = self.sim.audio.master_volume;
+        next.sim.physical_animation = self.sim.physical_animation;
+        std::mem::swap(&mut self.scene, &mut next.scene);
+        std::mem::swap(&mut self.original, &mut next.original);
+        std::mem::swap(&mut self.sim, &mut next.sim);
+        std::mem::swap(&mut self.checkpoint, &mut next.checkpoint);
+        std::mem::swap(&mut self.roster, &mut next.roster);
+        self.last_frame = Instant::now();
+        self.skip_motion = true;
+        self.notice = Some((
+            format!("{}   •   F12 вернуться", self.scene.name),
+            self.last_frame,
+        ));
+        ctx.send_viewport_cmd(ViewportCommand::Title(format!(
+            "Xsource — {}",
+            self.scene.name
+        )));
     }
 
     fn replace_level(
@@ -973,6 +1042,7 @@ impl PlayerApp {
             self.skip_motion = true;
             if field {
                 self.sim.health = old_health.max(1.);
+                self.sim.ordnance.selected = None;
                 self.sim.set_third_person(&mut self.scene, third);
             }
             roster.selected = index;
@@ -1139,6 +1209,23 @@ impl eframe::App for PlayerApp {
             self.fps = 1000.0 / self.frame_ms.max(0.01);
         }
 
+        // Draw both worlds through the regular F12 path in the capture probe.
+        let visit = self.check_sandbox && matches!(self.frame_count, 1 | 3);
+        if self.sandbox && !self.paused && (visit || ctx.input(|i| i.key_pressed(Key::F12))) {
+            self.switch_camp(&ctx);
+            if visit {
+                assert_eq!(self.sim.coast.is_some(), self.frame_count == 1);
+                assert_eq!(self.sim.wilderness.is_some(), self.frame_count == 3);
+                eprintln!(
+                    "F12 • {} • оторвано {} • следов {} • каталог {}",
+                    self.scene.name,
+                    self.sim.structures.released,
+                    self.sim.ordnance.decals.len(),
+                    self.roster.is_some()
+                );
+                self.notice = None;
+            }
+        }
         let opened = self.roster.as_ref().is_some_and(|r| r.opened);
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             if let Some(r) = &mut self.roster {
@@ -1147,7 +1234,9 @@ impl eframe::App for PlayerApp {
             self.set_paused(&ctx, !self.paused);
         } else if let Some(roster) = &mut self.roster
             && (ctx.input(|i| i.key_pressed(Key::F2))
-                || (!ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(Key::Q))))
+                || (!self.sim.field_tools
+                    && !ctx.egui_wants_keyboard_input()
+                    && ctx.input(|i| i.key_pressed(Key::Q))))
         {
             roster.opened = !opened;
             self.set_paused(&ctx, !opened);
@@ -1252,8 +1341,13 @@ impl eframe::App for PlayerApp {
                 input.pitch = self.sim.pitch;
                 self.skip_motion = true;
             }
-            if self.sim.wilderness.is_some() && self.sim.trial.is_none() {
+            if self.sim.wilderness.is_some() && !self.sim.piloting() {
+                if self.sim.trial.is_some() && ctx.input(|i| i.key_pressed(Key::F8)) {
+                    self.sim.ordnance.selected = None;
+                    self.sim.field_tools = !self.sim.field_tools;
+                }
                 if ctx.input(|i| i.key_pressed(Key::F7)) {
+                    self.sim.field_tools = false;
                     self.sim.ordnance.selected = if self.sim.ordnance.selected.is_some() {
                         None
                     } else {
@@ -1272,6 +1366,7 @@ impl eframe::App for PlayerApp {
                     }
                     input.primary_action = false;
                     input.secondary_action = false;
+                    input.aim = false;
                     input.coast.grab = false;
                     input.coast.tap = false;
                     input.coast.press = false;
@@ -1361,6 +1456,18 @@ impl eframe::App for PlayerApp {
                 );
             }
 
+            if self.sandbox && !self.paused {
+                let label = if self.sim.coast.is_some() {
+                    "F12    Вернуться в долину"
+                } else if self.sim.piloting() {
+                    "F2    Сменить коптер     F12    Лагерь"
+                } else if self.roster.is_some() {
+                    "F2    Спавн     F7    Полигон     F8    Инструменты     F12    Лагерь"
+                } else {
+                    "F7    Полигон     F12    Лагерь"
+                };
+                glass::telemetry(&painter, rect.left_bottom() + egui::vec2(16., -33.), label);
+            }
             if let Some(roster) = &self.roster {
                 roster.hint(
                     &painter,
@@ -1417,7 +1524,10 @@ impl eframe::App for PlayerApp {
         }
 
         self.frame_count = self.frame_count.saturating_add(1);
-        let capture_wait = if self.options.upscale.is_temporal() || self.options.rtx_enabled() {
+        let capture_wait = if self.check_sandbox
+            || self.options.upscale.is_temporal()
+            || self.options.rtx_enabled()
+        {
             10
         } else {
             4

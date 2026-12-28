@@ -197,9 +197,12 @@ impl ViewState {
 }
 impl Simulation {
     pub fn can_aim(&self) -> bool {
-        self.trial
-            .as_ref()
-            .is_some_and(|t| t.kind == "gun" || t.kind == "bow")
+        !self.field_tools
+            && self.ordnance.selected.is_none()
+            && self
+                .trial
+                .as_ref()
+                .is_some_and(|t| t.kind == "gun" || t.kind == "bow")
     }
     pub fn muzzle(&self, camera: &Camera) -> Option<Vec3> {
         let view = self.held_view(camera)?;
@@ -209,7 +212,9 @@ impl Simulation {
         )
     }
     pub fn held_view(&self, camera: &Camera) -> Option<HeldView> {
-        if self.third_person
+        if self.field_tools
+            || self.ordnance.selected.is_some()
+            || self.third_person
             || self.in_cutscene_camera()
             || self.held_prop.is_some() && self.trial.as_ref().is_none_or(|t| t.kind != "gravity")
             || self.health <= 0.

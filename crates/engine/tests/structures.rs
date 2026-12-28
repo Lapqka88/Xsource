@@ -52,6 +52,64 @@ fn range(mark: Landmark, kind: Payload) -> (Scene, Simulation) {
 }
 
 #[test]
+fn workshop_rebuild_preserves_motion_heat_and_attached_scorch() {
+    let (mut s, mut old) = range(Landmark::Meadow, Payload::Shell);
+    let mut base = s.clone();
+    step(&mut old, &mut s, 20);
+    let decal = old.ordnance.decals.first().unwrap();
+    let part = decal.entity.unwrap();
+    let at = decal.pose(&s, &old).unwrap().0;
+    let body = old.body_state(part).unwrap();
+    assert!(!body.motion_disabled);
+    assert!((at - body.center_m).length() < 0.4);
+    let count = old.structures.released;
+    let hot = old.structures.burning().count();
+    let mut next = Simulation::start(&base);
+    next.inherit_bed(&mut old);
+    assert_eq!(next.structures.released, count);
+    assert_eq!(next.structures.burning().count(), hot);
+    let restored = next.body_state(part).unwrap();
+    assert!(restored.center_m.distance(body.center_m) < 0.001);
+    assert_eq!(restored.velocity_mps, body.velocity_mps);
+    assert_eq!(restored.angular_velocity_rad_s, body.angular_velocity_rad_s);
+    step(&mut next, &mut base, 8);
+    let new_mark = next
+        .ordnance
+        .decals
+        .first()
+        .unwrap()
+        .pose(&base, &next)
+        .unwrap()
+        .0;
+    assert!(new_mark.distance(at) > 0.12);
+    assert!(new_mark.distance(next.body_state(part).unwrap().center_m) < 0.4);
+}
+
+#[test]
+fn tracer_splinters_follow_the_surface_and_expire() {
+    let (mut s, mut sim) = range(Landmark::Meadow, Payload::Tracer);
+    step(&mut sim, &mut s, 10);
+    assert_eq!(sim.ordnance.decals.len(), 1);
+    let m = &sim.ordnance.decals[0];
+    assert_eq!(m.kind, xsource::sim::ballistics::DecalKind::Splinter);
+    let (p, n, t) = m.pose(&s, &sim).unwrap();
+    assert!(n.dot(t).abs() < 0.0001);
+    let e = &mut s.entities[m.entity.unwrap()];
+    e.pos += to_hammer(Vec3::Y);
+    assert!(
+        sim.ordnance.decals[0]
+            .pose(&s, &sim)
+            .unwrap()
+            .0
+            .distance(p + Vec3::Y)
+            < 0.001
+    );
+    sim.ordnance.decals[0].age = 89.995;
+    step(&mut sim, &mut s, 2);
+    assert!(sim.ordnance.decals.is_empty());
+}
+
+#[test]
 fn pulse_detaches_existing_prisms_without_cloning_mass() {
     let (mut s, mut sim) = range(Landmark::Meadow, Payload::Shell);
     let mass = |sim: &Simulation| {

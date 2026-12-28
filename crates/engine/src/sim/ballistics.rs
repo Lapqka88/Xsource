@@ -3,12 +3,14 @@
 use super::{
     FIXED_STEP, Simulation,
     units::{to_hammer, to_meters},
-    workshop::trace_except,
+    workshop::{trace_except, trace_surface},
 };
 use crate::{Scene, Vec2, Vec3};
 use std::collections::BTreeSet;
 mod effects;
+mod marks;
 pub use effects::{Effect, Fire, Mote};
+pub use marks::{Decal, DecalKind, MAX_DECALS};
 mod sound;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +64,7 @@ pub struct Ordnance {
     pub selected: Option<Payload>,
     pub rounds: Vec<Round>,
     pub particles: Vec<Mote>,
+    pub decals: Vec<Decal>,
     pub fires: Vec<Fire>,
     fronts: Vec<Front>,
     sounds: Vec<sound::Arrival>,
@@ -146,6 +149,7 @@ impl Simulation {
         state.cooldown = (state.cooldown - FIXED_STEP).max(0.);
         state.tick = state.tick.wrapping_add(1);
         state.update_effects(self);
+        state.age_decals(self, s);
         let mut rounds = std::mem::take(&mut state.rounds);
         rounds.retain_mut(|r| state.fly(self, s, r));
         state.rounds = rounds;
@@ -204,8 +208,8 @@ impl Ordnance {
         if distance < 1e-5 || r.wet && v.length() < 1.8 {
             return false;
         }
-        let hit = trace_except(sim, s, to_hammer(r.pos), dir, to_hammer(distance), None);
-        let mut d = hit.map_or(distance, |h| to_meters(h.distance));
+        let hit = trace_surface(sim, s, to_hammer(r.pos), dir, to_hammer(distance), None);
+        let mut d = hit.map_or(distance, |(h, _)| to_meters(h.distance));
         let mut entered = false;
         if !r.wet
             && let Some(w) = sim.wilderness.as_ref()
@@ -265,7 +269,7 @@ impl Ordnance {
             r.damage *= 0.22;
             return r.kind == Payload::Tracer;
         }
-        let Some(hit) = hit else {
+        let Some((hit, object)) = hit else {
             return r.travel < r.range;
         };
         self.impacts += 1;
@@ -276,6 +280,7 @@ impl Ordnance {
             hit.normal
         };
         let p = r.pos + n * 0.022;
+        self.imprint(sim, s, &hit, object, r, n);
         if r.kind == Payload::Shell {
             self.burst(sim, s, p, r.damage);
             return false;
@@ -295,7 +300,15 @@ impl Ordnance {
             && field
         {
             let a = w.surface(p.truncate());
-            hard = a.h > p.z - 0.09 && crate::coast::Soil::habitat(a).law().bearing_pa > 16000.;
+            hard = object.map_or_else(
+                || a.h > p.z - 0.09 && crate::coast::Soil::habitat(a).law().bearing_pa > 16000.,
+                |o| {
+                    matches!(
+                        o.kind,
+                        crate::wild::Species::Rock | crate::wild::Species::Pebble
+                    )
+                },
+            );
             if w.impact(&mut sim.rigids, r.pos, dir, r.damage) {
                 sim.inventory.hit_feedback = 0.16;
                 if let Some(t) = &mut sim.trial {

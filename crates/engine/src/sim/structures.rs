@@ -148,6 +148,46 @@ impl Structures {
     }
 }
 impl Simulation {
+    // Field props precede the variable Workshop kit. Never carry handles
+    // between Rapier worlds, only the joint state and body kinematics.
+    pub(super) fn inherit_structures(&mut self, old: &Simulation) {
+        if !self
+            .structures
+            .members
+            .keys()
+            .eq(old.structures.members.keys())
+        {
+            return;
+        }
+        for (&id, n) in &mut self.structures.members {
+            let was = &old.structures.members[&id];
+            if n.links != was.links || n.size != was.size || n.anchor != was.anchor {
+                continue;
+            }
+            let prop = n.prop;
+            *n = was.clone();
+            n.prop = prop;
+            if !n.free {
+                continue;
+            }
+            let from = &old.rigids.world.bodies[old.props[was.prop].handle];
+            let body = &mut self.rigids.world.bodies[self.props[prop].handle];
+            body.set_body_type(RigidBodyType::Dynamic, true);
+            body.set_position(*from.position(), true);
+            body.recompute_mass_properties_from_colliders(&self.rigids.world.colliders);
+            body.set_linvel(from.linvel(), true);
+            body.set_angvel(from.angvel(), true);
+            if from.is_sleeping() {
+                body.sleep();
+            }
+            self.props[prop].previous_pos = old.props[was.prop].previous_pos;
+            self.props[prop].previous_rotation = old.props[was.prop].previous_rotation;
+        }
+        self.structures.released = self.structures.members.values().filter(|n| n.free).count();
+        self.structures.water_entries = old.structures.water_entries;
+        self.structures.collision_breaks = old.structures.collision_breaks;
+    }
+
     pub(super) fn stress(&mut self, id: usize, force: f32) -> bool {
         let Some(n) = self.structures.members.get_mut(&id) else {
             return false;

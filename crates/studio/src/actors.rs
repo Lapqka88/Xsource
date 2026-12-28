@@ -289,6 +289,7 @@ impl Roster {
         };
         let (base, old) = self.field.as_ref().context("Нет генератора")?;
         let mut base = base.clone();
+        base.sun = scene.sun;
         let mut kit = old.clone();
         for ((_, p, yaw, _), e) in kit.props.iter_mut().zip(scene.entities.iter().filter(|e| {
             e.property("xsource_drop").is_some() || e.property("xsource_walk_route").is_some()
@@ -478,6 +479,19 @@ impl Roster {
         stats: bool,
         sim: &xsource::sim::Simulation,
     ) {
+        if sim.field_tools || sim.ordnance.selected.is_some() {
+            let mode = if sim.field_tools {
+                "Инструменты  •  E взять   B песок   ПКМ действие   Q бросить   H помощь"
+            } else {
+                "Полигон  •  F7 вернуть снаряжение"
+            };
+            glass::telemetry(
+                p,
+                r.left_top() + vec2(16., if stats { 52. } else { 16. }),
+                mode,
+            );
+            return;
+        }
         let trial = sim.trial.as_ref();
         let name = if let Some((_, kit)) = &self.field {
             self.items

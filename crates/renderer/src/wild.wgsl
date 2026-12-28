@@ -572,12 +572,85 @@ fn hill_light(p:vec3f,far:f32)->f32{
             xy=surface.normal;
         }
     }
+    // The optional field library follows WORLD and the optional UPLAND.
+    // Anchor shore debris to long tide bands, litter to the canopy and
+    // aggregate to exposed banks. Displace blend edges by both height maps.
+    let count=textureNumLayers(paint);
+    if (count==31u || count==47u) && distance<96. && frost<0.92 {
+        let patchiness=noise(p.xy*0.216+vec2f(5.3,2.7))*0.58+noise(p.yx*0.63)*0.29+gravel*0.13;
+        var id=10;
+        var strength=max(track,scarp)*0.67;
+        var scale=0.42;
+        var stain=vec3f(0.78,0.8,0.74);
+        if sandy || (sand>0.32 && layer==0u) {
+            let line=dry+(patchiness-0.5)*0.49;
+            id=select(0,4,patchiness>0.59);
+            if line<0.16 {id=select(1,2,wet>0.74);}
+            if abs(line-0.27)<0.115 || (rock>0.48 && patchiness>0.44){id=3;}
+            scale=select(0.28,0.41,id==4);
+            stain=vec3f(1.07,1.04,1.);
+            strength=select(0.42,0.81,id==3)*smoothstep(0.22,0.59,patchiness+0.12*wet);
+        } else if creek>0.26 || wet>0.48 || layer==10u || layer==11u {
+            id=select(8,9,shade>0.35);
+            strength=max(wet,creek)*0.71;
+        } else if scarp>0.38 {
+            id=11;
+            scale=0.27;
+        } else if shade>0.14 && track<0.34 && layer==0u {
+            id=select(5,6,stand_tone>0.52);
+            if patchiness>0.61 {id=7;}
+            stain=vec3f(0.51,0.57,0.52);
+            strength=shade*0.72;
+            scale=0.68;
+        }
+        if strength>0.01 {
+            let rot=mat2x2f(vec2f(0.874,-0.486),vec2f(0.486,0.874));
+            let surf=topsoil(i32(count)-12+id,scale,rot*strata_uv,rot*strata_dx,rot*strata_dy);
+            let weight=clamp(strength*(0.39+patchiness*0.94+(surf.h-a.h)*0.6),0.,0.88)
+                *(1.-smoothstep(41.,96.,distance))*(1.-frost);
+            col=mix(col,surf.albedo*stain,weight);
+            xy=mix(xy,surf.normal,weight);
+            ao=mix(ao,surf.ao,weight);
+            grit=mix(grit,surf.r,weight);
+        }
+    }
     if exact && (sandy || (sand>0.5 && layer==0u)) && distance<6. {
         let pores=(grain-0.5)*grain_weight;
         let flake=pow(sparkle,9.)*grain_weight;
         col*=1.+pores*0.59+flake*0.20;
         xy+=vec2f(pores,sparkle*grain_weight-0.5*grain_weight)*(0.205-0.139*wet);
         grit=clamp(grit+pores*0.22-wet*0.14,0.18,1.);
+    }
+    // Scatter attached surface details in small clusters. A cell's stamp
+    // never crosses the cell border. Filter the fine ribs at grazing angles.
+    let stamp=p.xy*3.6;
+    let cell=floor(stamp);
+    let seed=hash(cell+vec2f(29.,3.));
+    let footprint=length(fwidth(stamp));
+    if distance<18. && layer==0u && dry>0.007 && n.z>0.68 && frost<0.3 && churn<0.1 {
+        let shore=sand>0.52;
+        let cluster=noise(p.xy*0.81+vec2f(12.,4.));
+        let threshold=select(0.62-0.46*shade,0.82-0.3*wet,shore);
+        if (shore || shade>0.29 || track>0.32) && cluster*0.48+seed*0.52>threshold {
+            let angle=hash(cell+vec2f(0.,61.))*6.283;
+            let dir=vec2f(cos(angle),sin(angle));
+            let offset=(vec2f(hash(cell),hash(cell+25.))-0.5)*0.52;
+            let q=fract(stamp)-0.5-offset;
+            let uv=vec2f(dot(q,dir),dot(q,vec2f(-dir.y,dir.x)));
+            let size=0.09+hash(cell+7.)*0.139;
+            let leaf=uv/max(size,0.01);
+            let shell=shore || track>0.52;
+            let w=max(0.015,footprint/size);
+            let rib=abs(leaf.y+0.091*sin(leaf.x*3.1));
+            let r=select(abs(leaf.x)*0.72+rib*1.94+0.23*leaf.x*leaf.x,length(leaf*vec2f(1.48,2.13)),shell);
+            let mask=(1.-smoothstep(0.87-w,0.94+w,r))*(1.-smoothstep(0.08,0.29,footprint));
+            let vein=1.-smoothstep(0.,0.016+w,rib);
+            var paint_leaf=mix(vec3f(0.072,0.033,0.009),vec3f(0.28,0.155,0.031),seed)*(0.64+0.43*gravel+0.37*vein);
+            if shell {paint_leaf=mix(vec3f(0.048,0.037,0.024),vec3f(0.49,0.44,0.34),hash(cell+15.))*(1.-r*0.45);}
+            col=mix(col,paint_leaf,mask*0.88);
+            xy+=mask*clamp(leaf.x*dir+leaf.y*vec2f(-dir.y,dir.x),vec2f(-0.4),vec2f(0.4))*select(0.32,0.92,shell);
+            ao*=1.-0.46*mask*smoothstep(0.57,1.,r);
+        }
     }
     let ash=ash_cover(p.xy);
     col=mix(col,vec3f(0.027,0.018,0.014)*(0.47+noise(p.xy*15.3))+col*0.077,ash);

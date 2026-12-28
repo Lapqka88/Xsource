@@ -39,6 +39,10 @@ struct Burst {
             center-=0.5*streak;
         }
     }
+    if kind>=9 {
+        across=f.clock.xyz;
+        along=cross(f.speed.xyz,across);
+    }
     let p=center+across*uv.x*extent.x+along*uv.y*extent.y;
     return Burst(frame.vp*vec4f(p/0.0254,1.),uv,p,center,extent,id);
 }
@@ -55,6 +59,30 @@ fn vapour(q:vec3f,phase:f32)->f32{
     let kind=i32(f.speed.w);
     let scene_z=ao_depth(field_depth,vec2i(i.clip.xy),vec2i(textureDimensions(field_depth))-1);
     let gap=(scene_z-1./i.clip.w)*0.0254;
+    if kind>=9 {
+        // Reject foreground silhouettes, sky and fragments in front of holes.
+        let view=normalize(frame.eye.xyz*0.0254-i.plane);
+        let cosine=dot(view,f.speed.xyz);
+        let limit=select(0.0035,0.021,kind==9)+0.09*f.pos.w;
+        if cosine<=0.035 || abs(gap)*max(0.21,cosine)>limit {discard;}
+        let uv=i.uv;
+        let grain=noise(uv*19.7+f.clock.xy*33.);
+        let lobes=noise(uv*4.2+f.clock.yz*19.);
+        let dist=length(uv)+0.18*(grain-0.5)+0.31*(lobes-0.5);
+        let lip=smoothstep(0.18,0.36,dist)*(1.-smoothstep(0.38,0.71,dist));
+        var stain=vec3f(0.018,0.011,0.006)+vec3f(0.24,0.13,0.064)*lip*grain;
+        var coverage=1.-smoothstep(0.27,0.92,dist);
+        if kind==10 {
+            let fibre=noise(vec2f(uv.x*2.1,uv.y*42.));
+            let splinter=length(uv*vec2f(0.93,2.1))-0.32*fibre-0.11*grain;
+            coverage=max(coverage,1.-smoothstep(0.25,0.49,splinter));
+            stain=mix(vec3f(0.011,0.004,0.001),vec3f(0.59,0.32,0.133)*fibre,smoothstep(0.12,0.36,dist));
+        }
+        if kind==11 {stain=vec3f(0.011,0.012,0.014)+vec3f(0.32,0.34,0.36)*lip*grain;}
+        if kind==12 {stain=vec3f(0.018,0.010,0.007)*(grain+0.17);coverage=1.-smoothstep(0.08,0.93,dist);}
+        let opacity=coverage*f.clock.w*smoothstep(0.,0.17,cosine);
+        return vec4f(stain*opacity,opacity);
+    }
     let age=f.clock.y;
     let phase=f.clock.z*129.3;
     let fade=1.-age;

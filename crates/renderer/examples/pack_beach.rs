@@ -30,6 +30,11 @@ fn source(dir: &Path, name: &str, side: u32, mask: bool) -> Result<Vec<Pixel>> {
             surface.par_iter_mut().for_each(|p| p[3] = 128);
             continue;
         }
+        let tag = if name == "forest_leaves_02" && tag == "diff" {
+            "diffuse"
+        } else {
+            tag
+        };
         let path = dir.join(format!("{name}_{tag}_{}k.jpg", side / 1024));
         let decoder = ImageReader::open(&path)
             .with_context(|| path.display().to_string())?
@@ -133,8 +138,11 @@ fn main() -> Result<()> {
         args.len() == 3
             || ((4..=5).contains(&args.len()) && (args[3] == "--flora" || args[3] == "--canopy"))
             || (args.len() == 4
-                && (args[3] == "--world" || args[3] == "--habitats" || args[3] == "--upland")),
-        "Укажите каталог JPEG и имя нового файла .xmat [--world | --habitats | --upland | --flora | --canopy [обзор.png]]"
+                && (args[3] == "--world"
+                    || args[3] == "--habitats"
+                    || args[3] == "--upland"
+                    || args[3] == "--field")),
+        "Укажите каталог JPEG и имя нового файла .xmat [--world | --habitats | --upland | --field | --flora | --canopy [обзор.png]]"
     );
     let dir = Path::new(&args[1]);
     let path = Path::new(&args[2]);
@@ -150,6 +158,7 @@ fn main() -> Result<()> {
     let habitats = args.len() == 4 && args[3] == "--habitats";
     let world = args.len() == 4 && args[3] == "--world";
     let upland = args.len() == 4 && args[3] == "--upland";
+    let field = args.len() == 4 && args[3] == "--field";
     let (magic, sets) = if canopy {
         (pack::CANOPY_MAGIC, pack::CANOPY.as_slice())
     } else if greens {
@@ -158,6 +167,8 @@ fn main() -> Result<()> {
         (pack::HABITAT_MAGIC, SCANS.as_slice())
     } else if upland {
         (pack::UPLAND_MAGIC, pack::UPLAND.as_slice())
+    } else if field {
+        (pack::FIELD_MAGIC, pack::FIELD.as_slice())
     } else if world {
         (pack::WORLD_MAGIC, pack::WORLD.as_slice())
     } else {
@@ -221,6 +232,8 @@ fn main() -> Result<()> {
         pack::stream_flora(&mut File::open(path)?, 1024, |_, _, _, _, _| {})?;
     } else if upland {
         pack::stream_upland(&mut File::open(path)?, 4096, |_, _, _, _, _| {})?;
+    } else if field {
+        pack::stream_field(&mut File::open(path)?, 4096, |_, _, _, _, _| {})?;
     } else if habitats {
         pack::stream_habitats(&mut File::open(path)?, 4096, |_, _, _, _, _| {})?;
     } else {

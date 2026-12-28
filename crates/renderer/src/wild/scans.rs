@@ -33,13 +33,23 @@ fn pack_path() -> Option<PathBuf> {
 }
 fn load(d: &Device, q: &Queue, path: &Path, side: u32) -> Result<[TextureView; 3]> {
     let extra = path.with_file_name("upland.xmat");
-    if extra.is_file() {
-        match terrain(d, q, path, side, Some(&extra)) {
+    let upland = extra.is_file().then_some(extra.as_path());
+    let field = env::var_os("XSOURCE_FIELD_PACK")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| path.with_file_name("field.xmat"));
+    if field.is_file() {
+        match terrain(d, q, path, side, upland, Some(&field)) {
+            Ok(maps) => return Ok(maps),
+            Err(err) => eprintln!("Без дополнительных материалов берега и леса. {err:#}"),
+        }
+    }
+    if upland.is_some() {
+        match terrain(d, q, path, side, upland, None) {
             Ok(maps) => return Ok(maps),
             Err(err) => eprintln!("Без дополнительных поверхностей долины. {err:#}"),
         }
     }
-    terrain(d, q, path, side, None)
+    terrain(d, q, path, side, None, None)
 }
 
 fn terrain(
@@ -48,6 +58,7 @@ fn terrain(
     path: &Path,
     side: u32,
     upland: Option<&Path>,
+    field: Option<&Path>,
 ) -> Result<[TextureView; 3]> {
     ensure!(
         d.features()
@@ -69,6 +80,16 @@ fn terrain(
         } else {
             0
         };
+    let base = layers;
+    let layers = if field.is_some() {
+        base + pack::FIELD.len()
+    } else {
+        base
+    };
+    ensure!(
+        layers as u32 <= d.limits().max_texture_array_layers,
+        "Недостаточно слоёв текстур"
+    );
     let maps = textures(d, side, layers as u32);
     let mut n = 0;
     let mut queued = 0;
@@ -81,6 +102,11 @@ fn terrain(
             queued = 0;
         }
     };
+    if let Some(extra) = field {
+        pack::stream_field(&mut File::open(extra)?, side, |id, m, l, w, data| {
+            send(base + id, m, l, w, data)
+        })?;
+    }
     if let Some(extra) = upland {
         pack::stream_upland(&mut File::open(extra)?, side, |id, m, l, w, data| {
             send(id + pack::WORLD.len(), m, l, w, data)
