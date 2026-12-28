@@ -139,8 +139,23 @@ impl Architecture {
             // A slight sweep starts at the collar. The low part is shared by
             // the collision capsules and the full LOD.
             let sway = (z.max(0.) * 4.6).min(1.);
+            // Bend the upper leader towards light. Keep the low joints on
+            // the original axis, even on a head-high young tree.
+            let sweep = if needle {
+                Vec2::ZERO
+            } else {
+                let arc = (z.max(0.) * (2.9 + r(571) * 2.2)).sin();
+                Vec2::from_angle(r(579) * std::f32::consts::TAU)
+                    * (0.036 + 0.159 * r(592))
+                    * arc
+                    * super::smooth(0.31, 0.61, z)
+            };
             let heel = (lean * 0.29 + skew * 0.16) * sway * (1. - f).powi(2);
-            let p = lean * (f * f * 0.79 + 0.21 * f) + skew * (f * 6.4).sin() * f + jitter + heel;
+            let p = lean * (f * f * 0.79 + 0.21 * f)
+                + skew * (f * 6.4).sin() * f
+                + jitter
+                + heel
+                + sweep;
             let scale = if z > fork && oak {
                 1. - 0.3 * ((z - fork) * 5.).min(1.)
             } else {
@@ -149,6 +164,11 @@ impl Architecture {
             leader.push(Joint::new(p.extend(z), radius * scale));
         }
         let mut limbs = Vec::new();
+        // Preserve coherent gaps between neighbouring branch groups. Each
+        // leader has a sunny side, a windward side and an uneven top.
+        let sun = Vec2::from_angle(r(670) * std::f32::consts::TAU);
+        let sector = r(682) * std::f32::consts::TAU;
+        let split = 2. + (r(693) * 3.).floor();
         let count = if needle {
             if fir { 69 } else { 49 }
         } else if oak {
@@ -176,7 +196,7 @@ impl Architecture {
                 } else {
                     i32::from(!variety.is_multiple_of(3))
                 };
-            let (dz, spread) = if strong {
+            let (mut dz, mut spread) = if strong {
                 ((0.496 + u(14) * 0.314) * (1. - h), 0.378 + 0.312 * u(15))
             } else if needle {
                 let profile = if fir {
@@ -208,6 +228,29 @@ impl Architecture {
                 };
                 (z - h, (0.24 + 0.76 * profile) * broad)
             };
+            if !needle {
+                let hollow = (theta * split + sector + f * 2.1).cos();
+                let vigour = dir.dot(sun) * 0.116 + hollow * 0.126;
+                let top = 0.905 + 0.063 * u(31) + 0.022 * hollow;
+                let fall = if birch {
+                    0.105
+                } else if open {
+                    0.116
+                } else {
+                    0.081
+                };
+                let droop = fall * (1. - f).powi(2) * u(32);
+                dz = (dz + 0.048 * hollow - if strong { 0. } else { droop })
+                    .clamp(-0.54 * h, (top - h).max(0.));
+                let dent = if hollow < -0.61 {
+                    0.73 + 0.22 * u(36)
+                } else {
+                    1.
+                };
+                spread =
+                    (spread * (1. + vigour) * dent * (1. - 0.38 * super::smooth(0.744, 1., f)))
+                        .min(0.915);
+            }
             let start = joint.at;
             let end = start + (dir * spread).extend(dz);
             let crook = (u(5) - 0.5) * spread * 0.64;
@@ -225,7 +268,7 @@ impl Architecture {
                 } else if needle {
                     0.098 + u(6) * 0.101
                 } else if oak {
-                    0.361 + u(6) * 0.236
+                    0.246 + u(6) * 0.224
                 } else {
                     0.231 + u(6) * 0.186
                 });
@@ -248,7 +291,7 @@ impl Architecture {
             ]);
         }
         let mut snags = Vec::new();
-        let n = if needle { 21 } else { 1 + variety as i32 % 3 };
+        let n = if needle { 21 } else { 2 + variety as i32 % 5 };
         for i in 0..n {
             let t = 0.092 + ((fork + 0.085 - 0.092).max(0.012)) * r(519 + i);
             let p = along(&leader, t);

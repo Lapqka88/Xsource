@@ -20,6 +20,60 @@ fn tuft_point(i:u32,j:u32)->View{
     let q=t.origin.xyz;
     let h=t.origin.w;
     let kind=i32(t.shape.w);
+    if kind==4 {
+        // Nine vertices per leaf. Reuse the stem topology, conforming
+        // both sides to the same terrain in the sun and colour passes.
+        let stick=id<2. && t.shape.y<0.32;
+        let az=t.shape.x*6.283185;
+        let branch=vec2f(cos(az),sin(az));
+        let base=q.xy+outdir*(0.039+0.281*rnd.w);
+        let direction=select(outdir,branch,stick);
+        let twig=select(direction,vec2f(0.84*branch.x-0.54*branch.y,0.54*branch.x+0.84*branch.y),stick && id==1.);
+        let tangent=vec2f(-twig.y,twig.x);
+        let reach=h*select(0.61+0.53*rnd.y,select(4.38,1.86,id==1.),stick);
+        let start=select(base,select(q.xy-branch*h*1.72,q.xy,id==1.),stick);
+        let width=select((0.187+0.12*rnd.x)*(0.061+sin(3.14159*u)),0.1-0.07*u,stick);
+        let bend=select((rnd.z-0.5)*u*u*0.52,0.084*sin(u*4.11),stick);
+        let xy=start+twig*reach*u+tangent*h*(side*width+bend);
+        let fold=(0.074+0.089*rnd.z)*abs(2.*u-1.)+0.053*side*(u-rnd.y);
+        let lift=select(fold+0.013+0.081*rnd.w,0.089+0.094*sin(3.14159*u),stick);
+        var floor_z=heights(xy).x;
+        if region.shore.w>0.5 && margin(xy)>0. {
+            floor_z=bed_height(xy);
+        }
+        let p=vec3f(xy,floor_z+0.003+h*lift);
+        let n=normalize(vec3f(tangent*(0.47*side+rnd.y-0.35)+twig*(0.6-u),1.));
+        let tint=vec4f(fract(t.shape.y*0.74+rnd.z*0.52),t.shape.z,u,select(4.,5.,stick));
+        return View(frame.vp*vec4f(p/metre,1.),p,n,vec2f(side,0.),tint);
+    }
+    if kind==5 {
+        // A petiole and three heart-shaped leaflets share one moving
+        // attachment. Coarser index sets retain the first whole stem.
+        let stem=floor(id*0.25);
+        let part=id-stem*4.;
+        let yaw=t.shape.x*6.283185+stem*2.39996;
+        let fan=vec2f(cos(yaw),sin(yaw));
+        let height=h*(0.62+0.38*fract(t.shape.x*31.+stem*0.764));
+        let gust=sin(dot(q.xy,vec2f(2.4,1.3))-region.size.w*2.36);
+        let bend=t.state.xy+region.weather.xy*(0.033+0.014*gust);
+        let spread=(fan*(0.36+0.177*stem)+bend)*h;
+        let top=q+vec3f(spread,height*(1.-min(0.7,dot(bend,bend))));
+        let phi=yaw+part*2.0943951;
+        let shoot=vec2f(cos(phi),sin(phi));
+        let normal=vec2f(-shoot.y,shoot.x);
+        let blade=0.036+0.224*height;
+        let width=(0.074+1.94*u*(1.-u)*sqrt(u))*blade;
+        let ripple=0.061*side+0.07*gust;
+        let offset=vec3f(shoot*blade*u+normal*side*width,blade*(0.27*u-0.292*u*u+ripple*u));
+        var p=top+offset;
+        var n=normalize(vec3f(shoot*(0.62*u-0.25)+normal*(0.53*side+ripple),1.));
+        if part<0.5 {
+            p=mix(q,top,u)+vec3f(normal*side*0.0014+spread*(u*u-u)*0.46,0.);
+            n=vec3f(normal,0.);
+        }
+        if stem>2.5 {p=q;}
+        return View(frame.vp*vec4f(p/metre,1.),p,n,vec2f(side,0.),vec4f(t.shape.y+rnd.x*0.15,t.shape.z,u,6.));
+    }
     let broad=kind==1;
     let flower=kind==3;
     let grass_wind=region.weather.xy;
@@ -71,6 +125,30 @@ fn tuft_point(i:u32,j:u32)->View{
 @fragment fn grass_lit(i:View)->Lit{
     let view=normalize(frame.eye.xyz*metre-i.pos);
     let s=i.tint;
+    if s.w>5.5 {
+        let rib=1.-smoothstep(0.007,0.071,abs(i.uv.x));
+        let sectors=abs(sin((s.z-0.34*abs(i.uv.x))*19.));
+        let pigment=mix(vec3f(0.037,0.081,0.013),vec3f(0.137,0.189,0.049),s.x)
+            *(0.81+0.19*sectors+0.271*rib);
+        let n=normalize(i.n);
+        let visibility=forest_light(i.pos,n,0.21);
+        let reflected=shade_floor(i.pos,n,pigment,0.88,0.49,visibility,0.92);
+        let transmit=pigment*direct_sun(i.pos)*(0.368+0.28*max(0.,-dot(n,frame.sun.xyz)))*visibility;
+        return finish(i.pos,select(reflected+transmit,0.5+0.5*n,frame.flags.x==2u));
+    }
+    if s.w>3.5 {
+        let wood=s.w>4.5;
+        let speck=noise(i.pos.xy*148.);
+        let dust=noise(i.pos.xy*38.);
+        let dry=mix(vec3f(0.052,0.023,0.009),vec3f(0.274,0.151,0.052),s.x*s.x);
+        let vein=1.-smoothstep(0.,0.079,abs(i.uv.x));
+        let pigment=select(dry,vec3f(0.119,0.075,0.041),wood)
+            *(0.38+0.42*dust+0.51*speck+0.34*vein)*(1.-0.45*max(region.weather.z,s.y));
+        let n=normalize(i.n);
+        let visibility=forest_light(i.pos,n,0.13);
+        let reflected=shade_floor(i.pos,n,pigment,0.81,0.84,visibility,0.83);
+        return finish(i.pos,select(reflected,0.5+0.5*n,frame.flags.x==2u));
+    }
     let leafy=s.w>0.5&&s.w<1.5;
     let u=s.z;
     let pigment_mix=clamp(s.x,0.,1.);
@@ -91,7 +169,7 @@ fn tuft_point(i:u32,j:u32)->View{
         let x=abs(i.uv.x);
         let rib=1.-smoothstep(0.061,0.22,x);
         let fibre=sin(21.*x+0.29*sin(12.*u));
-        pigment*=(0.69+0.27*u+0.14*rib+0.083*fibre)*vec3f(0.926,0.991,1.114);
+        pigment*=(0.69+0.27*u+0.14*rib+0.083*fibre)*vec3f(0.834,0.868,1.047);
     }
     let self_ao=select(0.108+0.963*u,1.,twig);
     let cover_here=textureSampleLevel(cover,lin,map_uv(i.pos.xy),0.).r;
@@ -103,7 +181,7 @@ fn tuft_point(i:u32,j:u32)->View{
     let wrap=0.111+0.361*max(0.,dot(n,l))+0.083*abs(dot(n,l))+0.269*through;
     let gloss=pow(max(0.,dot(n,h)),41.)*select(0.041,0.086,leafy);
     let direct=shade*direct_sun(i.pos)*(pigment*wrap+gloss);
-    let ambient=pigment*vec3f(0.298,0.379,0.386)*day()*(1.-cover_here*0.47);
+    let ambient=pigment*vec3f(0.362,0.431,0.418)*day()*(1.-cover_here*0.47);
     let color=(direct+ambient)*self_ao*(1.-region.weather.z*0.24);
     return finish(i.pos,select(color,n*0.5+0.5,frame.flags.x==2u));
 }
@@ -203,11 +281,13 @@ fn sward_point(i:u32,j:u32)->View{
     let forward=max(0.,dot(-v,light));
     let back=0.16*max(0.,-nl)+0.349*pow(forward,5.)+0.088;
     let diffuse=base*(0.532*max(0.,nl)+back);
-    let gloss=pow(max(0.,dot(n,normalize(light+v))),28.)*select(0.031,0.058,broad);
+    let gloss=pow(max(0.,dot(n,normalize(light+v))),28.)*select(0.031,0.032,broad);
     let sun=direct_sun(i.pos)*(diffuse+gloss)*shade;
-    let sky=base*vec3f(0.31,0.387,0.43)*day()*(1.-canopy*0.39);
+    let sky=base*vec3f(0.385,0.443,0.453)*day()*(1.-canopy*0.39);
     let soft=(0.747+0.491*fresh)*vec3f(0.044,0.077,0.013)
         *(direct_sun(i.pos)*shade*0.481+vec3f(0.352,0.419,0.454)*day());
-    let col=mix((sun+sky)*occlusion,soft,far*0.818);
+    let bounce=canopy*day()*base*vec3f(0.27,0.296,0.199);
+    let col=mix((sun+sky+bounce)*occlusion,soft,far*0.818)
+        *select(vec3f(0.981,0.949,0.92),vec3f(1.),flowers||broad);
     return finish(i.pos,select(col,n*0.5+0.5,frame.flags.x==2u));
 }

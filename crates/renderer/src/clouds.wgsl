@@ -4,7 +4,7 @@
 @group(0) @binding(32) var daylight_map:texture_2d<f32>;
 const light_span=14336.;
 fn cloud_base()->f32{return 988.-416.*region.climate.w;}
-fn cloud_height()->f32{return 710.+510.*region.climate.w;}
+fn cloud_height()->f32{return 504.+716.*region.climate.w;}
 fn billows(p:vec3f)->vec4f{
     return textureSampleLevel(cloud_noise,aniso,p,0.);
 }
@@ -14,7 +14,7 @@ fn wind_shear(p:vec3f,h:f32)->vec3f{
     let lean=vec2f(127.,54.)*h*h;
     let seed=region.windfield.z;
     let q=vec3f(p.xy-offset-lean,p.z-t*0.84);
-    return q/vec3f(6710.,6940.,6090.)+vec3f(0.13,0.44,0.309)+seed*vec3f(0.833,0.432,0.131);
+    return q/vec3f(4660.,3980.,3540.)+vec3f(0.13,0.44,0.309)+seed*vec3f(0.833,0.432,0.131);
 }
 // A regional envelope, convective cells, smaller lobes advected upward,
 // and a flat condensation level with rounded tops of varying height.
@@ -22,13 +22,13 @@ fn vapour(q:vec3f,h:f32)->f32{
     let front=billows(vec3f(q.xy*0.381,0.125)).r;
     let column=billows(q+vec3f(0.081,0.091,0.094));
     let roll=billows(q*2.49+vec3f(0.39,0.136,-region.size.w*0.00059));
-    let bank=column.x*0.946+column.y*0.208+roll.y*0.214+front*0.251;
+    let bank=column.x*0.912+column.y*0.27+roll.y*0.187+front*0.251;
     let wet=region.climate.w;
     let skirt=h+(column.b-0.5)*(0.054+wet*0.126)+(roll.a-0.5)*0.043;
     let head=max(0.,h-0.193-0.092*wet);
-    let shape=head*head*(0.938-0.511*wet)+(1.-smoothstep(0.026,0.129,skirt))*0.592;
-    let density=bank-0.938+wet*0.452-shape;
-    return clamp(density*4.85,0.,1.142)*smoothstep(0.,0.046,h)*(1.-smoothstep(0.891,1.,h));
+    let shape=head*head*(1.235-0.808*wet)+(1.-smoothstep(0.026,0.129,skirt))*0.592;
+    let density=bank-0.957+wet*0.48-shape;
+    return clamp(density*4.33,0.,1.142)*smoothstep(0.,0.046,h)*(1.-smoothstep(0.891,1.,h));
 }
 fn breaks(q:vec3f,d:f32)->f32{
     let rip=billows(q*6.43+vec3f(0.1,0.,-region.size.w*0.00189));
@@ -60,7 +60,7 @@ fn direct_sun(p:vec3f)->vec3f{
     let optical=sun_thickness(uv,h);
     let t=max(abs(uv.x-0.5),abs(uv.y-0.5));
     let shadow=mix(exp(-0.0134*optical),0.73*(1.-region.climate.w),smoothstep(0.476,0.499,t));
-    let daylight_at=mix(0.076,1.,shadow)*(1.-0.33*region.climate.x);
+    let daylight_at=mix(0.282-0.21*region.climate.w,1.,shadow)*(1.-0.33*region.climate.x);
     return sunlight()*mix(1.,daylight_at,f32(frame.flags.y));
 }
 // Wind-stretched ice crystals above the low clouds. The distortion varies
@@ -68,16 +68,19 @@ fn direct_sun(p:vec3f)->vec3f{
 fn cirrus(rd:vec3f,clear:vec3f)->vec3f{
     if rd.z<=0.024 {return clear;}
     let eye=frame.eye.xyz*metre;
-    let plane=(eye.xy+rd.xy*(5150.-eye.z)/rd.z-region.windfield.xy*4.51)*0.0001;
+    // Intersect a curved high layer so wisps near the horizon do not
+    // converge into radial bands. Coordinates remain anchored to the sky.
+    let vertical=sqrt(rd.z*rd.z+0.095);
+    let plane=(eye.xy+rd.xy*(5150.-eye.z)/vertical-region.windfield.xy*4.51)*0.00011;
     let streak=vec2f(plane.x+plane.y*0.523,plane.y-plane.x*0.523);
     let wide=billows(vec3f(streak*0.106,0.25));
-    let shear=billows(vec3f(streak*vec2f(0.048,0.316),0.447));
-    let shape=streak*vec2f(0.159,1.103)+wide.xz*0.191+shear.zx*0.075;
+    let shear=billows(vec3f(streak*vec2f(0.087,0.316),0.447));
+    let shape=streak*vec2f(0.231,0.812)+wide.xz*0.243+shear.zx*0.137;
     let layer=billows(vec3f(shape,0.63));
     let curl=billows(vec3f(shape*vec2f(3.124,2.369)+0.121*layer.xy,0.831));
     let wisp=smoothstep(0.348,0.741,layer.x*0.51+layer.z*0.12+curl.z*0.19+shear.x*0.18);
     let coverage=smoothstep(0.038,0.157,rd.z)*(1.-smoothstep(0.51,0.88,rd.z))*smoothstep(0.184,0.763,wide.r);
-    return mix(clear,vec3f(0.76,0.811,0.917)*daylight(),0.221*coverage*wisp*(1.-region.climate.w));
+    return mix(clear,vec3f(0.76,0.811,0.917)*daylight(),0.132*coverage*wisp*(1.-region.climate.w));
 }
 fn cloud_light(p:vec3f,h:f32)->f32{
     let uv=cloud_uv(p);
@@ -115,14 +118,14 @@ fn cloud_sky(rd:vec3f,pixel:vec2f)->vec3f{
     let a=max(0.,min(entry,exit_sky));
     let b=min(27900.,max(entry,exit_sky));
     if a>=b{return sky;}
-    let steps=i32(clamp(31.+(b-a)*0.0061,33.,68.));
+    let steps=i32(clamp(38.+(b-a)*0.0071,40.,76.));
     let stride=(b-a)/f32(steps);
     var trans=1.;
     var radiance=vec3f(0.);
     let wet=region.climate.w;
     let storm=region.climate.z;
     let phase=0.254+0.135*pow(forward,4.)+0.388*pow(forward,31.)+1.14*pow(forward,191.);
-    let jitter=0.097+0.806*fract(52.982*fract(dot(floor(pixel),vec2f(0.06711056,0.00583715))));
+    let jitter=0.327+0.345*fract(52.982*fract(dot(floor(pixel),vec2f(0.06711056,0.00583715))));
     for(var i=0;i<steps;i++){
         let t=a+(f32(i)+jitter)*stride;
         let p=eye+rd*t;
@@ -134,15 +137,15 @@ fn cloud_sky(rd:vec3f,pixel:vec2f)->vec3f{
         if density<0.004 {continue;}
         let opacity=1.-exp(-density*stride*0.0146);
         let thickness=cloud_light(p,h);
-        let direct=exp(-0.017*thickness);
-        let scatter=exp(-0.00274*thickness);
-        let bounce=mix(vec3f(0.155,0.191,0.262),vec3f(0.51,0.576,0.671),h+0.27*scatter);
+        let direct=exp(-0.024*thickness);
+        let scatter=exp(-0.00431*thickness);
+        let bounce=mix(vec3f(0.073,0.104,0.178),vec3f(0.51,0.576,0.671),h+0.27*scatter);
         let powder=1.-exp(-3.74*density);
         let inner=bounce*daylight()*(0.917+0.248*scatter)*(1.-0.392*storm);
-        let lateral=(0.128*scatter+phase*direct)*(0.819+0.435*powder);
+        let lateral=(0.056*scatter+phase*direct*0.796)*(0.819+0.435*powder);
         let flash=region.windfield.w*(0.51+3.1*exp(-length(p.xy-region.bolt.xy)*0.0021));
         let lighting=inner+sunlight()*lateral+vec3f(0.697,0.766,1.)*flash;
-        let airspace=1.-exp(-t*(0.000126+wet*0.00013));
+        let airspace=1.-exp(-t*(0.000111+wet*0.00013));
         radiance+=trans*opacity*mix(lighting,atmosphere_color,airspace*0.924);
         trans*=1.-opacity;
         if trans<0.009 {break;}

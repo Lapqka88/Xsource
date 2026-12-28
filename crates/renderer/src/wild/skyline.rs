@@ -36,7 +36,14 @@ impl Skyline {
                     let a = w.at(p);
                     (a.h.max(a.water), a.canopy)
                 } else {
-                    c.horizon(p, gap)
+                    let (h, cover) = c.horizon(p, gap);
+                    // Continue canopy height outside the last playable tile.
+                    // Ramp up over the first rings: do not lift the seam,
+                    // marshes or sea. These summits have no collision bodies.
+                    let fringe = (gap / 47.).min(1.) * ((h - 1.9) / 8.).clamp(0., 1.);
+                    let woods = (cover * c.density).clamp(0., 1.);
+                    let crown = (woods * 2.45).min(1.);
+                    (h + (10. + 5.2 * woods) * fringe * crown, woods)
                 };
                 // The heightfield uses independent tile LOD. Seal any gaps
                 // where a 2 m detail sample meets the 12 m outer rim.

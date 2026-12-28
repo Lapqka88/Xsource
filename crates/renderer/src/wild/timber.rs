@@ -217,12 +217,12 @@ impl Grow<'_> {
         let width = if self.family == 2 {
             0.411
         } else {
-            0.52 + 0.12 * (turn * 2.7).sin()
+            0.422 + 0.103 * (turn * 2.7).sin()
         };
         let weight = if self.family == 2 {
             0.087
         } else {
-            0.182 + 0.06 * (turn * 2.7).sin()
+            0.242 + 0.084 * (turn * 2.7).sin()
         };
         let half = lateral * len * width;
         let folds = if self.family == 2 && self.lod != 0 {
@@ -322,7 +322,15 @@ impl Grow<'_> {
                     (0.952 - start.z / self.span.z).max(0.) * 0.68,
                 )
             };
-            let mid = start + (dir * branch_span * scale).extend(offset * self.span.z);
+            // Pull the uppermost twigs inwards instead of shearing all
+            // shoots off on the same horizontal plane.
+            let headroom = (1. - start.z / self.span.z).max(0.);
+            let taper = if needle {
+                1.
+            } else {
+                0.47 + 0.53 * (headroom * 4.8).min(1.)
+            };
+            let mid = start + (dir * branch_span * scale * taper).extend(offset * self.span.z);
             let end = start.lerp(mid, 1.24) + Vec3::Z * (0.27 * r(i + 140));
             if self.lod == 0 && !needle {
                 let rad = a.radius * 0.428;
@@ -363,7 +371,7 @@ impl Grow<'_> {
                     g(13) * 1.95 - 0.76
                 };
                 if arm[4].at.z > 0.83 {
-                    pitch = pitch.min(0.426);
+                    pitch = pitch.min(0.081 + 0.63 * g(45));
                 }
                 let aim = (angle * pitch.cos()).extend(pitch.sin());
                 let length = if needle {
@@ -371,7 +379,7 @@ impl Grow<'_> {
                 } else if birch {
                     [0.693, 0.84, 1.21][self.lod]
                 } else {
-                    [0.952, 1.081, 1.42][self.lod]
+                    [0.892, 1.013, 1.267][self.lod]
                 };
                 let reach = length
                     * (0.743 + 0.37 * g(15))
@@ -381,6 +389,7 @@ impl Grow<'_> {
                         1.
                     };
                 let pos = start.lerp(end, f2);
+                let reach = reach * if needle { 1. } else { 0.68 + 0.32 * taper };
                 let layer = self.family * 4
                     + if needle {
                         (g(17) * 4.) as u32
@@ -451,7 +460,7 @@ pub(super) fn grow(
         for i in 0..fingers {
             let dir = Vec2::from_angle((TAU / fingers as f32) * i as f32 + 0.81 * r(i + 36));
             let growth = (0.53 + 0.47 * r(i + 125)) * if family == 1 { 0.65 } else { 1. };
-            let length = 0.157 + 0.161 * r(88 + i);
+            let length = 0.204 + 0.223 * r(88 + i);
             let mid = Vec2::from_angle(0.45 * (r(112 + i) - 0.5)).rotate(dir);
             let start = girth / width;
             let root = [
@@ -464,11 +473,11 @@ pub(super) fn grow(
                     radius: 0.55 * growth,
                 },
                 Joint {
-                    at: (mid * length * 0.52).extend(-0.0007),
+                    at: (mid * length * 0.52).extend(0.0009),
                     radius: 0.303 * growth,
                 },
                 Joint {
-                    at: (mid * length * 0.88).extend(-0.0014),
+                    at: (mid * length * 0.88).extend(-0.0006),
                     radius: 0.158 * growth,
                 },
                 Joint {

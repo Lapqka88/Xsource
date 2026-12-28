@@ -13,6 +13,42 @@ pub struct Tuft {
     pub kind: u8,
 }
 impl Landscape {
+    /// Loose leaves collect in sheltered drifts. One root describes a
+    /// small litter fan with an occasional fallen twig, in world metres.
+    pub fn litter(&self, x: i32, y: i32, mut emit: impl FnMut(Tuft)) {
+        let c = self.config;
+        let corner = Vec2::new(x as f32, y as f32) * 4.;
+        let base = hash(c.seed ^ 0x561ba, x, y);
+        for k in 0..118 {
+            let f = |j| unit(hash(base, k, j));
+            let p = corner + Vec2::new(f(1), f(2)) * 4.;
+            if p.abs().max_element() >= self.extent() {
+                continue;
+            }
+            let a = self.at(p);
+            if a.canopy < 0.11
+                || a.h < a.water + 0.072
+                || a.snow > 0.25
+                || a.rock > 0.67
+                || (!c.legacy() && c.path_offset(p) < 0.47)
+            {
+                continue;
+            }
+            let drift = noise(c.seed ^ 0x3e2f, p * 0.46) + noise(c.seed ^ 0x3a77, p * 1.24) * 0.32;
+            let density = smooth(0.11, 0.7, a.canopy) * (0.13 + 0.837 * smooth(-0.49, 0.58, drift));
+            if f(3) < density {
+                emit(Tuft {
+                    root: p.extend(a.h),
+                    height: 0.073 + f(4) * 0.111,
+                    shade: a.wet,
+                    seed: f(5),
+                    color: f(6),
+                    kind: 4,
+                });
+            }
+        }
+    }
+
     /// 4 × 4 m patch. The same candidate grid covers rushes on the wet bank,
     /// meadow grasses, flowering herbs and broad rosettes under a canopy.
     pub fn tufts(&self, x: i32, y: i32, mut emit: impl FnMut(Tuft)) {
@@ -42,7 +78,7 @@ impl Landscape {
             let open = 1. - forest;
             let moisture = smooth(-0.08, 0.14, dh);
             let sparse =
-                (0.77 + 0.48 * density) * open + (0.045 + 0.39 * density * density) * forest;
+                (0.77 + 0.48 * density) * open + (0.081 + 0.72 * density * density) * forest;
             let cover = (sparse + bank * 0.42)
                 * (1. - a.rock)
                 * (1. - a.snow)
@@ -58,12 +94,15 @@ impl Landscape {
             let broad = forest * (1. - 0.74 * bank);
             let blossoming =
                 smooth(-0.02, 0.64, noise(id ^ 29, p * 0.226) + 0.194 * fine) * open * moisture;
-            let (kind, h) = if f(5) < 0.079 * blossoming {
+            let wood_sorrel = f(13) < 0.87 * broad * smooth(-0.43, 0.24, patch + 0.23 * fine);
+            let (kind, h) = if wood_sorrel {
+                (5, 0.093 + 0.136 * f(15))
+            } else if f(5) < 0.121 * blossoming {
                 (3, height * 1.083 + 0.072)
             } else if bank > 0.6 && f(5) < 0.63 * bank {
                 (2, height * (0.879 + 0.72 * density))
             } else if f(6) < 0.76 * broad + 0.081 * bank + 0.084 * open * density {
-                (1, 0.083 + 0.188 * density + 0.15 * f(7))
+                (1, 0.063 + 0.135 * density + 0.149 * f(7))
             } else {
                 (0, height * (0.363 + 0.637 * open + bank * 0.123))
             };

@@ -33,7 +33,12 @@ fn casting(i:u32,j:u32,k:u32)->Caster{
         else if id<19 && textureDimensions(paint).x>1u{a=textureSampleGrad(paint,lin,i.uv,id,dx,dy).a;}
         else if id>=19 && id<43 && textureDimensions(large_color).x>1u{a=textureSampleGrad(large_color,lin,i.uv,id-19,dx,dy).a;}
         else if id>=43 && textureDimensions(small_color).x>1u{a=textureSampleGrad(small_color,lin,i.uv,id-43,dx,dy).a;}
-        if a<select(0.376,0.591,id>=1024 && leaf<0){discard;}
+        // Resolved leaf gaps transmit direct sun. A partially covered
+        // texel in a minified spray represents porous leaf clusters.
+        let footprint=max(length(dx),length(dy));
+        let thin=smoothstep(0.009,0.046,footprint);
+        let coverage=select(0.422,0.586+0.122*thin,id>=1024 && leaf<0);
+        if a<coverage {discard;}
     }
 }
 @vertex fn wild_shadow_earth0(@builtin(vertex_index)i:u32,@builtin(instance_index)j:u32)->@builtin(position) vec4f{

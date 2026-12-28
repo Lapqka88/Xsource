@@ -198,7 +198,8 @@ impl Session {
                         Some(Layout::Valley1) => wild::Layout::Original,
                         Some(Layout::Valley2) => wild::Layout::Lowlands,
                         Some(Layout::Valley3) => wild::Layout::Highlands,
-                        Some(Layout::Valley4) | None => wild::Layout::Woodland,
+                        Some(Layout::Valley4) => wild::Layout::Woodland,
+                        Some(Layout::Valley5) | None => wild::Layout::Glades,
                     },
                 };
                 let start = o

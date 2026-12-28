@@ -4,6 +4,17 @@ use super::{Landscape, Object, Species, TILE, hash, relief::noise, smooth, unit}
 use crate::Vec2;
 
 impl Landscape {
+    fn blocks_start(&self, p: Vec2, width: f32, kind: Species, legacy_gap: f32) -> bool {
+        let gap = if self.config.glades() && kind == Species::Shrub {
+            3.65
+        } else {
+            legacy_gap
+        };
+        self.clearings
+            .iter()
+            .any(|q| q.distance_squared(p) < (width + gap).powi(2))
+    }
+
     pub(super) fn margin(&self, tile: usize, emit: &mut impl FnMut(Object)) {
         let corner = self.tiles[tile].center - Vec2::splat(TILE as f32 * 0.5);
         let seed = self.config.seed;
@@ -84,10 +95,7 @@ impl Landscape {
                 radius.max(width)
             };
             if (kind != Species::Pebble && path < 0.77 + clearance)
-                || self
-                    .clearings
-                    .iter()
-                    .any(|q| q.distance_squared(p) < (clearance + 0.91).powi(2))
+                || self.blocks_start(p, clearance, kind, 0.91)
             {
                 continue;
             }
@@ -147,7 +155,12 @@ impl Landscape {
                     continue;
                 }
                 let axis = Vec2::from_angle(std::f32::consts::TAU * r(4));
-                let mature = 1.17 + 1.93 * r(5) + 0.87 * edge;
+                let mut mature = 1.17 + 1.93 * r(5) + 0.87 * edge;
+                if c.glades() {
+                    // Open-grown shrubs fan out along the hedgerow. Inside
+                    // the wood most remain beneath the lower canopy.
+                    mature *= 0.92 - 0.33 * smooth(0.42, 0.92, stand.canopy);
+                }
                 let count = 3 + (r(6) * 4.) as i32;
                 for k in 0..count {
                     let f = |i| unit(hash(key, k + 64, i));
@@ -168,10 +181,7 @@ impl Landscape {
                         || a.snow > 0.119
                         || c.path_offset(p) < width + 0.89
                         || self.normal(p).z < 0.664
-                        || self
-                            .clearings
-                            .iter()
-                            .any(|q| q.distance_squared(p) < (width + 1.58).powi(2))
+                        || self.blocks_start(p, width, Species::Shrub, 1.58)
                         || self.tile_ids(p, 1.8).any(|i| {
                             self.trees_in(i).iter().any(|t| {
                                 t.pos.truncate().distance_squared(p)
@@ -252,10 +262,7 @@ impl Landscape {
                     if a.h - a.water < 0.24
                         || a.canopy > 0.75
                         || self.normal(p).z < 0.73
-                        || self
-                            .clearings
-                            .iter()
-                            .any(|q| q.distance_squared(p) < (h * 0.54 + 0.91).powi(2))
+                        || self.blocks_start(p, h * 0.54, Species::Shrub, 0.91)
                         || self.tile_ids(p, 1.52).any(|k| {
                             self.trees_in(k).iter().any(|t| {
                                 t.pos.truncate().distance_squared(p)

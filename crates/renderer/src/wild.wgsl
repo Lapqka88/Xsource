@@ -27,8 +27,8 @@ fn day()->f32{
 fn air(v:vec3f)->vec3f{
     let l=max(0.,dot(v,frame.sun.xyz));
     let clear=smoothstep(-0.08,0.44,frame.sun.z);
-    let horizon=mix(vec3f(1.37,0.536,0.146),vec3f(0.532,0.708,0.976),clear);
-    let cap=mix(vec3f(0.071,0.082,0.182),vec3f(0.037,0.116,0.306),clear);
+    let horizon=mix(vec3f(1.37,0.536,0.146),vec3f(0.703,0.787,0.928),clear);
+    let cap=mix(vec3f(0.071,0.082,0.182),vec3f(0.082,0.181,0.362),clear);
     let gradient=mix(cap,horizon,exp(-6.34*max(v.z,0.)));
     let glare=(0.019*pow(l,5.)+0.071*pow(l,18.)+0.219*pow(l,144.));
     let storm=region.climate.z;
@@ -52,8 +52,8 @@ fn atmosphere_at(p:vec3f,col:vec3f)->vec3f{
     let rain=region.climate.y;
     let storm=region.climate.z;
     let h=0.603+0.48*haze_column(eye.z,p.z,0.0069);
-    let haze=mix(vec3f(0.133,0.217,0.352),vec3f(0.484,0.585,0.726),0.72*pow(l,6.)+0.32*smoothstep(613.,3915.,dist));
-    var optical=vec3f(0.000286,0.00035,0.000421)*h*dist;
+    let haze=mix(vec3f(0.122,0.197,0.275),vec3f(0.484,0.585,0.726),0.72*pow(l,6.)+0.32*smoothstep(613.,3915.,dist));
+    var optical=vec3f(0.000213,0.00026,0.000322)*h*dist;
     var scatter=haze*daylight();
     if mist+rain>0.001 {
         let q=(mix(eye.xy,p.xy,0.59)-region.windfield.xy)*0.0039;
@@ -82,11 +82,12 @@ fn atmosphere_at(p:vec3f,col:vec3f)->vec3f{
             lit+=textureSampleCompareLevel(cascade_depth,cascade_test,uv,1,clip.z-0.000034);
         }
         let length_in_air=(lit/8.)*reach;
-        let volume=(0.00126+mist*0.0024)*length_in_air*region.sky.z;
-        aerial=direct_sun(eye)*vec3f(0.854,0.971,0.723)*volume*(0.217+0.693*pow(l,6.));
+        let volume=(0.00103+mist*0.0024)*length_in_air*region.sky.z;
+        aerial=direct_sun(eye)*vec3f(0.748,0.94,1.021)*volume*(0.283+0.664*pow(l,6.));
     }
-    let indirect=mix(vec3f(1.),vec3f(1.69,1.788,1.552),region.sky.z*daylight());
-    return mix(col*indirect+aerial,scatter,1.-exp(-optical));
+    // Under-canopy exposure must not multiply every object as the eye
+    // crosses a stand boundary. Only the optical path depends on the eye.
+    return mix(col+aerial,scatter,1.-exp(-optical));
 }
 struct View{
     @builtin(position) clip:vec4f,
@@ -219,16 +220,36 @@ fn ground_vertex(index:u32,id:u32,water:bool)->View{
     let p=i.pos;
     let n=normalize(i.n);
     let family=noise(p.xy*0.0031);
-    let hill=noise(p.xy*0.037+family);
-    let twig=noise(p.xy*0.143+hill*0.36);
-    let crowns=smoothstep(0.239,0.697,i.tint.x+0.29*(hill-0.45)+0.29*(twig-0.5));
+    let hill=noise(p.xy*0.026+family);
+    let twig=noise(p.xy*0.207+hill*0.36);
     let sun=frame.sun.xyz;
-    let turf=mix(vec3f(0.073,0.119,0.021),vec3f(0.139,0.202,0.026),family);
-    let tree=mix(vec3f(0.014,0.032,0.008),vec3f(0.035,0.062,0.026),hill);
-    let cover=mix(turf,tree,crowns);
-    let rough=(0.51+0.814*twig+0.185*hill);
-    let radiance=cover*rough*(vec3f(0.203,0.279,0.354)*day()
-        +direct_sun(p)*max(0.,dot(n,sun)+0.18*(twig-0.54))*0.56);
+    let turf=mix(vec3f(0.047,0.082,0.013),vec3f(0.117,0.168,0.024),family);
+    let tree=mix(vec3f(0.011,0.023,0.009),vec3f(0.033,0.051,0.021),hill);
+    // Outside the simulation, shade the tops of irregularly spaced
+    // crowns instead of drawing dark dots on a single hillside normal.
+    // The four centres around this point compete by projected height.
+    let cell=p.xy*0.141+0.64*family;
+    let corner=floor(cell);
+    var top=-1.;
+    var offset=vec2f(0.);
+    for(var k=0;k<4;k++){
+        let at=corner+vec2f(f32(k&1),f32(k>>1));
+        let shift=vec2f(hash(at),hash(at+vec2f(4.708,31.942)))-0.5;
+        let delta=cell-at-shift*0.68;
+        let height=0.87+0.29*shift.x-1.42*dot(delta,delta);
+        if height>top {top=height;offset=delta;}
+    }
+    let footprint=max(length(dpdx(p)),length(dpdy(p)));
+    let resolve=1.-smoothstep(3.,16.,footprint);
+    let fullness=mix(0.61,clamp(top+0.34*(twig-0.5),0.,1.),resolve);
+    let crowns=smoothstep(0.064,0.403,i.tint.x*(0.74+0.56*hill+0.61*(fullness-0.5)));
+    let cap=normalize(n+vec3f(offset*1.72*resolve,0.23));
+    let branch=max(0.,dot(cap,sun)+0.31*resolve*(twig-0.54));
+    let ground=max(0.,dot(n,sun));
+    let woods=tree*(0.38+0.97*fullness)*(0.64+0.69*twig);
+    let cover=mix(turf*(0.91+0.19*hill),woods,crowns);
+    let radiance=cover*(vec3f(0.203,0.279,0.354)*day()
+        +direct_sun(p)*mix(ground,branch,crowns)*0.56);
     let sea=vec3f(0.042,0.124,0.178)*day();
     return finish(p,mix(sea,radiance,smoothstep(0.03,1.9,p.z)));
 }
@@ -347,7 +368,7 @@ fn hill_light(p:vec3f,far:f32)->f32{
     // Connected turf covers the shoulder. Only fractured scarps and
     // exposed ledges reveal rock. Break up both the contour and UVs.
     let cliff=1.-smoothstep(0.487,0.693,n.z+(fleck-0.5)*0.13);
-    let rock=max(smoothstep(0.48,0.848,b.b+0.26*(fleck-0.5)),cliff);
+    let rock=max(smoothstep(0.537,0.91,b.b+0.35*(fleck-0.5)+0.16*(gravel-0.5)),cliff);
     let stand=b.x*0.68+canopy*0.32;
     let gaps=noise(p.xy*0.175+vec2f(3.21,6.37))*0.56+noise(p.xy*0.619)*0.44;
     let mantle=stand+0.482*(gaps-0.5)+0.241*(fleck-0.5);
@@ -425,12 +446,12 @@ fn hill_light(p:vec3f,far:f32)->f32{
             mask=fade_rock;
             tint=vec3f(0.612,0.751,0.91)*(0.57+0.75*stand_tone);
         } else if fade_soil>0.004 {
-            turf=topsoil(24,0.51,soil_uv,du,dv);
-            other=topsoil(23,0.47,soil_uv,du,dv);
-            w=smoothstep(0.246,0.726,coarse);
+            turf=topsoil(1,0.522,soil_uv,du,dv);
+            other=topsoil(23,0.347,soil_uv,du,dv);
+            w=smoothstep(0.38,0.71,coarse+0.38*(gravel-0.5));
             mask=fade_soil;
-            let humus=mix(vec3f(0.527,0.586,0.535),vec3f(0.993,1.061,0.931),coarse);
-            tint=humus*mix(vec3f(1.),vec3f(0.416,0.947,0.49),smoothstep(0.39,0.76,gaps+0.37*(gravel-0.5)));
+            let humus=mix(vec3f(0.517,0.606,0.671),vec3f(0.905,0.982,1.069),coarse);
+            tint=humus*mix(vec3f(1.),vec3f(0.574,0.87,0.55),smoothstep(0.52,0.85,gaps+0.37*(gravel-0.5)));
         }
         let mixh=w+(other.h-turf.h)*clamp(2.4*w*(1.-w),0.,1.);
         let rock_fine=blend_ground(turf,other,clamp(mixh,0.,1.));
@@ -438,6 +459,11 @@ fn hill_light(p:vec3f,far:f32)->f32{
         let cover_mask=clamp(mask+level*mask*(1.-mask)*1.6,0.,1.)*(1.-sand)*(1.-frost);
         let base=rock_fine.albedo;
         let ground_grow=meadow*(1.-cover_mask);
+        // Keep local leaf veins and pores through the transition between
+        // moss and humus. Height contrast breaks up the flat blend.
+        let seams=1.-abs(2.*w-1.);
+        let litter_mix=fade_soil*mask*(1.-sand)*(1.-frost);
+        tint*=max(0.32,1.+litter_mix*(0.937*(rock_fine.h-0.5)+0.46*(gravel-0.5)-0.107*seams));
         let grass_glint=clamp(0.612+base.g*2.091+0.157*rock_fine.h,0.53,1.536);
         col=mix(col*mix(1.,grass_glint,ground_grow*0.83),base*tint,cover_mask);
         let micro_relief=max(cover_mask,ground_grow*0.619);
@@ -514,8 +540,10 @@ fn hill_light(p:vec3f,far:f32)->f32{
     var rad=shade_floor(p,detail,col,ao,mix(grit,0.19,min(1.,film*0.84+wet*0.16)),light,occl);
     // Indirect sky in the gaps, plus light transmitted through the upper
     // canopy. Preserve shadow contrast and the dark core of distant stands.
-    let gap_light=(0.23+0.698*gaps)*(1.-light)*day()*smoothstep(0.19,0.78,stand);
-    rad+=col*vec3f(0.328,0.383,0.241)*gap_light*(1.-distant_wood)*ao;
+    let gap_light=(0.121+0.471*gaps)*(1.-light)*day()*smoothstep(0.19,0.78,stand);
+    let understory=smoothstep(0.16,0.83,stand)*(1.-distant_wood)*(1.-track);
+    rad+=col*vec3f(0.526,0.594,0.489)*gap_light*(1.-distant_wood)*ao;
+    rad+=col*understory*(light*direct_sun(p)*1.19+day()*vec3f(0.164,0.17,0.112))*ao;
     // Sub-pixel grass should shade like the surrounding blades. Keep
     // deformed sand, streambed and rocky outcrops in the dielectric path.
     let carpet=select(meadow*(1.-track)*(1.-creek),0.,layer>0u);
@@ -541,8 +569,8 @@ fn hill_light(p:vec3f,far:f32)->f32{
 // Linear reflectance is a property of the tree and species. Sample it
 // identically for an individual blade, grouped shoot and relief atlas.
 fn canopy_base(family:i32,seed:f32)->vec3f{
-    let leaf=array<vec3f,4>(vec3f(0.038,0.071,0.021),vec3f(0.054,0.089,0.028),vec3f(0.026,0.049,0.029),vec3f(0.031,0.049,0.028))[family];
-    let tone=mix(vec3f(0.76,0.81,0.96),vec3f(1.23,1.14,0.96),seed);
+    let leaf=array<vec3f,4>(vec3f(0.031,0.054,0.019),vec3f(0.051,0.078,0.033),vec3f(0.026,0.049,0.029),vec3f(0.031,0.049,0.028))[family];
+    let tone=mix(vec3f(0.706,0.782,0.902),vec3f(1.28,1.184,0.92),seed);
     return leaf*tone;
 }
 fn canopy_light(p:vec3f,view:vec3f,n:vec3f,macro_n:vec3f,albedo:vec3f,h:f32,shelter:f32,visibility:f32,wet:f32)->vec3f{
@@ -551,12 +579,13 @@ fn canopy_light(p:vec3f,view:vec3f,n:vec3f,macro_n:vec3f,albedo:vec3f,h:f32,shel
     let forward=max(0.,dot(-l,view));
     let exposed=visibility*(0.175+0.825*shelter);
     let canopy=mix(0.225,1.,smoothstep(0.11,0.814,h));
-    let sky=vec3f(0.225,0.31,0.409)*day()*(0.43+canopy*0.68)*(0.317+0.692*shelter);
-    let scatter=0.046+0.096*max(0.,dot(-n,l))+0.132*forward*forward;
+    let bounce=(1.-canopy)*vec3f(0.367,0.42,0.276)*day()*(0.49+0.61*shelter);
+    let sky=vec3f(0.225,0.31,0.409)*day()*(0.43+canopy*0.68)*(0.317+0.692*shelter)+bounce;
+    let scatter=0.054+0.112*max(0.,dot(-n,l))+0.174*forward*forward;
     let direct=direct_sun(p)*exposed;
     let sun=direct*(0.656*max(0.,nl)+scatter);
     let gloss=pow(max(0.,dot(n,normalize(l+view))),17.+wet*19.);
-    let shine=direct*(0.018+0.048*forward+0.039*wet)*gloss;
+    let shine=direct*(0.028+0.04*forward+0.044*wet)*gloss;
     return ((sky+sun)*albedo*(1.-wet*0.207)+shine)*(0.394+canopy*0.699);
 }
 fn crown_face(i:u32,j:u32,axis:vec3f)->View{
@@ -650,7 +679,7 @@ struct CrownLit{
     let silhouette=(i.uv-vec2f(0.5,0.364))*vec2f(2.55,-2.61);
     let macro_n=normalize(n*0.44+view*0.36+right*silhouette.x+up*silhouette.y);
     let fine=vec2f(grain,hash(floor(i.uv*171.)+i.tint.y*31.))-0.5;
-    let blade=normalize(n+0.98*(fine.x*right+fine.y*up));
+    let blade=normalize(n+1.13*(fine.x*right+fine.y*up));
     let height=0.98-i.uv.y;
     let albedo=mix(vec3f(0.058,0.033,0.017),canopy_base(family,i.tint.y),profile.b);
     let neighbourhood=textureSampleLevel(cover,lin,map_uv(point.xy+l.xy*4.2),0.);
@@ -658,8 +687,8 @@ struct CrownLit{
     let gap=smoothstep(-3.,8.,neighbourhood.g*36.-above);
     let toward=point+l*(0.064*i.tint.w+0.42)+macro_n*0.23;
     let transmission=landscape_light(toward,1.-gap*0.918);
-    let visible=(1.-0.46*gap)*(0.054+0.946*transmission);
-    let variation=mix(0.572,(0.079+1.357*c.z)*(0.483+1.046*grain),profile.b);
+    let visible=(1.-0.46*gap)*(0.068+0.932*transmission);
+    let variation=mix(0.572,(0.071+1.462*c.z)*(0.394+1.223*grain),profile.b);
     let col=canopy_light(point,view,blade,macro_n,albedo*variation,height+view.z*0.36,shelter,visible,region.weather.z);
     let shaded=finish(point,col);
     return CrownLit(shaded.color,shaded.motion,clamp(clip.z/clip.w,0.,1.));

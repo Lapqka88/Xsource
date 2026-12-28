@@ -184,6 +184,15 @@ impl Config {
             Landmark::Field => (along(ford.x + 279. * s, -81.), 95., -7., -11.),
             _ => return None,
         };
+        let (dir, pitch) = if self.glades() {
+            match mark {
+                Landmark::Meadow => (-38., -5.),
+                Landmark::Forest => (-7., 10.),
+                _ => (dir, pitch),
+            }
+        } else {
+            (dir, pitch)
+        };
         let mut best = (f32::NEG_INFINITY, Vec3::ZERO, dir);
         let count = if mark == Landmark::Trail { 38 } else { 162 };
         for i in 0..count {
@@ -278,6 +287,34 @@ impl Config {
                 }
                 _ => unreachable!(),
             };
+            if self.glades() && mark == Landmark::Forest {
+                // Prefer a walkable forest interior with a gap in the
+                // direction of incoming light, including part of its rim.
+                let sun = Vec2::from_angle(-68_f32.to_radians());
+                let gap = |d: f32, o: f32| self.opening(p + heading * d + left * o + sun * 12.7);
+                let shade = self.opening(p);
+                score += 1.38 * gap(3., -1.) + 0.835 * gap(8., 2.)
+                    - 0.76 * gap(12., -2.)
+                    - 0.94 * shade
+                    - 0.43 * self.opening(p + heading * 13.);
+            }
+            if self.glades() && mark == Landmark::Meadow {
+                // A meadow reads as open when light can reach the ground
+                // and the line of sight crosses more than one wooded ridge.
+                let skyline = |off: f32| {
+                    let mut high: f32 = -1.;
+                    for d in [124., 240., 420., 710., 950., 1370.] {
+                        let q = eye(d * s, off * d * s);
+                        high = high.max((q.h + q.canopy * 13. - a.h) / (d * s));
+                    }
+                    high
+                };
+                let middle = skyline(0.);
+                let sides = skyline(-0.57).max(skyline(0.57));
+                score -= 4.1 * (middle - 0.069).abs() + 2.87 * (sides - 0.155).abs();
+                score +=
+                    0.83 * eye(136. * s, -54. * s).canopy + 0.68 * eye(126. * s, 67. * s).canopy;
+            }
             score -= 2.54 * a.rock + a.snow * 4. + u * 0.38;
             if score > best.0 {
                 best = (score, p.extend(a.h + 0.07), yaw);

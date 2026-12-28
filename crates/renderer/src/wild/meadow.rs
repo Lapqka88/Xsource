@@ -114,20 +114,47 @@ impl Meadow {
                 let patch = self.patches.entry((x, y)).or_insert_with(|| {
                     let mut plants = Vec::new();
                     w.tufts(x, y, |a| plants.push(a));
+                    w.litter(x, y, |a| plants.push(a));
                     plants
                 });
                 for herb in patch.iter() {
                     let root = herb.root;
                     let delta = root - eye;
                     let d = delta.length();
-                    let fine = herb.kind == 3 || herb.kind == 1;
-                    let cutoff = if fine { 42. } else { 53. };
+                    if herb.kind == 4 {
+                        let fade = ((14. - d) / 5.).clamp(0., 1.);
+                        if fade < 0.1 || !inside(delta, 0.61) {
+                            continue;
+                        }
+                        let soil = state.and_then(|s| s.shore.as_deref());
+                        if let Some(s) = soil
+                            && s.contains(root.truncate())
+                            && s.ground.disturbed(s.local(root.truncate()))
+                        {
+                            continue;
+                        }
+                        self.slots[0].push(Stem {
+                            origin: root.extend(herb.height * fade).to_array(),
+                            shape: [herb.seed, herb.color, herb.shade, 4.],
+                            state: [0.; 4],
+                        });
+                        continue;
+                    }
+                    let fine = matches!(herb.kind, 1 | 3 | 5);
+                    let cutoff = if herb.kind == 5 {
+                        19.
+                    } else if fine {
+                        42.
+                    } else {
+                        53.
+                    };
                     if d > cutoff || !inside(delta, herb.height + 0.16) {
                         continue;
                     }
                     let choice = (herb.seed * 79.316).fract();
                     let shifted = d * (0.78 + 0.39 * choice);
-                    let level = usize::from(shifted > 8.5) + usize::from(shifted > 19.5);
+                    let level =
+                        usize::from(shifted > 8.5) + usize::from(shifted > 19.5 && herb.kind != 5);
                     let fade = ((cutoff - d) * 0.12).clamp(0., 1.);
                     let lod_drop = if fine {
                         ((d - 8.) * 0.022).clamp(0., 0.51)

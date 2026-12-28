@@ -55,6 +55,38 @@ impl Shrub<'_> {
         }
     }
 
+    // The outer buds carry individual blades, folded about the midrib.
+    // Leaves start on the same segment as the woody tip at the next LOD.
+    fn blade(&mut self, at: Vec3, offset: Vec3, roll: f32, layer: u32) {
+        let axis = offset.normalize_or_zero();
+        let lateral = axis.cross(Vec3::Z).normalize_or_zero();
+        let side = lateral * roll.cos() + axis.cross(lateral) * roll.sin();
+        let up = side.cross(axis);
+        let width = offset.length() * [0.27, 0.19, 0.39, 0.32][self.species];
+        let first = self.points.len() as u32;
+        for row in 0..=2 {
+            let t = row as f32 * 0.5;
+            let spine = at + offset * t + up * (width * t * (1. - t) * 0.84);
+            for column in 0..=2 {
+                let x = column as f32 - 1.;
+                let fold = x.abs() * 0.295 + x * 0.27 * (t - 0.5);
+                let p = spine + (side * x + up * fold) * width;
+                let n = (up - side * (0.53 * x) + axis * (t - 0.5) * 0.61).normalize_or_zero();
+                self.points.push(Vertex::from_parts(
+                    p,
+                    4096 | (3072 + layer),
+                    Vec2::new(0.5 + x * 0.5, 1. - t),
+                    n,
+                    Vec3::ZERO,
+                ));
+            }
+        }
+        for r in [first, first + 3] {
+            self.connect(r, r + 1, r + 3, r + 4);
+            self.connect(r + 1, r + 2, r + 4, r + 5);
+        }
+    }
+
     fn fan(&mut self, a: Vec3, b: Vec3, turn: f32, leaf: usize) {
         let dir = b - a;
         let width = dir.length() * if self.species == 0 { 0.408 } else { 0.547 };
@@ -152,14 +184,38 @@ pub(super) fn grow(points: &mut Vec<Vertex>, indices: &mut Vec<u32>, form: usize
                     .extend(height * (1. - t * 0.54));
             if lod == 0 && j % 2 == 0 {
                 let mid = a.lerp(b, 0.641);
-                m.stem([a, a.lerp(b, 0.286) - Vec3::Z * 0.019, mid, b], 0.006);
+                m.stem([a, a.lerp(b, 0.286) - Vec3::Z * 0.019, mid, b], 0.005);
+                for k in 0..7 {
+                    let s = |n| unit(hash(seed ^ (i * 839) as u32, j * 7 + k, n));
+                    let at = mid.lerp(b, (k as f32 + 0.46) / 6.46);
+                    let angle = if k == 6 {
+                        0.
+                    } else {
+                        (0.81 + 0.65 * s(28)) * if k % 2 == 0 { 1. } else { -1. }
+                    };
+                    let dir = Vec2::from_angle(angle)
+                        .rotate(tip)
+                        .extend(s(27) * 0.84 - 0.27);
+                    let layer = (species * 8 + (s(44) * 7.999) as usize) as u32;
+                    m.blade(
+                        at,
+                        dir * (0.046 + s(26) * 0.057),
+                        (s(25) - 0.5) * 1.68,
+                        layer,
+                    );
+                }
             }
             let mut rise = Vec3::Z * (0.041 + 0.113 * r(14));
             if lod == 1 {
                 rise += Vec3::Z * 0.071;
             }
-            m.fan(a, b + rise, TAU * r(5), (r(7) * 3.999) as usize);
-            if j % 2 == 1 || lod == 0 && r(9) > 0.42 {
+            let end = if lod == 0 && j % 2 == 0 {
+                a.lerp(b, 0.69)
+            } else {
+                b + rise
+            };
+            m.fan(a, end, TAU * r(5), (r(7) * 3.999) as usize);
+            if j % 2 == 1 {
                 m.fan(
                     a,
                     b + rise * 0.732,
@@ -188,12 +244,18 @@ mod tests {
                 assert!(v.iter().all(|p| p.point.iter().all(|n| n.is_finite())));
                 assert!(v.iter().any(|p| p.point[2] < 0.16));
                 assert!(v.iter().any(|p| p.point[2] > 0.48));
+                let mut blades = 0;
                 for p in v {
                     let id = p.point[3] as usize;
-                    if id & 4096 != 0 {
+                    if (3072..3104).contains(&(id & 4095)) {
+                        assert_ne!(id & 4096, 0);
+                        assert_eq!(((id & 4095) - 3072) / 8, n / 4);
+                        blades += 1;
+                    } else if id & 4096 != 0 {
                         assert_eq!(((id & 4095) - 2064) / 4, n / 4);
                     }
                 }
+                assert_eq!(blades > 0, lod == 0);
             }
         }
     }

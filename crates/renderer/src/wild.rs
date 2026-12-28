@@ -394,8 +394,8 @@ impl Valley {
             || w.at(eye.truncate()).water,
             |w| w.surface(eye.truncate()).water,
         );
-        // Use the area of the surrounding stand, so that a single branch
-        // does not change exposure as the camera moves close to a tree.
+        // Limit light shafts to paths through a stand. Surface lighting
+        // uses the world-space canopy at the shaded point.
         let mut shelter = 0.;
         if shadows {
             for y in -2..=2 {
@@ -650,7 +650,7 @@ impl Valley {
                 if k == 0 && !grass[0].is_empty() {
                     let g = &self.meadow;
                     pass.set_pipeline(&g.shadow);
-                    pass.set_bind_group(0, &group(&g.shadow, &[0, 1, 25]), &[]);
+                    pass.set_bind_group(0, &group(&g.shadow, &[0, 1, 3, 24, 25]), &[]);
                     pass.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(g.ranges[0].clone(), 0, grass[0].clone());
                 }
@@ -734,7 +734,11 @@ impl Valley {
         if grass.iter().any(|r| !r.is_empty()) {
             let g = &self.meadow;
             p.set_pipeline(&g.visible);
-            p.set_bind_group(0, &group(&g.visible, &[0, 1, 5, 10, 20, 21, 25, 32]), &[]);
+            p.set_bind_group(
+                0,
+                &group(&g.visible, &[0, 1, 3, 5, 10, 20, 21, 24, 25, 32]),
+                &[],
+            );
             p.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
             for (i, (instances, indices)) in grass.into_iter().zip(&g.ranges).enumerate() {
                 if i == 3 && self.maps.has_flora {

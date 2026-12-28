@@ -1,6 +1,6 @@
 //! Selection in world space with a shared guard strip at each tile edge.
 //! Lower rank wins. Decisions depend on the sampled stand, not tile order.
-use super::{Landscape, Object, Species, TILE, hash, relief::noise, smooth, unit};
+use super::{Config, Landscape, Object, Species, TILE, hash, relief::noise, smooth, unit};
 use crate::Vec2;
 const ATTEMPTS: usize = 80;
 #[derive(Clone, Copy)]
@@ -9,6 +9,21 @@ struct Site {
     rank: u32,
     radius: f32,
 }
+impl Config {
+    pub(super) fn opening(self, p: Vec2) -> f32 {
+        let s = self.seed;
+        let gaps = noise(s ^ 0x7d45, p * 0.033) + noise(s ^ 0xd8ae, p * 0.092) * 0.269;
+        if self.glades() {
+            // Light wells in stands follow small discontinuities in the soil.
+            // Preserve a fringe of stems while leaving irregular skylights.
+            let seam = noise(s ^ 0x899f, p * 0.078);
+            smooth(0.184, 0.571, gaps + 0.21 * seam)
+        } else {
+            smooth(0.273, 0.711, gaps)
+        }
+    }
+}
+
 impl Landscape {
     pub(super) fn grove(&self, id: usize, corner: Vec2, trees: &mut Vec<Object>) {
         let s = self.config.seed;
@@ -71,6 +86,7 @@ impl Landscape {
                 + margin * 0.33;
             let mut allow = pioneer + edge * (0.337 + 0.27 * young);
             let mut min_normal = 0.7;
+            let mut saplings = 0.;
             if self.config.highlands() {
                 // In a pasture most seedlings are grazed, including on the
                 // sunny bench at the ford. Outside it clumps take hold on
@@ -87,20 +103,35 @@ impl Landscape {
                     // Older stands have patches of windthrow, generally
                     // larger than a mature crown. A fringe of survivors lets
                     // sunlight reach the forest floor on either side.
-                    let gaps = noise(s ^ 0x7d45, p * 0.033) + noise(s ^ 0xd8ae, p * 0.092) * 0.269;
-                    let gap = smooth(0.273, 0.711, gaps);
+                    let gap = self.config.opening(p);
                     allow *= 1. - 0.989 * gap * edge;
+                    if self.config.glades() {
+                        // Sun reaches young trees along the edge of a gap.
+                        // Leave its core open and keep the same spacing rule.
+                        let fringe = 4. * gap * (1. - gap);
+                        saplings =
+                            edge * (0.32 * fringe + 0.13 * openings) * (0.28 + 0.72 * thicket);
+                    }
                 }
                 min_normal = 0.578;
             }
             // Recruit young trees in the irregular strip bordering a stand.
             // Keep the exact same competition test and ids as mature trees.
+            let clumps = if self.config.glades() {
+                let drainage = noise(s ^ 2517, p * 0.018 + Vec2::splat(0.41 * knot));
+                let cluster = smooth(0.32, 0.65, drainage) * smooth(0.12, 0.64, thicket);
+                cluster * (1. - edge) * (1. - bank) * 0.179
+            } else {
+                0.
+            };
             let recruit = self.config.woodland()
                 && u(6) >= allow * self.config.density
                 && u(6)
                     < (allow
-                        + 0.57 * margin * thicket
-                        + 0.194 * bank * young
+                        + clumps
+                        + saplings
+                        + if self.config.glades() { 0.82 } else { 0.57 } * margin * thicket
+                        + if self.config.glades() { 0.375 } else { 0.194 } * bank * young
                         + 0.14 * verge * thicket)
                         * self.config.density;
             if (!recruit && u(6) >= allow * self.config.density)
@@ -156,9 +187,27 @@ impl Landscape {
                 Species::Fir => (20., 0.19, 0.012),
                 _ => (21.7, 0.164, 0.0123),
             };
-            let height = age * h * (0.86 + 0.128 * edge + 0.15 * u(14)) * (1. - 0.45 * a.snow);
+            // Use candidates on both sides of tile seams. Juvenile growth
+            // under the canopy favours a high narrow crown. Freestanding
+            // trees occupy lateral space left by weaker neighbours.
+            let competition = if self.config.glades() {
+                let pressure = nearby
+                    .iter()
+                    .filter(|n| n.rank < candidate.rank)
+                    .map(|n| (1. - n.at.distance_squared(p) / 11.56).max(0.) * n.radius)
+                    .sum::<f32>();
+                (pressure * 0.34 + 0.37 * edge).min(1.)
+            } else {
+                0.5
+            };
+            let height = age
+                * h
+                * (0.86 + 0.128 * edge + 0.15 * u(14))
+                * (1. - 0.45 * a.snow)
+                * (1. + 0.188 * (competition - 0.5));
             let width = height
                 * w
+                * (1. - 0.314 * (competition - 0.5))
                 * (0.811 + 0.284 * u(15) + 0.465 * pioneer + if juvenile { 0.146 } else { 0. });
             let radius = height * r * (0.693 + u(16) * 0.628) * (if juvenile { 0.85 } else { 1. });
             trees.push(Object {

@@ -28,7 +28,8 @@ pub use stands::{Landmark, Object, Species, TILE, Tile, VISITS};
 use std::sync::{Arc, Mutex, Weak};
 pub use tuft::Tuft;
 
-pub const VERSION: &str = "valley4";
+pub const VERSION: &str = "valley5";
+const WOODLAND: &str = "valley4";
 const HIGHLANDS: &str = "valley3";
 const LOWLANDS: &str = "valley2";
 const PREVIOUS: &str = "valley1";
@@ -40,8 +41,9 @@ pub enum Layout {
     Original,
     Lowlands,
     Highlands,
-    #[default]
     Woodland,
+    #[default]
+    Glades,
 }
 impl Layout {
     pub fn marker(self) -> &'static str {
@@ -49,7 +51,8 @@ impl Layout {
             Self::Original => PREVIOUS,
             Self::Lowlands => LOWLANDS,
             Self::Highlands => HIGHLANDS,
-            Self::Woodland => VERSION,
+            Self::Woodland => WOODLAND,
+            Self::Glades => VERSION,
         }
     }
 }
@@ -77,10 +80,16 @@ impl Config {
         self.layout == Layout::Original
     }
     pub fn highlands(self) -> bool {
-        matches!(self.layout, Layout::Highlands | Layout::Woodland)
+        matches!(
+            self.layout,
+            Layout::Highlands | Layout::Woodland | Layout::Glades
+        )
     }
     pub fn woodland(self) -> bool {
-        self.layout == Layout::Woodland
+        matches!(self.layout, Layout::Woodland | Layout::Glades)
+    }
+    pub fn glades(self) -> bool {
+        self.layout == Layout::Glades
     }
     pub fn checked(self) -> Result<Self, &'static str> {
         if !matches!(self.span, 1024 | 2048 | 4096 | 8192) {
@@ -99,7 +108,7 @@ impl Config {
             e.kind == Kind::World
                 && matches!(
                     e.property("xsource_world"),
-                    Some(VERSION | HIGHLANDS | LOWLANDS | PREVIOUS)
+                    Some(VERSION | WOODLAND | HIGHLANDS | LOWLANDS | PREVIOUS)
                 )
         })?;
         Self {
@@ -107,7 +116,8 @@ impl Config {
                 PREVIOUS => Layout::Original,
                 LOWLANDS => Layout::Lowlands,
                 HIGHLANDS => Layout::Highlands,
-                VERSION => Layout::Woodland,
+                WOODLAND => Layout::Woodland,
+                VERSION => Layout::Glades,
                 _ => return None,
             },
             seed: e.property("seed")?.parse().ok()?,

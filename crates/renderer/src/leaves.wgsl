@@ -192,16 +192,16 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
     if kind==1 && !leafy && index>=512 && textureDimensions(paint).x>1u {
         // Older broadleaves develop longitudinal fissures. Keep the
         // species' original lichens, variegation and large scale normals.
-        let grain_uv=vec2f(2.,1.26);
+        let grain_uv=vec2f(1.12,0.86);
         let old=scan_maps(6,uv*grain_uv+vec2f(rnd,0.),dx*grain_uv,dy*grain_uv);
         let age=smoothstep(0.088,0.294,placement[i.pose_id].state.x);
-        let mix_in=(0.164+0.453*age)*(1.-0.5*smoothstep(0.3,0.68,i.tint.z));
+        let mix_in=(0.262+0.516*age)*(1.-0.5*smoothstep(0.3,0.68,i.tint.z));
         m=Surface(mix(m.albedo,old.albedo,mix_in),
             mix(m.normal,old.normal,mix_in)*1.13,mix(m.ao,old.ao,mix_in),
             mix(m.r,old.r,mix_in),m.h);
     }
     let unlit=i.n*select(1.,-1.,index<1024&&dot(i.n,v)<0.);
-    let bump=tangent_normal(normalize(unlit),p,dx,dy,m.normal*0.71);
+    let bump=tangent_normal(normalize(unlit),p,dx,dy,m.normal*select(0.71,1.04,tree&&!leafy));
     let leaf_lod=smoothstep(7.,102.,length(to_eye));
     let photo=leaf_photo(index)>=0;
     var edge_cut=select(select(mix(0.41,0.284,leaf_lod),0.49+0.163*leaf_lod,index>=1024),mix(0.465,0.348,leaf_lod),photo);
@@ -235,8 +235,12 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
         let detail=mix(vec3f(1.),chroma*vec3f(1.97,1.,3.12),0.235);
         let family=select(kind-1,3,kind==3&&pose.size.z/pose.size.x>5.87);
         let stem=1.-smoothstep(0.854,1.136,m.albedo.g/max(0.003,m.albedo.r));
-        let variation=clamp(0.204+5.25*m.albedo.g,0.296,1.386)*(0.727+0.546*fleck);
-        let under=mix(0.77,1.,smoothstep(0.08,0.957,radial));
+        // Preserve veins but anchor mean lightness to the species across
+        // photographed leaves, twig cards and relief crowns.
+        let cluster=0.65*noise(p.xy*1.84+p.z*0.92)+0.35*noise(p.zy*5.31+p.x*2.7);
+        let variation=clamp(0.429+3.46*m.albedo.g,0.354,1.316)*(0.58+0.84*fleck)
+            *(0.573+0.822*cluster);
+        let under=mix(0.59,1.,smoothstep(0.28,0.93,radial));
         let shelter=under*mix(0.78,1.,m.ao)*(1.-cover_here*(1.-exposed)*0.21);
         let pigment=canopy_base(family,rnd)*detail*variation;
         let leaf=mix(pigment,m.albedo*0.683,stem);
@@ -252,7 +256,11 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
         let glint=hash(floor(uv*637.)+rnd*68.);
         n=normalize(n+vec3f(glint-0.5,flecks-0.5,shoot-0.5)*0.67);
     }
-    if kind==1 {pigment*=vec3f(0.813,0.845,0.864);}
+    if kind==1 {
+        let ridges=noise(vec2f(uv.x*86.,uv.y*13.)+0.68*noise(uv*16.));
+        let furrow=smoothstep(0.08,0.514,ridges);
+        pigment*=vec3f(0.755,0.838,0.897)*mix(0.393,1.17,furrow);
+    }
     if kind==2&&!leafy {
         let a=vec2f(uv.x*2.23,p.z);
         let micro=noise(a*vec2f(126.,171.));
@@ -279,21 +287,34 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
     }
     if leafy {
         let warm=mix(vec3f(0.83,0.937,0.93),vec3f(1.16,1.04,0.92),rnd);
-        pigment*=warm*0.775*vec3f(0.95,0.92,1.02);
+        if kind==4 && index>=2048 {
+            // Keep the relative vein contrast of each photograph, but
+            // match the albedo of outer blades to the inner shoots.
+            let value=clamp(0.017+pigment.g*0.643,0.023,0.169);
+            let hue=pigment/max(0.014,pigment.g);
+            let olive=vec3f(0.58+0.12*rnd,1.,0.233+0.157*rnd);
+            let bloom=smoothstep(1.09,1.58,hue.x)*smoothstep(0.121,0.326,pigment.r);
+            pigment=mix(value*mix(olive,clamp(hue,vec3f(0.068),vec3f(1.31)),0.34),pigment,bloom);
+        }
+        let woody=select(1.,0.836,kind==4);
+        pigment*=warm*0.745*vec3f(0.99,0.873,1.06)*woody;
+        pigment=mix(pigment,vec3f(dot(pigment,vec3f(0.27,0.62,0.11))),0.096);
         n=normalize(n+vec3f(0.,0.,select(0.31,0.67,kind==5)));
     }
     let local=mix(select(0.34,0.68,tree),1.,contact);
     let ao=clamp(m.ao,0.17,1.)*local;
-    var col=shade_floor(p,n,pigment,ao,mix(m.r,0.21,wet),shade,occlusion);
+    let roughness=select(m.r,max(0.53,m.r),kind==4 && leafy);
+    var col=shade_floor(p,n,pigment,ao,mix(roughness,0.21,wet),shade,occlusion);
     if !leafy && tree {
-       let bounce=day()*(1.-shade)*mix(0.09,0.248,cover_here)*ao;
-       col+=pigment*vec3f(0.87,1.,0.74)*bounce;
+       let bounce=day()*(1.-shade)*mix(0.115,0.762,cover_here)*ao;
+       col+=pigment*vec3f(0.927,0.986,0.861)*bounce;
     }
     if leafy {
         let through=pow(max(0.,dot(-v,l)),4.);
         let scatter=0.053+0.16*max(0.,dot(-n,l))+through*0.273;
         col+=pigment*direct_sun(p)*scatter*shade*vec3f(1.02,1.07,0.68)*ao;
-        let gloss=pow(max(0.,dot(n,normalize(l+v))),23.);
+        col+=pigment*day()*cover_here*ao*vec3f(0.641,0.662,0.497);
+        let gloss=pow(max(0.,dot(n,normalize(l+v))),31.);
         col+=direct_sun(p)*shade*gloss*(0.023+0.093*through)*ao;
     }
     return finish(p,select(col,0.5+0.5*n,frame.flags.x==2u));

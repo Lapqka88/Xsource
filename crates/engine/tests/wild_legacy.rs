@@ -95,9 +95,51 @@ fn the_footpath_remains_walkable_through_the_groves() {
     }
 }
 #[test]
+fn glades_preserve_relief_and_attach_repeatable_litter_to_woodland() {
+    let c = Config {
+        span: 1024,
+        ..Config::default()
+    };
+    assert_eq!(c.layout.marker(), "valley5");
+    let old = Config {
+        layout: Layout::Woodland,
+        ..c
+    };
+    let w = Landscape::generate(c).unwrap();
+    let former = Landscape::generate(old).unwrap();
+    assert_eq!(former.grid, w.grid);
+    assert_ne!(former.trees, w.trees);
+    let at = (c.view(Landmark::Forest).0.truncate() / 4.)
+        .floor()
+        .as_ivec2();
+    let mut total = 0;
+    for x in at.x - 3..=at.x + 3 {
+        for y in at.y - 3..=at.y + 3 {
+            let leaves = || {
+                let mut out = vec![];
+                w.litter(x, y, |t| {
+                    let p = t.root.truncate();
+                    let a = w.at(p);
+                    assert!(t.height > 0. && a.canopy >= 0.11 && a.h > a.water);
+                    assert_eq!(a.h, t.root.z);
+                    assert_eq!((p / 4.).floor(), Vec2::new(x as f32, y as f32));
+                    out.push((t.root, t.height, t.color, t.seed));
+                });
+                out
+            };
+            let first = leaves();
+            assert_eq!(first, leaves());
+            total += first.len();
+        }
+    }
+    assert!(total > 20);
+}
+
+#[test]
 fn woodland_preserves_the_upland_relief_and_assigns_each_thicket_to_one_tile() {
     use std::collections::BTreeSet;
     let c = Config {
+        layout: Layout::Woodland,
         span: 1024,
         ..Config::default()
     };
