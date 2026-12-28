@@ -914,6 +914,15 @@ impl Trial {
         }
     }
 
+    pub(super) fn impact_flash(&mut self, s: &mut Scene, pos: Vec3) {
+        if let Some(e) = self.impact.and_then(|i| s.entities.get_mut(i)) {
+            e.pos = pos;
+            e.power = 18.;
+            e.hidden = false;
+            self.flash = 0.06;
+        }
+    }
+
     fn strike(
         &mut self,
         sim: &mut Simulation,
@@ -955,12 +964,7 @@ impl Trial {
             self.hits += 1;
             sim.inventory.hit_feedback = 0.16;
         }
-        if let Some(e) = self.impact.and_then(|i| s.entities.get_mut(i)) {
-            e.pos = pos;
-            e.power = 18.;
-            e.hidden = false;
-            self.flash = 0.06;
-        }
+        self.impact_flash(s, pos);
         if let Some(id) = direct.filter(|id| {
             *id < s.entities.len() && s.entities[*id].property("xsource_drop").is_some()
         }) {

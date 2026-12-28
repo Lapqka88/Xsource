@@ -239,6 +239,12 @@ impl Ordnance {
         r.pos += dir * d;
         r.travel += d;
         self.streak(start, r.pos, r.kind, r.wet);
+        if r.workshop
+            && (entered || hit.is_some())
+            && let Some(trial) = &mut sim.trial
+        {
+            trial.impact_flash(s, to_hammer(r.pos));
+        }
         if entered {
             self.impacts += 1;
             self.last_distance = r.travel;

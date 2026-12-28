@@ -114,6 +114,50 @@ fn forest_shot_hits_ground_without_dynamic_bodies() {
     assert!(e.pos.z < eye.z && e.pos.distance(eye) < to_hammer(4.));
 }
 
+#[test]
+fn forest_impact_marker_waits_for_contact_and_then_expires() {
+    let mut scene = Config {
+        span: 1024,
+        ..Default::default()
+    }
+    .scene(Landmark::Field)
+    .unwrap();
+    fire_test(&mut scene);
+    let eye = Simulation::start(&scene).camera(53.).pos;
+    let mut mark = Entity::new("След", Kind::Point, Vec3::ZERO);
+    mark.hidden = true;
+    mark.properties.push(("xsource_impact".into(), "1".into()));
+    let id = scene.entities.len();
+    scene.entities.push(mark);
+    scene.entities.push(Entity::block(
+        "Щит",
+        eye + Vec3::X * to_hammer(8.),
+        to_hammer(Vec3::new(0.1, 3., 8.)),
+        0,
+    ));
+    let mut sim = Simulation::start(&scene);
+    sim.step(
+        &mut scene,
+        PlayerInput {
+            primary_action: true,
+            pitch: -9.,
+            ..Default::default()
+        },
+        FIXED_STEP,
+    );
+    assert!(scene.entities[id].hidden);
+    assert_eq!(sim.ordnance.rounds.len(), 1);
+    for _ in 0..2 {
+        sim.step(&mut scene, PlayerInput::default(), FIXED_STEP);
+    }
+    assert!(!scene.entities[id].hidden);
+    assert!((scene.entities[id].pos.x - eye.x - to_hammer(7.95)).abs() < 1.);
+    for _ in 0..6 {
+        sim.step(&mut scene, PlayerInput::default(), FIXED_STEP);
+    }
+    assert!(scene.entities[id].hidden);
+}
+
 fn armed_room(blocked: bool) -> (xsource::Scene, usize) {
     let mut scene = motion::walk_scene();
     fire_test(&mut scene);
