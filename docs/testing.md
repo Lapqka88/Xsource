@@ -143,3 +143,27 @@ cargo test --locked --release -p xsource-studio --bin xsource session_tests -- -
 ```
 
 Первая проверяет выбор и перемещение, отмену и повтор, копию Xscene и переход в игру и обратно. Вторая проверяет карту долины, погоду и историю. Отдельно откройте [оба ракурса Studio](devlog/13-studio.md) в обычном окне, проверьте захват курсора, размеры панелей и чтение чисел. Для DLSS проверяйте строку «Реконструкция» после первого кадра. На сборке без NGX сначала проверьте FSR и запасной режим.
+
+## Проверка MCP
+
+Пример для PowerShell 7 под Windows. Нужен Python 3.9 или новее с включёнными проверками `assert`. [Клиент проверки](../tools/check-mcp.py) запускает сервер через стандартные потоки процесса во временном каталоге. Устанавливать [подключение Codex](mcp.md) для проверки не требуется.
+
+```powershell
+cargo test --release --locked -p xsource-mcp
+cargo build --release --locked -p xsource-mcp
+$target = (cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json).target_directory
+$server = Join-Path $target 'release/xsource-mcp.exe'
+python -X utf8 tools/check-mcp.py $server
+```
+
+Вариант без GPU проверяет список инструментов, отказы на недопустимых запросах, перемещение и отмену, сохранение копии, её открытие, волну, рубку и возврат в режим правки. При успехе последняя строка содержит `OK`.
+
+Для проверки [двух кадров с дубом](devlog/14-woodland.md#одно-дерево-до-и-после-рубки) на видеокарте задайте новый каталог. Переменные окружения указывайте в том же окне PowerShell. Первые две строки нужны для сравнения с установленным [комплектом материалов](world-materials.md).
+
+```powershell
+$env:XSOURCE_WORLD_PACK = (Resolve-Path .local/Wilds/materials/world.xmat).Path
+$env:XSOURCE_WORLD_TEXTURES = '2k'
+python -X utf8 tools/check-mcp.py $server --render .local/tree-test
+```
+
+Клиент сравнивает параметры камеры и проверяет, что содержимое `standing.png` и `felled.png` различается. Вручную проверьте положение ствола относительно соседних деревьев. Одно различие байтов может быть вызвано движением листвы.

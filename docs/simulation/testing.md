@@ -96,7 +96,11 @@ cargo run --release --locked -p xsource --example coast -- --camp --take douse -
 
 `cargo test --release --locked -p xsource --test wild_play -- --nocapture` проверяет перемещение камеры, падение дерева, перенос грунта, плавание и расход на границах. Для повторения с геометрией установите [локальный комплект](../world-materials.md). Дополнительная проверка 200 карт запускается отдельно через `cargo test --release --locked -p xsource --test wild -- --ignored --nocapture`.
 
-В Wilds 4 добавьте `cargo test --release --locked -p xsource --test wild_legacy` для старых карт. Для проверки геометрии и привязок рендера выполните `cargo test --release --locked -p xsource-renderer --lib wild::`, затем повторите [рендер перевала](../devlog/11-highlands.md) на GPU.
+Для старых карт и Wilds 5 выполните `cargo test --release --locked -p xsource --test wild_legacy`. Тест сравнивает сетки `valley3` и `valley4`, проверяет свободный проход по тропе и распределение кустов по участкам. Для проверки геометрии и привязок рендера выполните `cargo test --release --locked -p xsource-renderer --lib wild::`, затем повторите [рендер рощи и побега](../devlog/14-woodland.md) на GPU.
+
+### Рубка через MCP
+
+Следуйте [инструкции проверки](../testing.md#проверка-mcp). На карте № 731 со стороной 1024 м сценарий находит дерево по координатам, проверяет активный коллайдер, выполняет рубку и сравнивает положение основания. После остановки игры он повторяет запрос к тому же объекту. Для проверки картинки используйте `--render`, а для яркости листвы сохраните [шесть ракурсов](benchmarks.md#яркость-листвы-в-wilds-5) на карте со стороной 4096 м.
 
 ### Проверка камней
 

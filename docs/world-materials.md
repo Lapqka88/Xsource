@@ -35,7 +35,7 @@ $env:XSOURCE_WORLD_PACK = (Resolve-Path .local/Wilds/materials/world.xmat).Path
 
 ## Кора, грунт и листва долины
 
-Для версии `valley2` и новых карт можно дополнительно собрать два файла. Выполните в PowerShell 7 из корня проекта после базовой сборки.
+Для версии `valley2` и более новых карт можно дополнительно собрать три файла. Выполните в PowerShell 7 из корня проекта после базовой сборки.
 
 ```powershell
 ./tools/fetch-woodland.ps1
@@ -47,6 +47,16 @@ $env:XSOURCE_WORLD_PACK = (Resolve-Path .local/Wilds/materials/world.xmat).Path
 | --- | --- |
 | `upland.xmat` | 16 материалов по 4096 × 4096. В комплекте цвет, высота, нормаль, затенение и шероховатость |
 | `flora.xmat` | 64 слоя по 1024 × 1024. Из исходных листьев и трав собраны веточки, соцветия, розетки и пучки травы. Прозрачные участки пропускают свет и в проходе теней |
+| `canopy.xmat` | Ещё 16 слоёв по 1024 × 1024 для [ближних ветвей](devlog/14-woodland.md). В восьми слоях по четыре отдельных листа, в остальных восьми побеги с тремя концами |
+
+Если рядом с `world.xmat` уже лежат `upland.xmat` и `flora.xmat`, соберите только добавку Wilds 5. Она занимает 67 112 264 байта. Хватает прежних 13 архивов ambientCG в кэше. Команды проверяют исходники и создают `canopy.xmat` в `.local/Wilds/materials`. Если ваш комплект находится в другом каталоге, укажите его через `-OutDir`.
+
+```powershell
+./tools/fetch-woodland.ps1 -CanopyOnly -VerifyOnly -Offline
+./tools/fetch-woodland.ps1 -CanopyOnly -Offline
+```
+
+В полном наборе 80 слоёв листвы и травы. Параметр `XSOURCE_WORLD_TEXTURES=4k` позволяет загрузить кору и грунт в 4K. Вырезы растений сохраняют исходное разрешение 1K.
 
 Материалы [Poly Haven](https://polyhaven.com/license) сгруппированы по назначению.
 
