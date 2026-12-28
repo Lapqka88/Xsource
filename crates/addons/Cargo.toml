@@ -1,0 +1,13 @@
+[package]
+name = "xsource-addons"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+xsource.workspace = true
+mlua = { version = "0.12.3", features = ["lua54", "vendored", "error-send"] }
+serde_json = "1"
+vformats = "0.1"

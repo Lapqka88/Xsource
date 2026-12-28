@@ -30,6 +30,7 @@ mod rigid;
 mod scripted;
 mod templates;
 pub mod units;
+pub mod workshop;
 use crate::{
     Bounds, Camera, Entity, Kind, Scene, Vec2, Vec3,
     anim::{AnimPlayer, MotionLayer, skin_face},
@@ -76,6 +77,7 @@ pub struct PlayerInput {
     pub crouch: bool,
     pub interact: bool,
     pub primary_action: bool,
+    pub secondary_action: bool,
     pub reload: bool,
     pub slot: u8,
     pub cycle: i8,
@@ -403,6 +405,9 @@ pub struct Simulation {
     pub eye_height: f32,
     pub health: f32,
     pub inventory: Inventory,
+    pub trial: Option<workshop::Trial>,
+    avatar: Option<motion::Avatar>,
+    pub third_person: bool,
     equipment: equipment::ViewState,
     collision: Arc<collision::CollisionIndex>,
     traversal: locomotion::Traversal,
@@ -770,6 +775,9 @@ impl Simulation {
             eye_height: STAND_EYE,
             health: 100.0,
             inventory: Inventory::default(),
+            trial: None,
+            avatar: motion::Avatar::new(scene),
+            third_person: false,
             equipment: equipment::ViewState::default(),
             collision: Arc::clone(&collision),
             traversal: locomotion::Traversal::new(scene),
@@ -844,6 +852,7 @@ impl Simulation {
             fade: None,
             shake: None,
         };
+        sim.trial = workshop::Trial::start(scene, &mut sim.inventory, &mut sim.health);
         sim.update_prompt(scene);
         sim
     }
@@ -939,8 +948,14 @@ impl Simulation {
         self.view_cam = None;
     }
 
+    pub fn piloting(&self) -> bool {
+        self.trial.as_ref().is_some_and(|t| t.kind == "rotor")
+    }
     pub fn camera(&self, fov: f32) -> Camera {
         let fov = self.view_fov(fov);
+        if let Some(camera) = self.trial.as_ref().and_then(|t| t.camera(fov)) {
+            return camera;
+        }
         let mut cam = if let Some(mut view) = self.view_cam {
             view.fov = fov;
             view
@@ -952,6 +967,15 @@ impl Simulation {
                 fov,
             }
         };
+        if self.third_person {
+            let offset = rotation(Vec3::new(self.pitch.clamp(-30., 55.), self.yaw, 0.))
+                * Vec3::new(-119., -23., 17.);
+            cam.pos += offset;
+            if let Some(world) = &self.wilderness {
+                let p = units::to_meters(cam.pos.truncate());
+                cam.pos.z = cam.pos.z.max(units::to_hammer(world.surface(p).h + 0.4));
+            }
+        }
         if let Some(sh) = &self.shake {
             let dist_falloff = if sh.global || sh.radius <= 0.0 {
                 1.0
@@ -982,7 +1006,7 @@ impl Simulation {
         }
     }
 
-    fn fixed_tick(&mut self, scene: &mut Scene, input: PlayerInput) {
+    fn fixed_tick(&mut self, scene: &mut Scene, mut input: PlayerInput) {
         let frozen = self.active_camera.as_ref().is_some_and(|c| c.freeze_player);
         if input.toggle_noclip {
             self.noclip = !self.noclip;
@@ -991,6 +1015,25 @@ impl Simulation {
             self.grounded = false;
         }
         if self.wilderness.is_some() {
+            if let Some(mut trial) = self.trial.take() {
+                trial.update(self, scene, input);
+                if trial.kind == "rotor" {
+                    input = PlayerInput {
+                        yaw: self.yaw,
+                        pitch: self.pitch,
+                        ..Default::default()
+                    };
+                }
+                self.trial = Some(trial);
+                if input.interact && self.try_shove(scene, input.sprint) {
+                    input.interact = false;
+                }
+                input.coast.grab = false;
+                input.coast.tap = false;
+                input.coast.press = false;
+                input.coast.spin = false;
+                input.coast.throw = false;
+            }
             self.wild_controls(scene, input);
         } else if self.coast.is_some() {
             if input.coast.game || input.coast.mark {
@@ -1015,7 +1058,19 @@ impl Simulation {
                 self.throw_held_prop(scene);
             }
 
-            self.update_weapon(scene, fire, FIXED_STEP);
+            if let Some(mut trial) = self.trial.take() {
+                trial.update(self, scene, fire);
+                if trial.kind == "rotor" {
+                    input = PlayerInput {
+                        yaw: self.yaw,
+                        pitch: self.pitch,
+                        ..Default::default()
+                    };
+                }
+                self.trial = Some(trial);
+            } else {
+                self.update_weapon(scene, fire, FIXED_STEP);
+            }
         }
         self.substep(scene, input, FIXED_STEP);
         self.update_trials(scene);
@@ -1031,6 +1086,7 @@ impl Simulation {
             self.eye_height = target_eye;
         }
         self.equipment.advance(scene, &self.inventory, FIXED_STEP);
+        self.update_avatar(scene, FIXED_STEP);
     }
 
     fn init_runtime(&mut self, scene: &mut Scene) {

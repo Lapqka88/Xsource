@@ -15,6 +15,10 @@ use xsource::{
 pub struct Roster {
     fs: Content,
     entries: Vec<Entry>,
+    workshop: bool,
+    pub field: Option<(Scene, xsource::sim::workshop::Kit)>,
+    items: xsource::import::workshop::Items,
+    section: usize,
     pub opened: bool,
     pub selected: usize,
     pub error: Option<String>,
@@ -26,6 +30,8 @@ struct Entry {
     path: String,
     label: String,
     group: Group,
+    workshop: bool,
+    section: usize,
 }
 
 fn label(path: &str) -> String {
@@ -72,22 +78,56 @@ fn label(path: &str) -> String {
 }
 
 impl Roster {
-    pub fn open(root: &Path, addons: &[std::path::PathBuf]) -> Result<Self> {
+    pub fn open(
+        root: &Path,
+        addons: &[std::path::PathBuf],
+        workshop: Option<&Path>,
+        defs: Option<&Path>,
+    ) -> Result<Self> {
         let mut fs = Content::default();
+        let keys = workshop
+            .map(|dir| xsource::import::workshop::mount(&mut fs, dir))
+            .transpose()?
+            .unwrap_or_default();
+        let items = defs
+            .map(|file| xsource::import::workshop::definitions(file, &keys))
+            .transpose()?
+            .unwrap_or_default();
+        let plugins = keys.into_iter().collect::<std::collections::BTreeSet<_>>();
         for addon in addons {
             fs.mount(addon)
                 .with_context(|| format!("Не удалось подключить ресурс {}", addon.display()))?;
         }
         fs.mount(root)
             .context("Не удалось открыть папку игровых данных")?;
-        let entries = catalog(&fs)
+        let mut entries = catalog(&fs)
             .into_iter()
-            .map(|path| Entry {
-                label: label(&path),
-                group: group(&path),
-                path,
+            .map(|path| {
+                let item = items.get(&path);
+                let section = match item.map(|i| i.kind.as_str()) {
+                    Some("actor" | "hands") => 1,
+                    Some("gun" | "bow") => 2,
+                    Some("melee") => 3,
+                    Some("blast") => 4,
+                    Some(_) => 5,
+                    None => 6,
+                };
+                Entry {
+                    label: item
+                        .map(|d| d.title.clone())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| label(&path)),
+                    workshop: plugins.contains(&path),
+                    section,
+                    group: group(&path),
+                    path,
+                }
             })
             .collect::<Vec<_>>();
+        let workshop = !plugins.is_empty();
+        if workshop {
+            entries.sort_by_key(|e| (!e.workshop, e.section));
+        }
         let tab = entries
             .first()
             .and_then(|e| (e.group != Group::Other).then_some(e.group));
@@ -97,11 +137,105 @@ impl Roster {
             selected: 0,
             opened: true,
             error: None,
-            tab,
+            tab: if workshop { Some(Group::Other) } else { tab },
+            section: if items.is_empty() { 6 } else { 0 },
+            items,
+            workshop,
+            field: None,
             search: String::new(),
             inspect: false,
         })
     }
+
+    pub fn start_field(&mut self, base: Scene, path: Option<&str>) -> Result<Scene> {
+        let mut kit = xsource::sim::workshop::Kit::new(&self.items);
+        if let Some(path) = path {
+            let item = self
+                .items
+                .get(path)
+                .context("Нет описания для запуска в лесу")?;
+            if item.kind == "actor" {
+                kit.suit = path.into()
+            } else {
+                kit.tool = path.into()
+            }
+        }
+        let scene = kit.assemble(&mut self.fs, &self.items, base.clone())?;
+        self.selected = self
+            .entries
+            .iter()
+            .position(|e| e.path == kit.tool)
+            .map_or(0, |n| n + 2);
+        self.field = Some((base, kit));
+        self.opened = false;
+        Ok(scene)
+    }
+    pub fn field_scene(
+        &mut self,
+        index: usize,
+        sim: &xsource::sim::Simulation,
+        scene: &Scene,
+    ) -> Result<Scene> {
+        use xsource::{
+            Kind, Vec3,
+            sim::units::{to_hammer, to_meters},
+        };
+        let (base, old) = self.field.as_ref().context("Нет генератора")?;
+        let mut base = base.clone();
+        let mut kit = old.clone();
+        for ((_, p, yaw, _), e) in kit.props.iter_mut().zip(scene.entities.iter().filter(|e| {
+            e.property("xsource_drop").is_some() || e.property("xsource_walk_route").is_some()
+        })) {
+            *p = e.pos;
+            *yaw = e.angles.y;
+        }
+        let w = sim.wilderness.as_ref().context("Нет ландшафта")?;
+        let mut feet = to_meters(sim.player_pos);
+        if sim.piloting() || sim.noclip {
+            feet.z = w.surface(feet.truncate()).h + 0.12;
+        }
+        let spawn = base
+            .entities
+            .iter_mut()
+            .find(|e| e.kind == Kind::Spawn)
+            .context("Нет старта")?;
+        spawn.pos = to_hammer(feet);
+        spawn.angles = Vec3::new(sim.pitch, sim.yaw, 0.);
+        match index {
+            0 => {
+                kit.props.pop();
+            }
+            1 => {
+                kit.props.clear();
+            }
+            _ => {
+                let entry = self.entries.get(index - 2).context("Неизвестный предмет")?;
+                let key = &entry.path;
+                let kind = self.items.get(key).map_or("", |d| d.kind.as_str());
+                if !self.inspect && kind == "actor" {
+                    kit.suit = key.clone();
+                } else if !self.inspect && !kind.is_empty() {
+                    kit.tool = key.clone();
+                } else {
+                    anyhow::ensure!(
+                        kit.props.len() < 8,
+                        "Уже 8 объектов. Уберите один или очистите площадку."
+                    );
+                    let npc =
+                        kind == "actor" || matches!(entry.group, Group::Cast | Group::Citizens);
+                    let forward = xsource::rotation(Vec3::Y * sim.yaw) * Vec3::X;
+                    let mut pos = feet + forward * if npc { 4.5 } else { 2.6 };
+                    pos.z = w.surface(pos.truncate()).h + if npc { 0.05 } else { 1.1 };
+                    kit.props
+                        .push((key.clone(), to_hammer(pos), sim.yaw + 180., npc));
+                }
+            }
+        }
+        let result = kit.assemble(&mut self.fs, &self.items, base)?;
+        self.field.as_mut().unwrap().1 = kit;
+        Ok(result)
+    }
+
     pub fn select_path(&mut self, path: &str) -> Result<Scene> {
         let key = xsource::import::clean(path).context("Недопустимый путь к модели")?;
         let index = self
@@ -113,9 +247,18 @@ impl Roster {
         let scene = self.room(index)?;
         self.selected = index;
         self.opened = false;
-        self.tab = match self.entries[index - 2].group {
-            Group::Other => None,
-            g => Some(g),
+        self.tab = if self.entries[index - 2].workshop {
+            self.section = if self.entries[index - 2].section == 6 {
+                6
+            } else {
+                0
+            };
+            Some(Group::Other)
+        } else {
+            match self.entries[index - 2].group {
+                Group::Other => None,
+                g => Some(g),
+            }
         };
         Ok(scene)
     }
@@ -125,6 +268,11 @@ impl Roster {
             1 => Ok(motion::walk_scene()),
             i => {
                 let entry = self.entries.get(i - 2).context("Нет такой модели")?;
+                if !self.inspect
+                    && let Some(item) = self.items.get(&entry.path)
+                {
+                    return xsource::sim::workshop::room(&mut self.fs, &entry.path, item);
+                }
                 let model = self.fs.preview_model(&entry.path)?;
                 motion::model_room(model, self.inspect)
             }
@@ -138,9 +286,23 @@ impl Roster {
             .enumerate()
             .filter(|(_, e)| {
                 if q.is_empty() {
-                    self.tab.is_none_or(|t| e.group == t)
+                    if self.tab == Some(Group::Other) {
+                        e.workshop
+                            && match self.section {
+                                0 => e.section != 6,
+                                6 => true,
+                                n => e.section == n,
+                            }
+                    } else {
+                        self.tab.is_none_or(|t| e.group == t)
+                    }
                 } else {
-                    e.path.contains(&q) || e.label.to_lowercase().contains(&q)
+                    e.path.contains(&q)
+                        || e.label.to_lowercase().contains(&q)
+                        || self
+                            .items
+                            .get(&e.path)
+                            .is_some_and(|d| d.class.contains(&q))
                 }
             })
             .map(|(i, _)| i + 2)
@@ -168,29 +330,91 @@ impl Roster {
         Some(ids[k])
     }
 
-    pub fn hint(&self, p: &egui::Painter, r: Rect, active: bool, stats: bool) {
-        let name = match self.selected {
-            0 => "Манекен",
-            1 => "Вектор 02",
-            n => self.entries[n - 2].label.as_str(),
+    pub fn hint(
+        &self,
+        p: &egui::Painter,
+        r: Rect,
+        active: bool,
+        stats: bool,
+        sim: &xsource::sim::Simulation,
+    ) {
+        let trial = sim.trial.as_ref();
+        let name = if let Some((_, kit)) = &self.field {
+            self.items
+                .get(&kit.tool)
+                .map_or("Лес", |i| i.title.as_str())
+        } else {
+            match self.selected {
+                0 => "Манекен",
+                1 => "Вектор 02",
+                n => self.entries[n - 2].label.as_str(),
+            }
         };
-        let mode = if active {
+        if let Some(t) = trial {
+            let info = match t.kind.as_str() {
+                "rotor" => format!(
+                    "Высота {:.1} м    Скорость {:.1} м/с    WASD   Мышь    Пробел / Ctrl",
+                    t.height, t.speed
+                ),
+                "heal" => "ЛКМ    Лечение и восстановление здоровья".into(),
+                _ => format!(
+                    "{}     Попадания {}    Очки {:.0}",
+                    match t.kind.as_str() {
+                        "melee" => "ЛКМ   Удар    ПКМ   Бросок",
+                        "hands" => "ЛКМ   Удар",
+                        "blast" => "ЛКМ   Пуск    R   Перезарядка",
+                        _ => "ЛКМ   Стрельба    R   Перезарядка",
+                    },
+                    t.hits,
+                    t.points
+                ),
+            };
+            glass::telemetry(
+                p,
+                r.left_top() + vec2(16., if stats { 86. } else { 50. }),
+                &info,
+            );
+        }
+        let mode = if trial.is_some() {
+            "Испытание"
+        } else if active {
             "Физика"
         } else {
             "Осмотр"
         };
         let pos = r.left_top() + vec2(16., if stats { 52. } else { 16. });
-        glass::telemetry(
-            p,
-            pos,
-            &format!("{name}   /   {mode}     •     F2   Выбор     PgUp / PgDn   Смена"),
-        );
+        let status = if let Some((_, kit)) = &self.field {
+            let suit = self.items.get(&kit.suit).map_or("", |i| i.title.as_str());
+            format!("Q   Спавн     F4   Камера     •     {suit}     •     {name}")
+        } else {
+            format!("{name}   /   {mode}     •     F2   Выбор     PgUp / PgDn   Смена")
+        };
+        if trial.is_some() {
+            let inv = &sim.inventory;
+            let ammo = if let Some(w) = inv.active().filter(|w| w.capacity > 0) {
+                if inv.reloading() {
+                    "Перезарядка".into()
+                } else {
+                    format!("{} / {}", w.clip, inv.reserve())
+                }
+            } else {
+                String::new()
+            };
+            glass::telemetry(
+                p,
+                r.right_top() + vec2(-202., if stats { 52. } else { 16. }),
+                &format!("ОЗ   {:.0}    {ammo}", sim.health),
+            );
+        }
+        glass::telemetry(p, pos, &status);
     }
 
     pub fn menu(&mut self, ui: &mut egui::Ui) -> Option<usize> {
         let ctx = ui.ctx().clone();
         let screen = ctx.content_rect();
-        let width = (screen.width() * 0.38).clamp(312., 398.);
+        let width = (screen.width() * 0.38)
+            .clamp(312., if self.workshop { 462. } else { 398. })
+            .min(screen.width() - 40.);
         let height = (screen.height() - 44.).clamp(390., 710.);
         let origin = screen.left_center() + vec2(20., -height * 0.5);
         let frame = Rect::from_min_size(origin, vec2(width, height));
@@ -221,15 +445,25 @@ impl Roster {
                         );
                     });
                     ui.label(
-                        RichText::new("Выбор персонажа")
-                            .size(23.)
-                            .strong()
-                            .color(TEXT),
+                        RichText::new(if self.field.is_some() {
+                            "Меню спавна"
+                        } else if self.workshop {
+                            "Персонажи и предметы"
+                        } else {
+                            "Выбор персонажа"
+                        })
+                        .size(23.)
+                        .strong()
+                        .color(TEXT),
                     );
                     ui.horizontal(|ui| {
                         let w = (ui.available_width() - 6.) * 0.5;
-                        for (n, title) in ["Манекен", "Вектор 02"].into_iter().enumerate()
-                        {
+                        let commands = if self.field.is_some() {
+                            ["Убрать последний", "Очистить спавн"]
+                        } else {
+                            ["Манекен", "Вектор 02"]
+                        };
+                        for (n, title) in commands.into_iter().enumerate() {
                             if ui
                                 .add_sized(
                                     [w, 33.],
@@ -251,11 +485,15 @@ impl Roster {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 3.;
                         for (tab, name) in [
+                            (Some(Group::Other), "Аддоны"),
                             (Some(Group::Cast), "Герои"),
                             (Some(Group::Citizens), "Жители"),
                             (Some(Group::Creatures), "Существа"),
                             (None, "Все"),
                         ] {
+                            if tab == Some(Group::Other) && !self.workshop {
+                                continue;
+                            }
                             if ui
                                 .selectable_label(self.tab == tab && self.search.is_empty(), name)
                                 .clicked()
@@ -265,6 +503,28 @@ impl Roster {
                             }
                         }
                     });
+                    if self.tab == Some(Group::Other)
+                        && self.search.is_empty()
+                        && !self.items.is_empty()
+                    {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.;
+                            for (i, name) in [
+                                "Играть",
+                                "Тело",
+                                "Стрельба",
+                                "Бой",
+                                "Взрывы",
+                                "Ещё",
+                                "Модели",
+                            ]
+                            .iter()
+                            .enumerate()
+                            {
+                                ui.selectable_value(&mut self.section, i, *name);
+                            }
+                        });
+                    }
                     let ids = self.filtered();
                     if search.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
                         choice = ids.first().copied();
@@ -290,7 +550,12 @@ impl Roster {
                             });
                         }
                         egui::ScrollArea::vertical()
-                            .id_salt(("actors", self.tab.map(|t| t as u8), &self.search))
+                            .id_salt((
+                                "actors",
+                                self.tab.map(|t| t as u8),
+                                self.section,
+                                &self.search,
+                            ))
                             .max_height(list_h)
                             .auto_shrink([false, false])
                             .show_rows(ui, 38., ids.len(), |ui, range| {
@@ -319,7 +584,28 @@ impl Roster {
                                     p.text(
                                         at + vec2(0., 18.),
                                         egui::Align2::LEFT_TOP,
-                                        &e.path,
+                                        self.items
+                                            .get(&e.path)
+                                            .map(|d| match d.kind.as_str() {
+                                                "heal" => "Лечение   /   восстановление",
+                                                "actor" if d.class.contains("scientist") => {
+                                                    "NPC   /   преследование"
+                                                }
+                                                "actor" => {
+                                                    if self.field.is_some() {
+                                                        "Костюм   /   надеть или поставить NPC"
+                                                    } else {
+                                                        "Костюм   /   ходьба и падения"
+                                                    }
+                                                }
+                                                "rotor" => "Миникоптер   /   полёт",
+                                                "melee" => "Ближний бой   /   бросок",
+                                                "hands" => "Без оружия   /   удар",
+                                                "bow" => "Лук   /   полёт стрелы",
+                                                "blast" => "Снаряд   /   взрыв",
+                                                _ => "Тир   /   стрельба",
+                                            })
+                                            .unwrap_or(&e.path),
                                         egui::FontId::proportional(11.),
                                         MUTED,
                                     );
@@ -339,11 +625,19 @@ impl Roster {
                         );
                     }
                     ui.separator();
-                    ui.checkbox(&mut self.inspect, "Только осмотр модели без ходьбы");
+                    if self.field.is_some() {
+                        ui.checkbox(&mut self.inspect, "Поставить перед собой вместо экипировки");
+                    } else {
+                        ui.checkbox(&mut self.inspect, "Только осмотр модели");
+                    }
                     ui.label(
-                        RichText::new("F2 / Esc   Вернуться в зал      •      PgUp / PgDn   Смена")
-                            .size(12.)
-                            .color(MUTED),
+                        RichText::new(if self.field.is_some() {
+                            "Q / Esc   В лес     •     Костюм надевается на игрока"
+                        } else {
+                            "F2 / Esc   Вернуться в зал      •      PgUp / PgDn   Смена"
+                        })
+                        .size(12.)
+                        .color(MUTED),
                     );
                 });
             });

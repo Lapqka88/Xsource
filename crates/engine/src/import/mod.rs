@@ -10,10 +10,11 @@ mod normal;
 mod sky;
 mod vmf;
 mod volumes;
+pub mod workshop;
 use crate::{Entity, Kind, Mesh, Scene, Vec3, rotation};
 use anyhow::{Context, Result, bail, ensure};
 pub use assets::parse_phy_properties;
-pub use content::{Content, GameInfoSummary, clean};
+pub use content::{Content, GameInfoSummary, clean, read_limited};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},

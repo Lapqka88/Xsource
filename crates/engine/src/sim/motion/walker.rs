@@ -26,6 +26,7 @@ pub(super) struct Walker {
     pub(super) paused: bool,
     pub(super) run: bool,
     pub(super) attention: f32,
+    next_attack: f32,
 }
 
 const ROUTE: [Vec3; 4] = [
@@ -197,6 +198,7 @@ pub(in crate::sim) fn spawn_walkers(
             paused: false,
             run: false,
             attention: 0.,
+            next_attack: 0.,
         }));
         controllers.push(actor);
     }
@@ -354,16 +356,49 @@ impl Simulation {
                     agent.set_state(NpcState::Idle);
                     continue;
                 }
-                if to_meters(e.pos).truncate().distance(ROUTE[*n].truncate()) < 0.29 {
+                if self.wilderness.is_none()
+                    && to_meters(e.pos).truncate().distance(ROUTE[*n].truncate()) < 0.29
+                {
                     *n = (*n + 1) % ROUTE.len();
                 }
-                let goal = to_hammer(ROUTE[*n]);
+                let pursuit = e.property("xsource_pursuit") == Some("1");
+                let goal = if pursuit {
+                    let delta = self.player_pos - e.pos;
+                    if delta.length_squared() < to_hammer(1.25_f32).powi(2) {
+                        agent.set_state(NpcState::Idle);
+                        if self.time >= w.next_attack
+                            && self.collision.clear_path(
+                                scene,
+                                e.pos + Vec3::Z * 48.,
+                                self.player_pos + Vec3::Z * 48.,
+                                Some(id),
+                            )
+                        {
+                            self.inventory.damage(&mut self.health, 8.);
+                            w.next_attack = self.time + 1.3;
+                        }
+                        continue;
+                    }
+                    self.player_pos - delta.normalize_or_zero() * to_hammer(0.7)
+                } else if self.wilderness.is_some() {
+                    let offset = ROUTE[*n] - ROUTE[3];
+                    if to_meters(e.pos)
+                        .truncate()
+                        .distance(actor.origin.truncate() + offset.truncate())
+                        < 0.29
+                    {
+                        *n = (*n + 1) % ROUTE.len();
+                    }
+                    to_hammer(actor.origin + ROUTE[*n] - ROUTE[3])
+                } else {
+                    to_hammer(ROUTE[*n])
+                };
                 let current = match &agent.state {
                     NpcState::WalkTo { dest, .. } if !w.run => Some(*dest),
                     NpcState::RunTo { dest, .. } if w.run => Some(*dest),
                     _ => None,
                 };
-                if current != Some(goal) {
+                if current.is_none_or(|dest| dest.distance_squared(goal) > 1.) {
                     self.npcs.command_move_to(scene, id, goal, w.run);
                 }
             }

@@ -118,7 +118,7 @@ impl Inventory {
         *n = n.saturating_add(count).min(500);
         before != *n
     }
-    fn give(&mut self, e: &Entity, health: &mut f32) -> bool {
+    pub(super) fn give(&mut self, e: &Entity, health: &mut f32) -> bool {
         let class = e.property("classname").unwrap_or("").to_ascii_lowercase();
         match class.as_str() {
             "item_suit" => {
@@ -201,7 +201,7 @@ impl Inventory {
             self.selected = next;
         }
     }
-    fn advance(&mut self, input: PlayerInput, dt: f32) -> Option<(f32, f32, String)> {
+    pub(super) fn advance(&mut self, input: PlayerInput, dt: f32) -> Option<(f32, f32, String)> {
         self.cooldown = (self.cooldown - dt).max(0.);
         self.flash = (self.flash - dt).max(0.);
         self.hit_feedback = (self.hit_feedback - dt).max(0.);

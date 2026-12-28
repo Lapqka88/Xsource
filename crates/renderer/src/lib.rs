@@ -1093,7 +1093,11 @@ impl Renderer {
                 o,
                 stats: &mut stats,
             });
-        } else {
+        }
+        // Valley writes HDR, motion and scene depth, including water. Keep all
+        // three for ordinary actors/props and the private view-model pass.
+        let outdoor = world.valley.is_some();
+        if world.coast.is_none() && (!outdoor || s.entities.iter().any(|e| e.mesh.is_some())) {
             if o.shadows && !(use_rt && o.rtx_shadows) {
                 let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Sun shadow map"),
@@ -1115,7 +1119,7 @@ impl Renderer {
             ] {
                 let sky = layer == geometry::Layer::Sky;
                 let held = layer == geometry::Layer::Equipment;
-                if sky && !world.geometry.has_sky || held && o.held.is_none() {
+                if sky && (outdoor || !world.geometry.has_sky) || held && o.held.is_none() {
                     continue;
                 }
                 // Keep true scene depth for SSAO and motion reprojection. The
@@ -1131,7 +1135,7 @@ impl Renderer {
                 };
                 let attachment = |v| {
                     color_clear(v).map(|mut a| {
-                        if held || (!sky && world.geometry.has_sky) {
+                        if outdoor || held || (!sky && world.geometry.has_sky) {
                             a.ops.load = wgpu::LoadOp::Load;
                         }
                         a
@@ -1151,7 +1155,15 @@ impl Renderer {
                         attachment(&self.targets.hdr),
                         attachment(&self.targets.motion),
                     ],
-                    depth_stencil_attachment: depth(z),
+                    depth_stencil_attachment: depth(z).map(|mut a| {
+                        if outdoor
+                            && !held
+                            && let Some(ops) = &mut a.depth_ops
+                        {
+                            ops.load = wgpu::LoadOp::Load;
+                        }
+                        a
+                    }),
                     ..Default::default()
                 });
                 if !sky

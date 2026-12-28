@@ -8,16 +8,22 @@ use xsource::{
 };
 fn main() -> anyhow::Result<()> {
     let mut fs = Content::default();
-    let root = std::env::args_os()
-        .nth(1)
+    let mut args = std::env::args_os().skip(1);
+    let root = args
+        .next()
         .ok_or_else(|| anyhow::anyhow!("Укажите каталог игры"))?;
+    let workshop = args.next();
+    let models = workshop
+        .as_deref()
+        .map(|dir| xsource::import::workshop::mount(&mut fs, std::path::Path::new(dir)))
+        .transpose()?;
     fs.mount(std::path::Path::new(&root))?;
-    let all = actors::catalog(&fs);
+    let all = models.unwrap_or_else(|| actors::catalog(&fs));
     let mut passed = 0;
     let mut active = 0;
     let mut failures = 0;
     for key in &all {
-        if actors::group(key) == Group::Other {
+        if workshop.is_none() && actors::group(key) == Group::Other {
             continue;
         }
         let mut scene = match fs

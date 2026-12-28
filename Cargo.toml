@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/engine", "crates/renderer", "crates/studio", "crates/mcp"]
+members = ["crates/engine", "crates/renderer", "crates/studio", "crates/mcp", "crates/addons"]
 default-members = ["crates/studio"]
 exclude = ["third_party/sp-fidelity-wgpu"]
 resolver = "3"

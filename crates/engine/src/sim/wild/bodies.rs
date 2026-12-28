@@ -353,6 +353,127 @@ impl Wilderness {
         }
         result
     }
+
+    // The broad phase can sleep when the forest contains no dynamic props.
+    // Test streamed shapes directly so the first shot still hits the terrain.
+    pub(in crate::sim) fn shot(
+        &self,
+        r: &RigidWorld,
+        origin: Vec3,
+        dir: Vec3,
+        distance: f32,
+    ) -> Option<(f32, Vec3)> {
+        let ray = Ray::new(origin, dir);
+        let mut best = distance;
+        let mut normal = None;
+        let mut check = |h: ColliderHandle| {
+            let c = &r.world.colliders[h];
+            if let Some(hit) = c
+                .shape()
+                .cast_ray_and_get_normal(c.position(), &ray, best, true)
+                && hit.time_of_impact < best
+            {
+                best = hit.time_of_impact;
+                normal = Some(hit.normal);
+            }
+        };
+        // Ground is handled below, including deformable sand outside the
+        // player's current collision tiles.
+        for a in self.active.values() {
+            check(a.handle);
+        }
+        for f in self.moved.values() {
+            if let Some(h) = f.handle {
+                for &c in r.world.bodies[h].colliders() {
+                    check(c);
+                }
+            }
+        }
+        // Projectiles can travel past the physics stream radius. Intersect
+        // the same height samples as the player, then refine the first crossing.
+        let height = |p: Vec3| self.surface(p.truncate()).h;
+        let mut t = 0.;
+        let mut above = origin.z - height(origin);
+        while t < best {
+            let next = (t + (above * 0.35).clamp(0.08, 0.6)).min(best);
+            let point = origin + dir * next;
+            above = point.z - height(point);
+            if above <= 0. {
+                let mut end = next;
+                for _ in 0..9 {
+                    let mid = (t + end) * 0.5;
+                    let p = origin + dir * mid;
+                    if p.z > height(p) {
+                        t = mid;
+                    } else {
+                        end = mid;
+                    }
+                }
+                let p = origin + dir * end;
+                let slope = |v| height(p - v) - height(p + v);
+                return Some((
+                    end,
+                    Vec3::new(slope(Vec3::X * 0.08), slope(Vec3::Y * 0.08), 0.16).normalize(),
+                ));
+            }
+            t = next;
+        }
+        normal.map(|n| (best, n))
+    }
+
+    pub(in crate::sim) fn impact(
+        &mut self,
+        r: &mut RigidWorld,
+        pos: Vec3,
+        dir: Vec3,
+        damage: f32,
+        blast: bool,
+    ) -> bool {
+        let radius = if blast { 4.5 } else { 0.12 };
+        let objects =
+            self.active
+                .values()
+                .map(|a| (a.object, a.handle))
+                .chain(self.moved.values().filter_map(|f| {
+                    Some((f.source, *r.world.bodies[f.handle?].colliders().first()?))
+                }))
+                .filter(|&(_, h)| {
+                    let c = &r.world.colliders[h];
+                    c.shape().distance_to_point(c.position(), pos, true) < radius
+                })
+                .take(24)
+                .collect::<Vec<_>>();
+        let mut hit = false;
+        for (o, _) in objects {
+            if matches!(o.kind, Species::Stump | Species::Shrub) {
+                continue;
+            }
+            if o.kind.tree() && !self.moved.contains_key(&o.id) {
+                let cut = self.cuts.entry(o.id).or_default();
+                let area = std::f32::consts::PI * o.radius.powi(2);
+                *cut =
+                    (*cut + damage * if blast { 0.0007 } else { 0.00009 } / area.max(0.01)).min(1.);
+                hit = true;
+                if *cut < 1. {
+                    continue;
+                }
+            }
+            self.release_object(r, o);
+            if let Some(h) = self.moved[&o.id].handle {
+                let b = &mut r.world.bodies[h];
+                let axis = if blast {
+                    (b.translation() - pos + Vec3::Z * 0.25).normalize_or_zero()
+                } else {
+                    dir
+                };
+                let impulse = (damage * if blast { 2.8 } else { 0.42 }).min(b.mass() * 15.);
+                b.apply_impulse_at_point(axis * impulse, pos, true);
+                hit = true;
+            }
+        }
+        hit
+    }
+
     pub(in crate::sim) fn simulating(&self) -> bool {
         self.moved.values().any(|f| f.handle.is_some())
     }
@@ -556,6 +677,31 @@ impl Landscape {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workshop_strike_accelerates_a_loose_stone() {
+        let c = Config {
+            span: 1024,
+            ..Default::default()
+        };
+        let s = c.scene(Landmark::Meadow).unwrap();
+        let mut sim = Simulation::start(&s);
+        let w = sim.wilderness.as_mut().unwrap();
+        let o = Object {
+            id: 0xffe00000,
+            kind: Species::Pebble,
+            pos: to_meters(sim.player_pos) + Vec3::Z,
+            yaw: 0.,
+            height: 0.1,
+            radius: 0.05,
+            width: 0.05,
+        };
+        w.release_object(&mut sim.rigids, o);
+        let h = w.moved[&o.id].handle.unwrap();
+        let p = sim.rigids.world.bodies[h].translation();
+        assert!(w.impact(&mut sim.rigids, p, Vec3::X, 44., false));
+        assert!(sim.rigids.world.bodies[h].linvel().x > 0.);
+    }
+
     #[test]
     fn wood_drifts_while_the_stone_sinks_to_the_same_streambed() {
         let c = Config {

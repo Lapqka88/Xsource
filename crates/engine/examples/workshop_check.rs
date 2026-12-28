@@ -1,0 +1,208 @@
+//! Exercise registered local items without opening a window or exporting game assets.
+use anyhow::{Context, Result, ensure};
+use std::path::PathBuf;
+use xsource::{
+    Vec3,
+    import::{
+        Content,
+        workshop::{definitions, mount},
+    },
+    sim::{FIXED_STEP, PlayerInput, Simulation, units::to_hammer, workshop},
+};
+fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1).map(PathBuf::from);
+    let game = args.next().context("Укажите папку игровых данных")?;
+    let root = args.next().context("Укажите каталог Workshop")?;
+    let json = args.next().context("Укажите файл описаний")?;
+    let mut content = Content::default();
+    let keys = mount(&mut content, &root)?;
+    let items = definitions(&json, &keys)?;
+    content.mount(&game)?;
+    let mut failed = 0;
+    for (key, d) in &items {
+        let mut scene = match workshop::room(&mut content, key, d) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("ОШИБКА {} — {e}", d.class);
+                failed += 1;
+                continue;
+            }
+        };
+        let mut sim = Simulation::start(&scene);
+        let mut input = PlayerInput {
+            yaw: sim.yaw,
+            pitch: sim.pitch,
+            ..Default::default()
+        };
+        let mut peak = 0f32;
+        for i in 0..if d.kind == "blast" {
+            420
+        } else if d.kind == "actor" {
+            150
+        } else {
+            90
+        } {
+            let mut cam = sim.camera(49.);
+            if let Some(m) = sim.motion_states().next() {
+                // Lead a moving target for a 10 m/s throw. The game itself never adjusts aim.
+                let aim = m.center_m + Vec3::Z * 0.25;
+                let lead = if d.kind == "melee" {
+                    let t = (xsource::sim::units::to_meters(cam.pos) - aim).length() / 10.;
+                    Vec3::new(1.25 * t, 0., 4.905 * t * t - 2.4 * t)
+                } else {
+                    Vec3::ZERO
+                };
+                cam.look_at(to_hammer(aim + lead));
+                input.yaw = cam.yaw;
+                input.pitch = cam.pitch;
+            }
+            input.jump = d.kind == "rotor";
+            input.forward = if input.jump { 0.6 } else { 0. };
+            input.primary_action = i == 10 && d.kind != "melee";
+            input.secondary_action = i == 10 && d.kind == "melee";
+            sim.step(&mut scene, input, FIXED_STEP);
+            peak = peak.max(sim.inventory.flash);
+        }
+        let state = sim.trial.as_ref();
+        let hits = state.map_or(0, |t| t.hits);
+        let held = sim.held_view(&sim.camera(49.)).is_some();
+        let steps = sim.motion_states().next().map_or(0, |m| m.steps);
+        let ok = match d.kind.as_str() {
+            "actor" => steps >= 2,
+            "rotor" => state.is_some_and(|t| t.height > 1. && t.speed > 1.),
+            "heal" => held && sim.health > 35.,
+            "gun" => held && hits > 0 && peak > 0.,
+            "bow" | "melee" => held && hits > 0,
+            "blast" => {
+                held && peak > 0.
+                    && scene
+                        .entities
+                        .iter()
+                        .filter(|e| e.property("xsource_projectile").is_some())
+                        .all(|e| e.hidden)
+            }
+            "hands" => held,
+            _ => false,
+        } && scene.validate().is_ok()
+            && scene
+                .meshes
+                .iter()
+                .all(|m| m.vertices.iter().all(|v| v.pos.is_finite()));
+        println!(
+            "{} {} • {} • шаги {steps} • попадания {hits} • здоровье {:.1} • вид {held} • звуков {}",
+            if ok { "OK" } else { "ОШИБКА" },
+            d.class,
+            d.kind,
+            sim.health,
+            scene.audio_clips.len()
+        );
+        failed += usize::from(!ok);
+    }
+    println!(
+        "Моделей {}, записей {}, ошибок {failed}",
+        keys.len(),
+        items.len()
+    );
+    ensure!(
+        failed == 0 && !items.is_empty(),
+        "Проверьте журнал испытаний"
+    );
+    if args
+        .next()
+        .is_some_and(|s| s == std::path::Path::new("--field"))
+    {
+        use xsource::{
+            sim::units::to_meters,
+            wild::{Config, Landmark},
+        };
+        let config = Config {
+            seed: 731,
+            ..Default::default()
+        };
+        let base = config.scene(Landmark::Field).map_err(anyhow::Error::msg)?;
+        let mut kit = workshop::Kit::new(&items);
+        let spawn = base.spawn().context("Нет старта")?;
+        let eye = to_meters(spawn.pos);
+        let npc = eye + Vec3::X * 4.;
+        let world = xsource::wild::Landscape::shared(config).map_err(anyhow::Error::msg)?;
+        let floor = world.at(npc.truncate()).h;
+        kit.props.push((
+            kit.suit.clone(),
+            to_hammer(npc.with_z(floor + 0.05)),
+            180.,
+            true,
+        ));
+        kit.props.push((
+            kit.tool.clone(),
+            spawn.pos + to_hammer(Vec3::new(1.5, 1.5, 1.)),
+            0.,
+            false,
+        ));
+        let mut field = kit.assemble(&mut content, &items, base.clone())?;
+        let mut sim = Simulation::start(&field);
+        let drop = field
+            .entities
+            .iter()
+            .position(|e| e.property("xsource_drop").is_some())
+            .unwrap();
+        ensure!(
+            sim.body_state(drop).is_some(),
+            "Предмет не включён в физику"
+        );
+        let initial = field.entities[drop].pos.z;
+        let mut steps = 0;
+        for i in 0..180 {
+            let state = sim.motion_states().next().context("Нет физического NPC")?;
+            steps = steps.max(state.steps);
+            let mut cam = sim.camera(53.);
+            cam.look_at(to_hammer(state.center_m + Vec3::Z * 0.19));
+            let input = PlayerInput {
+                yaw: cam.yaw,
+                pitch: cam.pitch,
+                primary_action: i == 80,
+                ..Default::default()
+            };
+            sim.step(&mut field, input, FIXED_STEP);
+        }
+        let hits = sim.trial.as_ref().unwrap().hits;
+        println!(
+            "Поле • шагов {steps} • попаданий {hits} • падение предмета {:.2} м",
+            to_meters(initial - field.entities[drop].pos.z)
+        );
+        ensure!(
+            steps > 0 && hits > 0 && field.entities[drop].pos.z < initial,
+            "Проверьте спавн и выстрел"
+        );
+        ensure!(sim.held_view(&sim.camera(53.)).is_some());
+        sim.set_third_person(&mut field, true);
+        ensure!(sim.third_person && sim.held_view(&sim.camera(53.)).is_none());
+        sim.set_third_person(&mut field, false);
+        kit.props.clear();
+        kit.tool = items
+            .iter()
+            .find(|(_, d)| d.kind == "rotor")
+            .context("Нет миникоптера")?
+            .0
+            .clone();
+        let mut field = kit.assemble(&mut content, &items, base)?;
+        let mut sim = Simulation::start(&field);
+        for _ in 0..135 {
+            sim.step(
+                &mut field,
+                PlayerInput {
+                    jump: true,
+                    forward: 0.25,
+                    ..Default::default()
+                },
+                FIXED_STEP,
+            );
+        }
+        let t = sim.trial.as_ref().unwrap();
+        println!(
+            "Полёт • высота {:.2} м • скорость {:.2} м/с",
+            t.height, t.speed
+        );
+        ensure!(t.height > 2. && t.speed > 1.);
+    }
+    Ok(())
+}

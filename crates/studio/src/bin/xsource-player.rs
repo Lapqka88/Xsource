@@ -42,6 +42,9 @@ struct Args {
     motion: motion_lab::MotionArgs,
     actors: Option<PathBuf>,
     actor: Option<String>,
+    workshop: Option<PathBuf>,
+    definitions: Option<PathBuf>,
+    third_person: bool,
     coast: bool,
     camp: bool,
     game: Option<xsource::sim::BeachGame>,
@@ -73,6 +76,9 @@ impl Default for Args {
             motion: Default::default(),
             actors: None,
             actor: None,
+            workshop: None,
+            definitions: None,
+            third_person: false,
             coast: false,
             camp: false,
             game: None,
@@ -115,6 +121,9 @@ fn parse_args() -> Result<Args> {
             continue;
         }
         match arg.as_str() {
+            "--third-person" => a.third_person = true,
+            "--workshop" => a.workshop = Some(value()?.into()),
+            "--definitions" => a.definitions = Some(value()?.into()),
             "--actors" => a.actors = Some(value()?.into()),
             "--actor" => a.actor = Some(value()?),
             "--coast" => a.coast = true,
@@ -171,7 +180,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--mount АДДОН.gma] [--actor models/ИМЯ.mdl]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk    Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk    Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -184,13 +193,28 @@ fn parse_args() -> Result<Args> {
         a.actor.is_none() || a.actors.is_some(),
         "Для --actor нужна папка игры в --actors"
     );
+    ensure!(
+        a.workshop.is_none() || a.actors.is_some(),
+        "Для --workshop нужен --actors"
+    );
+    ensure!(
+        a.definitions.is_none() || a.workshop.is_some(),
+        "Для --definitions нужен --workshop"
+    );
     if a.actors.is_some() {
         ensure!(
             a.motion.lab.is_none() && a.motion.shove.is_none(),
             "Не совмещайте --actors с --motion, --walk или --shove"
         );
-        a.motion.lab = Some(motion_lab::Lab::Mannequin);
-        a.start_paused |= a.actor.is_none();
+        if a.terrain.enabled {
+            ensure!(
+                a.definitions.is_some(),
+                "Для спавна в лесу нужны --workshop и --definitions"
+            );
+        } else {
+            a.motion.lab = Some(motion_lab::Lab::Mannequin);
+            a.start_paused |= a.actor.is_none();
+        }
     }
     if let Some(target) = a.target.clone() {
         if let Some(root) = import::map_root(&target) {
@@ -437,9 +461,20 @@ impl PlayerApp {
         let mut roster = args
             .actors
             .as_deref()
-            .map(|root| actors::Roster::open(root, &args.mounts))
+            .map(|root| {
+                actors::Roster::open(
+                    root,
+                    &args.mounts,
+                    args.workshop.as_deref(),
+                    args.definitions.as_deref(),
+                )
+            })
             .transpose()?;
-        if let (Some(r), Some(path)) = (&mut roster, &args.actor) {
+        if let Some(r) = &mut roster
+            && args.terrain.enabled
+        {
+            scene = r.start_field(scene, args.actor.as_deref())?;
+        } else if let (Some(r), Some(path)) = (&mut roster, &args.actor) {
             scene = r.select_path(path)?;
         }
         cc.egui_ctx.set_visuals(glass::visuals());
@@ -537,6 +572,9 @@ impl PlayerApp {
             } else {
                 sim.seek_preview(&mut scene, t);
             }
+        }
+        if args.third_person {
+            sim.set_third_person(&mut scene, true);
         }
         renderer.resize_scaled([800, 600], options.upscale);
         renderer.upload(&scene)?;
@@ -677,7 +715,16 @@ impl PlayerApp {
         let Some(roster) = &mut self.roster else {
             return;
         };
-        let scene = match roster.room(index) {
+        let field = roster.field.is_some();
+        let old_field = roster.field.as_ref().map(|(_, kit)| kit.clone());
+        let third = self.sim.third_person;
+        let old_health = self.sim.health;
+        let result = if field {
+            roster.field_scene(index, &self.sim, &self.scene)
+        } else {
+            roster.room(index)
+        };
+        let scene = match result {
             Ok(scene) => scene,
             Err(e) => {
                 roster.error = Some(format!("Не удалось открыть модель — {e}"));
@@ -692,8 +739,15 @@ impl PlayerApp {
         if self.paused {
             roster.opened = true;
             roster.error = self.notice.take().map(|(s, _)| s);
+            if let (Some((_, kit)), Some(old)) = (&mut roster.field, old_field) {
+                *kit = old;
+            }
         } else {
             self.skip_motion = true;
+            if field {
+                self.sim.health = old_health.max(1.);
+                self.sim.set_third_person(&mut self.scene, third);
+            }
             roster.selected = index;
             roster.opened = false;
             roster.error = None;
@@ -819,7 +873,8 @@ impl eframe::App for PlayerApp {
             }
             self.set_paused(&ctx, !self.paused);
         } else if let Some(roster) = &mut self.roster
-            && ctx.input(|i| i.key_pressed(Key::F2))
+            && (ctx.input(|i| i.key_pressed(Key::F2))
+                || (!ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(Key::Q))))
         {
             roster.opened = !opened;
             self.set_paused(&ctx, !opened);
@@ -830,6 +885,10 @@ impl eframe::App for PlayerApp {
             self.select_actor(&ctx, index);
         }
 
+        if !self.paused && ctx.input(|i| i.key_pressed(Key::F4)) {
+            self.sim
+                .set_third_person(&mut self.scene, !self.sim.third_person);
+        }
         if ctx.input(|i| i.key_pressed(Key::F1)) {
             self.telemetry = !self.telemetry;
         }
@@ -853,6 +912,7 @@ impl eframe::App for PlayerApp {
         if !self.paused {
             if (self.sim.health <= 0. && ctx.input(|i| i.key_pressed(Key::Enter)))
                 || (ctx.input(|i| i.key_pressed(Key::R))
+                    && (self.sim.trial.is_none() || ctx.input(|i| i.modifiers.shift))
                     && xsource::sim::motion::is_lab(&self.scene))
             {
                 self.restart_level(&ctx);
@@ -886,6 +946,8 @@ impl eframe::App for PlayerApp {
                 input.crouch = i.modifiers.ctrl;
                 input.interact = i.key_pressed(Key::E);
                 play_hud::read_actions(i, &mut input);
+                input.secondary_action =
+                    i.pointer.secondary_pressed() || i.pointer.secondary_down();
                 play_hud::walk_controls(i, &self.scene, &mut self.sim);
                 input.toggle_noclip = i.key_pressed(Key::V);
             });
@@ -957,21 +1019,27 @@ impl eframe::App for PlayerApp {
             if self.paused {
                 return;
             }
-            play_hud::draw_play_hud(
-                &painter,
-                rect,
-                &self.scene,
-                Some(&self.sim),
-                self.paused,
-                if self.sim.motion_states().next().is_some()
-                    && xsource::sim::motion::is_lab(&self.scene)
-                {
-                    "R — заново      Esc — пауза"
-                } else {
-                    "Esc — пауза"
-                },
-                self.show_subtitles,
-            );
+            if !self.sim.piloting() {
+                play_hud::draw_play_hud(
+                    &painter,
+                    rect,
+                    &self.scene,
+                    Some(&self.sim),
+                    self.paused,
+                    if self.sim.motion_states().next().is_some()
+                        && xsource::sim::motion::is_lab(&self.scene)
+                    {
+                        if self.sim.trial.is_some() {
+                            "Shift+R — заново      Esc — пауза"
+                        } else {
+                            "R — заново      Esc — пауза"
+                        }
+                    } else {
+                        "Esc — пауза"
+                    },
+                    self.show_subtitles,
+                );
+            }
 
             if let Some(roster) = &self.roster {
                 roster.hint(
@@ -979,6 +1047,7 @@ impl eframe::App for PlayerApp {
                     rect,
                     self.sim.motion_states().next().is_some(),
                     self.telemetry,
+                    &self.sim,
                 );
             }
             // Top-left telemetry badge

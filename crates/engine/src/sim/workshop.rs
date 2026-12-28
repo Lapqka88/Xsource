@@ -1,0 +1,818 @@
+//! Native trials for declarative Workshop items. No script or OS callbacks.
+use super::{
+    FIXED_STEP, Inventory, PlayerInput, Simulation, motion,
+    units::{to_hammer, to_meters},
+};
+use crate::{
+    Camera, Entity, Kind, Material, Scene, Vec3,
+    import::{Content, workshop::Item},
+    io::prop_f32,
+    rotation,
+};
+use anyhow::{Context, Result, ensure};
+use std::sync::Arc;
+
+fn place(room: &mut Scene, mut source: Scene) -> Result<usize> {
+    let slot = source
+        .entities
+        .first()
+        .and_then(|e| e.mesh)
+        .context("Нет меша")?;
+    ensure!(slot < source.meshes.len(), "Неверный меш");
+    let mut mesh = source.meshes.swap_remove(slot);
+    ensure!(
+        !mesh.vertices.is_empty() && !mesh.indices.is_empty(),
+        "Пустой меш"
+    );
+    let offset = u32::try_from(room.materials.len())?;
+    for v in &mut Arc::make_mut(&mut mesh).vertices {
+        ensure!(
+            (v.material as usize) < source.materials.len(),
+            "Неверный материал"
+        );
+        v.material = v
+            .material
+            .checked_add(offset)
+            .context("Переполнение материалов")?;
+    }
+    room.materials.append(&mut source.materials);
+    let mut e = Entity::new(source.name, Kind::Prop, Vec3::ZERO);
+    e.solid = false;
+    e.hidden = true;
+    e.mesh = Some(room.meshes.len());
+    room.meshes.push(mesh);
+    room.entities.push(e);
+    Ok(room.entities.len() - 1)
+}
+
+// Rebind each vertex from the hands' reference pose to the view model's
+// reference pose. Both rigs may have the same names at different indices.
+fn merge_hands(s: &mut Scene, id: usize, mut hands: Scene) -> Result<()> {
+    let source = hands
+        .entities
+        .first()
+        .and_then(|e| e.mesh)
+        .context("Нет модели рук")?;
+    let Some(h) = hands.meshes.get(source) else {
+        return Ok(());
+    };
+    let Some(hr) = &h.skeleton else { return Ok(()) };
+    let model = Arc::make_mut(&mut s.meshes[s.entities[id].mesh.unwrap()]);
+    let Some(skeleton) = &mut model.skeleton else {
+        return Ok(());
+    };
+    let rig = Arc::make_mut(skeleton);
+    if model.vertices.len() != rig.vertices.len() || h.vertices.len() != hr.vertices.len() {
+        return Ok(());
+    }
+    let mut table = vec![];
+    for b in &hr.bones {
+        let Some(n) = rig
+            .bones
+            .iter()
+            .position(|q| q.name.eq_ignore_ascii_case(&b.name))
+        else {
+            table.push(None);
+            continue;
+        };
+        let m = rig.bones[n].inverse_bind.inverse() * b.inverse_bind;
+        table.push((m.is_finite() && n <= 255).then_some((n as u8, m)));
+    }
+    for _ in 0..hr.bones.len().min(16) {
+        let mut changed = false;
+        for (i, b) in hr.bones.iter().enumerate() {
+            if table[i].is_none()
+                && let Some(&Some(mapping)) = table.get(b.parent as usize)
+            {
+                table[i] = Some(mapping);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let base = u32::try_from(s.materials.len())?;
+    let start = u32::try_from(model.vertices.len())?;
+    let mut vertices = Vec::with_capacity(h.vertices.len());
+    let mut skin = Vec::with_capacity(h.vertices.len());
+    for (v, sv) in h.vertices.iter().zip(&hr.vertices) {
+        let mut sv = *sv;
+        let mut pivot = None;
+        for i in 0..3 {
+            if sv.weights[i] <= 0.00001 {
+                continue;
+            }
+            let Some(&(idx, m)) = table.get(sv.bones[i] as usize).and_then(Option::as_ref) else {
+                sv.weights[i] = 0.;
+                continue;
+            };
+            sv.bones[i] = idx;
+            if pivot.is_none_or(|(w, _)| w < sv.weights[i]) {
+                pivot = Some((sv.weights[i], m));
+            }
+        }
+        let m = if let Some((_, m)) = pivot {
+            m
+        } else {
+            let target = if sv.bind_pos.x > 0. {
+                "_L_Forearm"
+            } else {
+                "_R_Forearm"
+            };
+            let Some((idx, m)) = hr
+                .bones
+                .iter()
+                .enumerate()
+                .find_map(|(i, b)| table[i].filter(|_| b.name.ends_with(target)))
+            else {
+                return Ok(());
+            };
+            sv.bones = [idx, 0, 0];
+            sv.weights = [1., 0., 0.];
+            m
+        };
+        sv.bind_pos = m.transform_point3(sv.bind_pos);
+        sv.bind_normal = m.transform_vector3(sv.bind_normal).normalize_or_zero();
+        let mut vert = *v;
+        vert.material = vert
+            .material
+            .checked_add(base)
+            .context("Слишком много материалов")?;
+        vert.pos = sv.bind_pos;
+        vert.normal = sv.bind_normal;
+        vertices.push(vert);
+        skin.push(sv);
+    }
+    model.vertices.extend(vertices);
+    model
+        .indices
+        .extend(h.indices.iter().map(|&index| start + index));
+    rig.vertices.extend(skin);
+    s.materials.append(&mut hands.materials);
+    Ok(())
+}
+
+pub fn room(fs: &mut Content, key: &str, d: &Item) -> Result<Scene> {
+    let kind = d.kind.as_str();
+    if kind == "actor" {
+        let mut s = motion::model_room(fs.preview_model(key)?, false)?;
+        if d.class.contains("scientist")
+            && let Some(npc) = s
+                .entities
+                .iter_mut()
+                .find(|e| e.property("xsource_walk_route").is_some())
+        {
+            npc.properties.push(("xsource_pursuit".into(), "1".into()));
+        }
+        return Ok(s);
+    }
+    ensure!(
+        matches!(
+            kind,
+            "rotor" | "gun" | "bow" | "blast" | "melee" | "hands" | "heal"
+        ),
+        "Неизвестный тип опыта"
+    );
+    let base = if kind == "rotor" {
+        airfield()
+    } else {
+        motion::walk_scene()
+    };
+    let arms = fs
+        .keys()
+        .find(|k| k.ends_with("/c_arms_human.mdl"))
+        .map(str::to_string);
+    equip(fs, base, key, d, arms.as_deref())
+}
+fn equip(fs: &mut Content, mut s: Scene, key: &str, d: &Item, arms: Option<&str>) -> Result<Scene> {
+    let kind = d.kind.as_str();
+    s.name = format!("Мастерская • {}", d.title);
+    let marker = s
+        .entities
+        .iter_mut()
+        .find(|e| e.kind == Kind::Spawn)
+        .context("Нет старта")?;
+    marker.properties.extend([
+        ("xsource_trial".into(), kind.into()),
+        ("heal".into(), d.heal.to_string()),
+        ("regen".into(), d.regen.to_string()),
+        ("delay".into(), d.delay.to_string()),
+        ("reach".into(), d.reach.to_string()),
+        ("automatic".into(), d.automatic.to_string()),
+        ("launcher".into(), d.class.contains("launcher").to_string()),
+        ("rocket".into(), d.class.contains("rocket").to_string()),
+        (
+            "sticky".into(),
+            (d.class.ends_with("_c4") || d.class.ends_with("_satchel")).to_string(),
+        ),
+    ]);
+    if kind == "rotor" {
+        let id = place(&mut s, fs.preview_model(key)?)?;
+        let e = &mut s.entities[id];
+        e.hidden = false;
+        e.properties.push(("DefaultAnim".into(), "spin".into()));
+        e.properties.push(("xsource_craft".into(), "1".into()));
+        e.pos.z = -s.meshes[e.mesh.unwrap()].bounds.min.z;
+    } else {
+        let class = if matches!(kind, "melee" | "hands" | "heal") {
+            "weapon_melee".to_string()
+        } else {
+            format!("weapon_{}", d.class)
+        };
+        let view = if d.view.is_empty() { key } else { &d.view };
+        let id = place(&mut s, fs.preview_model(view)?)?;
+        s.entities[id]
+            .properties
+            .push(("xsource_first_person".into(), class.clone()));
+        if kind == "hands" {
+            s.entities[id]
+                .properties
+                .push(("xsource_fists".into(), "1".into()));
+        } else if let Some(path) = arms
+            && fs.exists(path)
+        {
+            merge_hands(&mut s, id, fs.preview_model(path)?)?;
+        }
+        let mut weapon = Entity::new(&d.title, Kind::Point, Vec3::ZERO);
+        weapon.hidden = true;
+        weapon.properties = vec![
+            ("classname".into(), class),
+            ("xsource_equipped".into(), "1".into()),
+            ("xsource_clip_size".into(), d.clip.clamp(1, 250).to_string()),
+            (
+                "xsource_damage".into(),
+                d.damage.clamp(10., 500.).to_string(),
+            ),
+            (
+                "xsource_fire_rate".into(),
+                (60. / d.rpm.clamp(40., 1000.)).to_string(),
+            ),
+            ("ammo".into(), "240".into()),
+        ];
+        let path = format!("sound/{}", d.sound.trim_start_matches("sound/"));
+        if (path.ends_with(".mp3") || path.ends_with(".wav"))
+            && let Ok(data) = fs.read(&path)
+            && data.len() <= 8 << 20
+            && let Ok(clip) = crate::audio::decode_audio(&path, &data)
+        {
+            s.audio_clips.insert(path.clone(), Arc::new(clip));
+            weapon.properties.push(("xsource_fire_sound".into(), path));
+        }
+        s.entities.push(weapon);
+        if matches!(kind, "melee" | "bow" | "blast") {
+            let projectile = if kind == "bow" {
+                key.rsplit_once('/')
+                    .map(|(dir, _)| format!("{dir}/wood_arrow.mdl"))
+            } else if d.class.contains("launcher") {
+                key.rsplit_once('/').map(|(dir, _)| {
+                    format!(
+                        "{dir}/{}.mdl",
+                        if d.class.contains("rocket") {
+                            "rocket"
+                        } else {
+                            "gl_ammo"
+                        }
+                    )
+                })
+            } else {
+                None
+            };
+            let path = projectile
+                .as_deref()
+                .filter(|k| fs.exists(k))
+                .unwrap_or(key);
+            let id = place(&mut s, fs.preview_model(path)?)?;
+            s.entities[id]
+                .properties
+                .push(("xsource_projectile".into(), "1".into()));
+        }
+        let mat = s.materials.len() as u32;
+        let mut glow = Material::new("Импульс", 0xff9a27);
+        glow.emission = 3.;
+        s.materials.push(glow);
+        let mut impact = Entity::block("Вспышка", Vec3::ZERO, Vec3::ONE, mat);
+        impact.kind = Kind::Prop;
+        impact.solid = false;
+        impact.hidden = true;
+        impact
+            .properties
+            .push(("xsource_impact".into(), "1".into()));
+        s.entities.push(impact);
+    }
+    s.validate()?;
+    Ok(s)
+}
+
+// Assembly happens on a clone so a malformed MDL cannot invalidate the active session.
+#[derive(Clone, Debug)]
+pub struct Kit {
+    pub suit: String,
+    pub tool: String,
+    pub props: Vec<(String, Vec3, f32, bool)>,
+}
+impl Kit {
+    pub fn new(items: &crate::import::workshop::Items) -> Self {
+        let find = |suffix: &str| {
+            items
+                .keys()
+                .find(|k| k.ends_with(suffix))
+                .cloned()
+                .unwrap_or_default()
+        };
+        Self {
+            suit: find("/hazmat.mdl"),
+            tool: find("/w_ak47u.mdl"),
+            props: Vec::new(),
+        }
+    }
+    pub fn assemble(
+        &self,
+        fs: &mut Content,
+        items: &crate::import::workshop::Items,
+        mut s: Scene,
+    ) -> Result<Scene> {
+        let (start, yaw) = {
+            let spawn = s
+                .entities
+                .iter_mut()
+                .find(|e| e.kind == Kind::Spawn)
+                .context("Нет старта")?;
+            spawn
+                .properties
+                .push(("xsource_motion_lab".into(), "1".into()));
+            (spawn.pos, spawn.angles.y)
+        };
+        let suit = items.get(&self.suit);
+        if let Some(d) = items.get(&self.tool) {
+            let arms = suit.map(|a| a.view.as_str()).filter(|p| !p.is_empty());
+            s = equip(fs, s, &self.tool, d, arms)?;
+            if d.kind == "rotor" {
+                let craft = s
+                    .entities
+                    .iter_mut()
+                    .find(|e| e.property("xsource_craft").is_some())
+                    .context("Нет аппарата")?;
+                craft.pos += start;
+                craft.angles.y = yaw;
+            }
+        }
+        if suit.is_some() {
+            let id = place(&mut s, fs.preview_model(&self.suit)?)?;
+            let e = &mut s.entities[id];
+            e.pos = start;
+            e.angles.y = yaw;
+            e.properties.push(("xsource_avatar".into(), "1".into()));
+        }
+        for (path, pos, angle, npc) in &self.props {
+            let id = place(&mut s, fs.preview_model(path)?)?;
+            let e = &mut s.entities[id];
+            e.pos = *pos;
+            e.angles.y = *angle;
+            e.hidden = false;
+            if *npc {
+                e.properties = vec![
+                    ("classname".into(), "npc_citizen".into()),
+                    ("xsource_walk_route".into(), "1".into()),
+                    ("xsource_active_ragdoll".into(), "1".into()),
+                    ("DefaultAnim".into(), "idle".into()),
+                ];
+                if path.ends_with("/scientist.mdl") {
+                    e.properties.push(("xsource_pursuit".into(), "1".into()));
+                }
+            } else {
+                e.solid = true;
+                e.properties
+                    .push(("classname".into(), "prop_physics".into()));
+                e.properties.push(("xsource_drop".into(), "1".into()));
+            }
+        }
+        s.validate()?;
+        Ok(s)
+    }
+}
+
+fn airfield() -> Scene {
+    let mut s = Scene::new("Лётная площадка");
+    let base = s.materials.len() as u32;
+    s.materials.push(Material::new("Асфальт", 0x47535d));
+    s.materials.push(Material::new("Разметка", 0xf4af2a));
+    s.materials.push(Material::new("Светлая полоса", 0xdddcd6));
+    s.sunlight = 2.1;
+    s.entities.push(Entity::block(
+        "Поле",
+        to_hammer(Vec3::NEG_Z),
+        to_hammer(Vec3::new(180., 180., 2.)),
+        base,
+    ));
+    for n in -8..=8 {
+        for side in [-1., 1.] {
+            for axis in [false, true] {
+                let p = Vec3::new(n as f32 * 10., side * 6., 0.);
+                let mut e = Entity::block(
+                    "Метка",
+                    to_hammer(if axis { Vec3::new(p.y, p.x, 0.) } else { p }),
+                    to_hammer(if axis {
+                        Vec3::new(0.18, 6., 0.015)
+                    } else {
+                        Vec3::new(6., 0.18, 0.015)
+                    }),
+                    base + if axis { 1 } else { 2 },
+                );
+                e.solid = false;
+                s.entities.push(e);
+            }
+        }
+    }
+    for y in [-1.5, 0., 1.5] {
+        let size = if y == 0. {
+            Vec3::new(0.4, 3., 0.03)
+        } else {
+            Vec3::new(4., 0.4, 0.03)
+        };
+        let mut e = Entity::block("Посадка", to_hammer(Vec3::Y * y), to_hammer(size), base + 2);
+        e.solid = false;
+        s.entities.push(e);
+    }
+    let mut spawn = Entity::new("Пилот", Kind::Spawn, to_hammer(Vec3::new(-6., 0., 0.1)));
+    spawn
+        .properties
+        .push(("xsource_motion_lab".into(), "1".into()));
+    s.entities.push(spawn);
+    s
+}
+
+#[derive(Clone, Debug)]
+pub struct Trial {
+    pub kind: String,
+    pub hits: u32,
+    pub height: f32,
+    pub speed: f32,
+    pub points: f32,
+    reach: f32,
+    delay: f32,
+    heal: f32,
+    regen: f32,
+    remaining: f32,
+    automatic: bool,
+    pressed: bool,
+    launcher: bool,
+    rocket: bool,
+    sticky: bool,
+    projectile: Option<usize>,
+    impact: Option<usize>,
+    craft: Option<usize>,
+    flight: Option<Shot>,
+    flash: f32,
+    velocity: Vec3,
+    cam: Option<Camera>,
+    ground: f32,
+}
+#[derive(Clone, Debug)]
+struct Shot {
+    pos: Vec3,
+    vel: Vec3,
+    age: f32,
+    damage: f32,
+    stuck: bool,
+}
+impl Trial {
+    pub(super) fn start(s: &Scene, inventory: &mut Inventory, hp: &mut f32) -> Option<Self> {
+        let marker = s
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Spawn && e.property("xsource_motion_lab") == Some("1"))?;
+        let kind = marker.property("xsource_trial")?.to_owned();
+        let find = |k: &str| s.entities.iter().position(|e| e.property(k) == Some("1"));
+        let flag = |k: &str| marker.property(k) == Some("true");
+        let craft = find("xsource_craft");
+        if kind == "rotor" {
+            craft?;
+        } else {
+            let weapon = &s.entities[find("xsource_equipped")?];
+            if !inventory.give(weapon, hp) {
+                return None;
+            }
+        }
+        if kind == "heal" {
+            *hp = 35.;
+        }
+        let num = |key| prop_f32(marker, key, 0.).clamp(0., 8192.);
+        Some(Self {
+            kind,
+            hits: 0,
+            height: 0.,
+            speed: 0.,
+            points: 0.,
+            heal: num("heal").min(100.),
+            regen: num("regen").min(100.),
+            remaining: 0.,
+            reach: num("reach"),
+            delay: num("delay").min(6.),
+            automatic: flag("automatic"),
+            pressed: false,
+            launcher: flag("launcher"),
+            rocket: flag("rocket"),
+            sticky: flag("sticky"),
+            projectile: find("xsource_projectile"),
+            impact: find("xsource_impact"),
+            craft,
+            flight: None,
+            flash: 0.,
+            velocity: Vec3::ZERO,
+            cam: None,
+            ground: craft.map_or(0., |i| {
+                s.entities[i].pos.z
+                    - if crate::wild::Config::from_scene(s).is_some() {
+                        marker.pos.z
+                    } else {
+                        0.
+                    }
+            }),
+        })
+    }
+    pub(super) fn camera(&self, fov: f32) -> Option<Camera> {
+        self.cam.map(|cam| Camera { fov, ..cam })
+    }
+
+    fn fly(&mut self, craft: &mut Entity, input: PlayerInput, sim: &mut Simulation) {
+        let dt = FIXED_STEP;
+        let rot = rotation(Vec3::Y * input.yaw);
+        let desired = Vec3::new(input.forward, -input.right, 0.).clamp_length_max(1.);
+        let lift = i32::from(input.jump) - i32::from(input.crouch);
+        let acceleration = rot * desired * 8. + Vec3::Z * (lift as f32 * 6.)
+            - self.velocity * Vec3::new(0.6, 0.6, 1.3);
+        self.velocity += acceleration * dt;
+        let mut p = to_meters(craft.pos - Vec3::Z * self.ground) + self.velocity * dt;
+        let (bound, level) = if let Some(w) = &sim.wilderness {
+            let travel = self.velocity.with_z(0.);
+            let direction = travel.normalize_or_zero();
+            if travel.length() > 0.05
+                && let Some((_, normal)) = w.shot(
+                    &sim.rigids,
+                    to_meters(craft.pos) + Vec3::Z * 0.85,
+                    direction,
+                    1.15 + travel.length() * dt,
+                )
+            {
+                p -= travel * dt;
+                self.velocity -= direction * travel.length();
+                self.velocity += normal.with_z(0.) * 0.85;
+            }
+            let surface = w.surface(p.truncate());
+            (
+                (w.world.config.span as f32 * 0.5 - 9.).max(20.),
+                surface.h.max(surface.water),
+            )
+        } else {
+            (78., 0.)
+        };
+        let limited = p.clamp(
+            Vec3::new(-bound, -bound, level),
+            Vec3::new(bound, bound, level + 155.),
+        );
+        for axis in 0..3 {
+            if p[axis] != limited[axis] {
+                self.velocity[axis] = 0.;
+            }
+        }
+        p = limited;
+        if p.z - level < 0.02 {
+            self.velocity *= 0.86;
+        }
+        self.height = p.z - level;
+        if sim.wilderness.is_some() {
+            sim.player_pos = to_hammer(p + Vec3::Z * 0.65);
+            sim.player_vel = Vec3::ZERO;
+            sim.noclip = true;
+        }
+        self.speed = self.velocity.length();
+        craft.pos = to_hammer(p) + Vec3::Z * self.ground;
+        craft.angles = Vec3::new(desired.x * 10., input.yaw, desired.y * 14.);
+        let look = craft.pos + to_hammer(Vec3::Z * 0.65);
+        let rot = rot * crate::Quat::from_rotation_z(0.23);
+        let mut cam = Camera {
+            pos: look - rot * to_hammer(Vec3::X * 7.5) + to_hammer(Vec3::Z * 2.35),
+            fov: 55.,
+            yaw: 0.,
+            pitch: 0.,
+        };
+        cam.look_at(look + rot * to_hammer(Vec3::X * 1.6));
+        self.cam = Some(cam);
+    }
+
+    pub(super) fn update(&mut self, sim: &mut Simulation, s: &mut Scene, mut input: PlayerInput) {
+        let dt = FIXED_STEP;
+        if let Some(i) = self.craft {
+            if let Some(craft) = s.entities.get_mut(i) {
+                self.fly(craft, input, sim);
+            }
+            return;
+        }
+        let hp = self.remaining.min(dt * 3.);
+        sim.health = (sim.health + hp).min(100.);
+        self.remaining -= hp;
+        self.flash = (self.flash - dt).max(0.);
+        if let Some(e) = self.impact.and_then(|i| s.entities.get_mut(i)) {
+            e.hidden = self.flash <= 0.;
+        }
+        if let Some(mut shot) = self.flight.take() {
+            let speed = shot.vel.length();
+            let dir = shot.vel.normalize_or_zero();
+            let hit = if shot.stuck || speed < 0.001 {
+                None
+            } else {
+                trace(sim, s, shot.pos, dir, dt * speed)
+            };
+            shot.age += dt;
+            let mut end = shot.age > 6.;
+            if let Some(hit) = hit {
+                shot.pos += dir * hit.distance;
+                if self.kind == "blast" && !self.launcher && self.delay > 0. {
+                    shot.pos += hit.normal * 1.1;
+                    shot.vel = (shot.vel - 1.6 * hit.normal * shot.vel.dot(hit.normal)) * 0.58;
+                    shot.stuck = self.sticky || shot.vel.length() < 40.;
+                } else {
+                    end = true;
+                }
+            } else if !shot.stuck {
+                shot.pos += shot.vel * dt;
+                if !self.rocket {
+                    shot.vel.z -= to_hammer(9.81) * dt;
+                }
+            }
+            if self.kind == "blast" && !self.launcher && shot.age >= self.delay.max(0.5) {
+                end = true;
+            }
+            if let Some(e) = self.projectile.and_then(|i| s.entities.get_mut(i)) {
+                e.pos = shot.pos;
+                e.angles.y = dir.y.atan2(dir.x).to_degrees();
+                e.angles.x = -dir.z.clamp(-1., 1.).asin().to_degrees();
+                e.angles.z = if self.kind == "melee" {
+                    shot.age * 720.
+                } else {
+                    0.
+                };
+                e.hidden = end;
+            }
+            if end {
+                self.strike(sim, s, shot.pos, dir, hit.map(|h| h.entity), shot.damage);
+            } else {
+                self.flight = Some(shot);
+            }
+        }
+
+        let trigger = input.primary_action || input.secondary_action && self.kind == "melee";
+        input.primary_action =
+            trigger && (self.automatic || !self.pressed) && self.flight.is_none();
+        self.pressed = trigger;
+        let Some((damage, range, sound)) = sim.inventory.advance(input, dt) else {
+            return;
+        };
+        if !sound.is_empty() {
+            sim.play_sound_ref(s, &sound, None, None, 0.65, 1., 600., false, None);
+        }
+        if self.kind == "heal" {
+            sim.health = (sim.health + self.heal).min(100.);
+            self.remaining = self.regen;
+            return;
+        }
+        let eye = sim.player_pos + Vec3::Z * sim.eye_height;
+        let dir = rotation(Vec3::new(sim.pitch, sim.yaw, 0.)) * Vec3::X;
+        if self.kind == "blast"
+            || self.kind == "bow"
+            || self.kind == "melee" && input.secondary_action
+        {
+            let speed = if self.kind == "bow" {
+                38.
+            } else if self.launcher {
+                28.
+            } else {
+                10.
+            };
+            let up = if speed < 20. { 2.4 } else { 0. };
+            self.flight = Some(Shot {
+                pos: eye,
+                vel: to_hammer(dir * speed + Vec3::Z * up),
+                age: 0.,
+                damage,
+                stuck: false,
+            });
+        } else if let Some(hit) = trace(
+            sim,
+            s,
+            eye,
+            dir,
+            if self.reach > 0. {
+                self.reach.min(range)
+            } else {
+                range
+            },
+        ) {
+            self.strike(
+                sim,
+                s,
+                eye + dir * hit.distance,
+                dir,
+                Some(hit.entity),
+                damage,
+            );
+        }
+    }
+
+    fn strike(
+        &mut self,
+        sim: &mut Simulation,
+        s: &mut Scene,
+        pos: Vec3,
+        dir: Vec3,
+        direct: Option<usize>,
+        damage: f32,
+    ) {
+        let blast = self.kind == "blast";
+        if let Some(w) = &mut sim.wilderness
+            && (blast || direct == Some(usize::MAX))
+            && w.impact(&mut sim.rigids, to_meters(pos), dir, damage, blast)
+        {
+            self.hits += 1;
+            sim.inventory.hit_feedback = 0.16;
+        }
+        if blast {
+            let range = to_meters(sim.player_pos + Vec3::Z * 32. - pos).length();
+            if range < 4.5 {
+                sim.inventory.damage(
+                    &mut sim.health,
+                    damage.min(120.) * 0.45 * (1. - range / 4.5),
+                );
+            }
+        }
+        if let Some(e) = self.impact.and_then(|i| s.entities.get_mut(i)) {
+            e.pos = pos;
+            e.scale = Vec3::splat(if blast { 21. } else { 1.8 });
+            e.hidden = false;
+            self.flash = if blast { 0.14 } else { 0.06 };
+        }
+        if let Some(id) = direct.filter(|id| {
+            *id < s.entities.len() && s.entities[*id].property("xsource_drop").is_some()
+        }) {
+            sim.apply_impulse_at(id, dir * damage.min(32.), pos);
+        }
+        let targets = sim
+            .motion_states()
+            .filter_map(|m| m.npc.map(|id| (id, m.center_m)))
+            .collect::<Vec<_>>();
+        for (id, center) in targets {
+            let delta = center - to_meters(pos);
+            let (axis, factor) = if blast {
+                let distance = delta.length();
+                if distance > 4.5 {
+                    continue;
+                }
+                (
+                    (delta.normalize_or_zero() + Vec3::Z * 0.25).normalize_or_zero(),
+                    1. - distance / 4.5,
+                )
+            } else if direct == Some(id) {
+                (dir, 1.)
+            } else {
+                continue;
+            };
+            let strength = if blast {
+                (damage * 2.7).clamp(150., 410.)
+            } else {
+                (damage * 1.6).clamp(26., 165.)
+            };
+            if sim.apply_impulse_at(
+                id,
+                axis * factor * strength,
+                if blast { to_hammer(center) } else { pos },
+            ) {
+                self.hits += 1;
+                self.points += damage * factor;
+                sim.inventory.hit_feedback = 0.16;
+            }
+        }
+    }
+}
+
+fn trace(sim: &Simulation, s: &Scene, eye: Vec3, dir: Vec3, reach: f32) -> Option<crate::RayHit> {
+    let direct = s.trace(eye, dir, reach, |_, e| {
+        !e.hidden && e.mesh.is_some() && (e.solid || e.property("xsource_walk_route").is_some())
+    });
+    if let Some(w) = &sim.wilderness
+        && let Some((t, normal)) = w.shot(
+            &sim.rigids,
+            to_meters(eye),
+            dir,
+            to_meters(direct.map_or(reach, |h| h.distance)),
+        )
+    {
+        return Some(crate::RayHit {
+            entity: usize::MAX,
+            normal,
+            distance: to_hammer(t),
+            material: None,
+        });
+    }
+    direct
+}

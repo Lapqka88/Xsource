@@ -53,6 +53,7 @@ impl Clock {
         p.coast.latch(input.coast);
         p.jump |= input.jump;
         p.primary_action |= input.primary_action;
+        p.secondary_action |= input.secondary_action;
         p.reload |= input.reload;
         if input.slot != 0 {
             p.slot = input.slot;

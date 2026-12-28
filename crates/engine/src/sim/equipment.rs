@@ -24,6 +24,7 @@ pub(super) struct ViewState {
     time_left: f32,
     raise: f32,
     recoil: f32,
+    fists: bool,
 }
 
 impl ViewState {
@@ -69,6 +70,7 @@ impl ViewState {
             return;
         };
         if switched {
+            self.fists = scene.entities[id].property("xsource_fists").is_some();
             self.raise = if dt == 0. { 0. } else { 1. };
             self.recoil = 0.;
         }
@@ -86,15 +88,32 @@ impl ViewState {
         };
         let find = |candidates: &[&str]| candidates.iter().find_map(|n| rig.find_sequence(n));
         if switched || self.player.is_none() {
-            self.idle = find(&["ACT_VM_IDLE", "idle", "idle01", "idle1"]).unwrap_or(0);
+            self.idle = find(&[
+                "ACT_VM_IDLE",
+                "idle",
+                "idle01",
+                "idle1",
+                "ACT_VM_DRAW",
+                "draw",
+            ])
+            .unwrap_or(0);
             self.player = Some(AnimPlayer::new(self.idle, true));
             self.time_left = 0.;
         }
         let p = self.player.as_mut().unwrap();
         self.time_left = (self.time_left - dt).max(0.);
         let action = if fired {
-            find(&["ACT_VM_PRIMARYATTACK", "fire", "shoot", "attack", "swing"])
-                .map(|seq| (seq, 0.38))
+            find(&[
+                "ACT_VM_PRIMARYATTACK",
+                "fire",
+                "shoot",
+                "attack",
+                "swing",
+                "ACT_VM_SWINGMISS",
+                "inject",
+                "ACT_VM_THROW",
+            ])
+            .map(|seq| (seq, 0.38))
         } else if reload {
             find(&["ACT_VM_RELOAD", "reload"]).map(|seq| (seq, 1.05))
         } else {
@@ -109,7 +128,38 @@ impl ViewState {
             p.set_sequence(self.idle, true, 0.09);
         }
         p.advance(dt, &rig);
-        let pose = p.sample_bone_matrices(&rig);
+        if p.sequence == self.idle
+            && p.looping
+            && let Some(seq) = rig.sequences.get(self.idle)
+            && matches!(
+                seq.activity.as_str(),
+                "ACT_VM_DRAW" | "ACT_VM_PRIMARYATTACK"
+            )
+        {
+            p.time = if seq.activity == "ACT_VM_DRAW" {
+                (AnimPlayer::sequence_duration(&rig, self.idle) - 0.02).max(0.)
+            } else {
+                0.
+            };
+        }
+        let mut pose = p.sample_bone_matrices(&rig);
+        if self.fists {
+            let jab = (self.recoil * std::f32::consts::PI).sin();
+            for (bone, mat) in rig.bones.iter().zip(&mut pose) {
+                let side = if bone.name.contains("_L_") { 1. } else { -1. };
+                let shift = if side < 0. { jab } else { 0. };
+                let dir = Vec3::new(1., -side * 0.4, 0.22).normalize();
+                let axis = Vec3::new(0., side * 0.65, -0.76).normalize();
+                let turn = crate::Quat::from_rotation_arc(axis, dir);
+                let wrist = Vec3::new(0.98, side * 22.68, -17.55);
+                let dest = Vec3::new(
+                    14. + shift * 8.,
+                    side * (6. - shift * 4.),
+                    -5.3 + shift * 3.,
+                );
+                *mat = Mat4::from_rotation_translation(turn, dest - turn * wrist) * *mat;
+            }
+        }
         let m = Arc::make_mut(mesh);
         m.bounds = skin_mesh(&rig, &pose, &mut m.vertices);
         m.version = m.version.wrapping_add(1);
@@ -117,7 +167,11 @@ impl ViewState {
 }
 impl Simulation {
     pub fn held_view(&self, camera: &Camera) -> Option<HeldView> {
-        if self.in_cutscene_camera() || self.held_prop.is_some() || self.health <= 0. || self.noclip
+        if self.third_person
+            || self.in_cutscene_camera()
+            || self.held_prop.is_some()
+            || self.health <= 0.
+            || self.noclip
         {
             return None;
         }

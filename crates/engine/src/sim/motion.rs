@@ -1,6 +1,8 @@
 //! Active articulated bodies. The scene stores ordinary physics props with group
 //! and segment IDs. Joints and feedback state belong to each Simulation.
 mod actor;
+mod avatar;
+pub(super) use avatar::Avatar;
 mod control;
 mod gait;
 mod retarget;
