@@ -37,6 +37,12 @@ cargo run --release --locked --bin xsource
 
 `cargo run --release --locked --bin xsource-world` открывает [интерактивную карту](docs/guide.md#карта-мира) с выбором рельефа, густоты деревьев и номера мира. Пример `cargo run --release --locked -p xsource --example forest -- --seed 731 --span 4096` выводит статистику без окна. [Материалы 4K для ландшафта](docs/world-materials.md).
 
+### Общая песочница и Range 2
+
+`cargo run --release --locked --bin xsource-player -- --sandbox --start meadow --range shell --seed 731 --span 1024 --sun 37`
+
+На поляне стоит деревянный щит. Выстрелите, смените снаряд и посмотрите, как отрываются доски. **F7** переключает полигон и снаряжение, **F12** переносит в лагерь Beach 5 и обратно. Для местных предметов и персонажей подключите [Workshop](docs/guide.md#общая-песочница). [Новые материалы 4К](docs/world-materials.md#дополнительные-поверхности) добавляют песок, гальку, лесную подстилку и влажные берега.
+
 ### Полигон в долине
 
 `cargo run --release --locked --bin xsource-player -- --forest --range shell --start meadow --seed 731 --span 1024 --sun 37`
@@ -119,6 +125,8 @@ cargo run --release --locked --bin xsource-player -- "$game" --level d1_trainsta
 ![Меню паузы Xsource Player на встроенной сцене «Док 07»](docs/images/player.png)
 
 ## Дневник разработки
+
+[21 · Щит на берегу](docs/devlog/21-sandbox.md) — Range 2, общая песочница, следы попаданий и 12 новых материалов.
 
 [20 · Полигон в долине](docs/devlog/20-range.md) — полёт снаряда, воронка, пожар и всплеск на побережье.
 

@@ -1,5 +1,11 @@
 # Проверка сборки и диагностика
 
+## Общая песочница
+
+`cargo test --release --locked -p xsource --test structures --test ordnance --test wild_play` проверяет соединения, полёт и взаимодействие с долиной. Для проверки следов выполните также `cargo test --release --locked -p xsource --lib surf_washes` и `cargo test --release --locked -p xsource --lib generated_stone`.
+
+В Player запустите `--sandbox --start meadow --seed 731 --span 1024 --sun 37 --range shell --fire-frame --at 0.63 --check-sandbox --ui-capture sandbox.png`. После начального кадра Player дважды вызывает тот же переход, что и **F12**, и снимает долину после возврата. В журнале должны смениться названия сцен. Проверьте количество оторванных досок и следов. При подключении `--actors` с `--workshop` флаг каталога после возврата должен быть `true`. [Условия и кадры](devlog/21-sandbox.md).
+
 ## Проверить полигон
 
 Запустите `cargo test --release --locked -p xsource --test ordnance -- --nocapture`. Для проверки графики используйте `--forest --seed 731 --span 1024 --start meadow --range shell --fire-frame --at 0.5 --ui-capture shot.png` в Player. С ключом `--range` выстрел происходит в начале прогона. У обычной проверки оружия через `--actors` или `--ambush` сохраняется выстрел непосредственно перед захватом. [Кадры и условия](devlog/20-range.md).

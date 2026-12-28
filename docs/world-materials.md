@@ -1,5 +1,29 @@
 # Материалы для генератора мира
 
+## Дополнительные поверхности
+
+В `field.xmat` входят 12 материалов [Poly Haven](https://polyhaven.com/license) с лицензией CC0. У каждого четыре исходные карты 4096 × 4096. Это цвет, нормаль OpenGL, карта ARM и высота. Хеши 48 JPEG записаны в [списке загрузки](../tools/field-materials.sha256).
+
+| Где искать | Материалы |
+| --- | --- |
+| Кромка моря и мокрый песок | [Coast Sand 01](https://polyhaven.com/a/coast_sand_01), [04](https://polyhaven.com/a/coast_sand_04), [05](https://polyhaven.com/a/coast_sand_05), [Coast Sand Rocks 02](https://polyhaven.com/a/coast_sand_rocks_02), [Gravelly Sand](https://polyhaven.com/a/gravelly_sand) |
+| Под кронами | [Forest Floor](https://polyhaven.com/a/forest_floor), [Forrest Ground 01](https://polyhaven.com/a/forrest_ground_01), [Forest Leaves 02](https://polyhaven.com/a/forest_leaves_02) |
+| У ручья и после дождя | [Brown Mud 03](https://polyhaven.com/a/brown_mud_03), [Brown Mud Leaves 01](https://polyhaven.com/a/brown_mud_leaves_01) |
+| Сухие тропы и скалы | [Dry Ground 01](https://polyhaven.com/a/dry_ground_01), [Rocky Terrain 02](https://polyhaven.com/a/rocky_terrain_02) |
+
+Если у вас уже есть `world.xmat`, выполните из корня в PowerShell 7 следующие команды. Для другого расположения укажите `-Out` с путём к основному пакету. Скрипт создаёт рядом `field.xmat` и отказывается перезаписывать существующий файл.
+
+```powershell
+./tools/fetch-world.ps1 -FieldOnly
+./tools/fetch-world.ps1 -FieldOnly -VerifyOnly -Offline
+$env:XSOURCE_WORLD_PACK = (Resolve-Path .local/Wilds/materials/world.xmat).Path
+$env:XSOURCE_WORLD_TEXTURES = '4k'
+```
+
+Для первой установки используйте `-Field` вместо `-FieldOnly`. Если пакет лежит отдельно, укажите полный путь к нему в `XSOURCE_FIELD_PACK`. Базовые 19 слоёв с добавкой дают 31 слой. С 16 дополнительными слоями `upland.xmat` из `tools/fetch-woodland.ps1` получится 47. При 4К добавка занимает 768 МиБ видеопамяти с mip-уровнями, при 2К около 192 МиБ. Для 2К задайте `XSOURCE_WORLD_TEXTURES=2k`. Файлы изображений и пакеты в Git не входят.
+
+## Основной комплект
+
 Основной комплект получен из [Poly Haven](https://polyhaven.com/) на условиях [CC0](https://polyhaven.com/license). Игре достаточно локальных файлов. Исполняемый код из моделей не используется.
 
 | Применение | Исходники | Авторы |
