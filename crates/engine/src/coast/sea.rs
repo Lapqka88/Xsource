@@ -82,6 +82,7 @@ pub struct Sea {
     pub(super) evaporation: f64,
     initial_soil_m3: f64,
     drain_m3: f64,
+    initial_sediment_m3: f64,
     pub(super) sand_out: f64,
     pub(super) max_depth: f32,
     pub(super) tick: u64,
@@ -135,6 +136,7 @@ impl Sea {
             evaporation: 0.,
             initial_soil_m3: ground.stored_water_m3(),
             drain_m3: 0.,
+            initial_sediment_m3: -ground.net_transfer_m3(),
             sand_out: 0.,
             max_depth,
             tick: 0,
@@ -196,6 +198,16 @@ impl Sea {
     pub fn evaporation_m3(&self) -> f64 {
         self.evaporation
     }
+    /// Missing loose volume since the patch was loaded or handed off.
+    /// Include the change in carried material (hand and falling grains).
+    /// A shifted bed may contain just one side of an earlier excavation.
+    pub fn sediment_error_m3(&self, bed: &Ground, carried_delta_m3: f64) -> f64 {
+        self.initial_sediment_m3 + bed.net_transfer_m3()
+            - self.suspended_m3()
+            - self.sand_out
+            - carried_delta_m3
+    }
+
     pub fn sediment_out_m3(&self) -> f64 {
         self.sand_out
     }

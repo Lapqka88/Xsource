@@ -57,7 +57,11 @@ impl Sea {
 
     // Only call on a freshly reconstructed reach. Validate every field before
     // it can be used as a timestep bound, position, or mass in the solver.
-    pub(crate) fn restore_water(&mut self, data: WaterState) -> anyhow::Result<()> {
+    pub(crate) fn restore_water(
+        &mut self,
+        data: WaterState,
+        ground: &Ground,
+    ) -> anyhow::Result<()> {
         use anyhow::ensure;
         ensure!(
             data.cells.len() == N
@@ -115,7 +119,7 @@ impl Sea {
                 seed,
             });
         }
-        self.rebase();
+        self.rebase(ground);
         Ok(())
     }
 
@@ -156,11 +160,12 @@ impl Sea {
                 })
                 .take(room),
         );
-        self.initial_soil_m3 = ground.stored_water_m3() + ground.pore_delta_m3();
-        self.rebase();
+        self.rebase(ground);
     }
 
-    fn rebase(&mut self) {
+    fn rebase(&mut self, ground: &Ground) {
+        self.initial_soil_m3 = ground.stored_water_m3() + ground.pore_delta_m3();
+        self.initial_sediment_m3 = self.suspended_m3() - ground.net_transfer_m3();
         let mut peak = Vec2::ZERO;
         let mut residue = glam::DVec2::ZERO;
         for (c, q) in self.cells.iter().zip(&self.q) {

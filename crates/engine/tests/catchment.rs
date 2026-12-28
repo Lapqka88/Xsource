@@ -66,6 +66,52 @@ fn a_raised_river_bed_diverts_current_and_erodes_without_a_player() {
 }
 
 #[test]
+fn moving_the_window_preserves_sediment_and_excludes_preexisting_cuts() {
+    let config = Config {
+        seed: 731,
+        span: 2048,
+        ..Default::default()
+    };
+    let mut scene = config.scene(Landmark::River).unwrap();
+    let mut sim = Simulation::start(&scene);
+    sim.build_weir().unwrap();
+    let middle = Vec2::new(0., config.channel(0.).y);
+    let initial = sim
+        .wilderness
+        .as_ref()
+        .unwrap()
+        .reach_at(middle)
+        .unwrap()
+        .origin;
+    step(&mut scene, &mut sim, 60);
+    let s = sim.wilderness.as_ref().unwrap().reach_at(middle).unwrap();
+    // The bank camera shifts the window, clipping part of the earthwork.
+    assert_ne!(s.origin, initial);
+    assert!(s.ground.net_transfer_m3().abs() > 0.05);
+    assert!(s.water.suspended_m3() > 0.001);
+    assert!(s.water.sediment_error_m3(&s.ground, 0.).abs() < 1e-5);
+    let save = sim.save_soil().unwrap();
+    let mut copy = Simulation::start(&scene);
+    copy.player_pos = sim.player_pos;
+    copy.noclip = true;
+    copy.load_soil(&save).unwrap();
+    let restored = copy.wilderness.as_ref().unwrap().reach_at(middle).unwrap();
+    assert_eq!(restored.water.suspended_m3(), s.water.suspended_m3());
+    step(&mut scene, &mut copy, 10);
+    let next = copy.wilderness.as_mut().unwrap().shore.as_mut().unwrap();
+    assert!(next.water.sediment_error_m3(&next.ground, 0.).abs() < 1e-5);
+    let load = -next.ground.transfer(next.local(middle), 0.24, -0.003);
+    assert!(load > 0.002);
+    assert!(next.water.sediment_error_m3(&next.ground, 0.) > 0.002);
+    assert!(
+        next.water
+            .sediment_error_m3(&next.ground, f64::from(load))
+            .abs()
+            < 1e-5
+    );
+}
+
+#[test]
 fn overflow_opens_a_continuous_channel_through_saturated_fill() {
     let config = Config {
         seed: 731,

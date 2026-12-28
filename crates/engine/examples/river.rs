@@ -92,7 +92,7 @@ fn main() -> anyhow::Result<()> {
     println!(
         "coupled_water_error={:.9} sediment_error={:.9}",
         s.water.coupled_error_m3(&s.ground, 0.),
-        s.ground.net_transfer_m3() - s.water.suspended_m3() - s.water.sediment_out_m3()
+        s.water.sediment_error_m3(&s.ground, 0.)
     );
     Ok(())
 }

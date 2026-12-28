@@ -228,7 +228,7 @@ impl Wilderness {
                 "Перекрывающиеся участки воды"
             );
             let mut s = Shore::create(&self.world, &pages, c, None, &self.waves);
-            s.water.restore_water(record.water)?;
+            s.water.restore_water(record.water, &s.ground)?;
             s.tracked = record.tracked;
             far.push(s);
         }

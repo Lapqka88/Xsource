@@ -91,6 +91,9 @@ impl Sea {
         s.max_depth = peak.x;
         s.max_signal = peak.y;
         s.initial = s.water_m3() + s.airborne_m3();
+        if previous.is_some() {
+            s.initial_sediment_m3 += s.suspended_m3();
+        }
         s
     }
     // Only the exterior Riemann states are driven by the large scale
