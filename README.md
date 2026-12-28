@@ -25,6 +25,10 @@ cargo run --release --locked --bin xsource
 | «Док 07» с меню паузы | `cargo run --release --locked --bin xsource-player -- --paused` |
 | Отчёт по VMF без окна и GPU | `cargo run --release --locked -p xsource --example inspect -- examples/test_chamber.vmf` |
 
+## Активный манекен
+
+Для [испытания равновесия и падения](docs/devlog/15-motion.md) запустите `cargo run --release --locked --bin xsource-player -- --motion`. Наведите прицел на часть тела и нажмите **E** или **Shift+E**. **R** возвращает стенд в начальное состояние. [Стенд в Studio](docs/guide.md#активный-манекен) и [добавление персонажа в сцену](docs/simulation/architecture.md#активный-манекен) используют тот же контроллер.
+
 ## Генератор мира
 
 `cargo run --release --locked --bin xsource-world` открывает [интерактивную карту](docs/guide.md#карта-мира) с выбором рельефа, густоты деревьев и номера мира. Пример `cargo run --release --locked -p xsource --example forest -- --seed 731 --span 4096` выводит статистику без окна. [Материалы 4K для ландшафта](docs/world-materials.md).
@@ -101,6 +105,8 @@ cargo run --release --locked --bin xsource-player -- "$game" --level d1_trainsta
 ![Меню паузы Xsource Player на встроенной сцене «Док 07»](docs/images/player.png)
 
 ## Дневник разработки
+
+[15 · Шаг, падение и подъём](docs/devlog/15-motion.md) — сравнили два импульса и измерили, когда кисть и голова коснулись пола.
 
 [14 · Под кронами](docs/devlog/14-woodland.md) — просветы в роще, яркость листьев при смене детализации и падение дуба через MCP.
 
