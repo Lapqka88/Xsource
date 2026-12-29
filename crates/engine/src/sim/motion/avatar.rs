@@ -7,6 +7,55 @@ use crate::{
     },
 };
 
+// W-models may be authored along either horizontal axis. Use the same
+// animation as mesh import to locate the muzzle in rendered model space.
+#[derive(Clone, Debug)]
+struct Carry {
+    grip: Vec3,
+    yaw: f32,
+    reach: f32,
+}
+impl Carry {
+    fn for_mesh(mesh: Option<&crate::Mesh>) -> Self {
+        let fallback = Self {
+            grip: Vec3::ZERO,
+            yaw: 0.,
+            reach: 0.185,
+        };
+        let Some(m) = mesh else { return fallback };
+        let Some(rig) = &m.skeleton else {
+            return fallback;
+        };
+        let Some(a) = rig
+            .attachments
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("muzzle"))
+        else {
+            return fallback;
+        };
+        let pose = crate::anim::AnimPlayer::new(0, false).sample_bone_matrices(rig);
+        let Some(bone) = pose.get(a.bone as usize) else {
+            return fallback;
+        };
+        let muzzle = (*bone * a.bind_transform).w_axis.truncate();
+        let span = m.bounds.max - m.bounds.min;
+        let axis = usize::from(span.y > span.x);
+        let length = span[axis];
+        if !muzzle.is_finite() || !(6.0..=105.).contains(&length) {
+            return fallback;
+        }
+        let center = (m.bounds.min + m.bounds.max) * 0.5;
+        let mut forward = Vec3::ZERO;
+        forward[axis] = (muzzle[axis] - center[axis]).signum();
+        let yaw = -forward.y.atan2(forward.x).to_degrees();
+        let grip = center - forward * (length * 0.19) - Vec3::Z * (span.z * 0.21);
+        Self {
+            grip,
+            yaw,
+            reach: to_meters(length * 0.30).clamp(0.078, 0.205),
+        }
+    }
+}
 // A local player drives a separate visible suit. Never create a second collider for it.
 #[derive(Clone, Debug)]
 pub(in crate::sim) struct Avatar {
@@ -14,6 +63,8 @@ pub(in crate::sim) struct Avatar {
     rig: retarget::Rig,
     cycle: f32,
     weapon: Option<usize>,
+    carry: Carry,
+    crouch: f32,
 }
 impl Avatar {
     pub(in crate::sim) fn new(scene: &Scene) -> Option<Self> {
@@ -23,14 +74,23 @@ impl Avatar {
             .position(|e| e.property("xsource_avatar") == Some("1") && !e.solid)?;
         let mesh = scene.meshes.get(scene.entities[id].mesh?)?;
         let rig = retarget::Rig::bind(mesh.skeleton.as_ref()?)?;
+        let weapon = scene
+            .entities
+            .iter()
+            .position(|e| e.property("xsource_carried") == Some("1"));
+        let carry = Carry::for_mesh(
+            weapon
+                .and_then(|i| scene.entities[i].mesh)
+                .and_then(|i| scene.meshes.get(i))
+                .map(AsRef::as_ref),
+        );
         Some(Self {
             id,
+            carry,
+            crouch: 0.,
             rig,
             cycle: 0.,
-            weapon: scene
-                .entities
-                .iter()
-                .position(|e| e.property("xsource_carried") == Some("1")),
+            weapon,
         })
     }
 }
@@ -63,7 +123,9 @@ impl Simulation {
         };
         let speed = to_meters(self.player_vel.truncate().length());
         let amount = (speed / 1.6).clamp(0., 1.);
-        let squat = if self.crouching { 0.8 } else { 0. };
+        let target = if self.crouching { 0.8 } else { 0. };
+        a.crouch += (target - a.crouch) * (1. - (-16. * dt).exp());
+        let squat = a.crouch;
         a.cycle = (a.cycle + dt * (4.8 + speed * 1.35) * amount) % std::f32::consts::TAU;
         let sway = a.cycle.sin() * amount;
         let mut parts = [crate::Mat4::IDENTITY; SEGMENTS];
@@ -99,24 +161,28 @@ impl Simulation {
             };
             parts[i] = crate::Mat4::from_rotation_translation(rot, to_hammer(center));
         }
-        if let Some(i) = a.weapon {
-            super::walker::grip_pose(
+        let pitch = self.pitch.to_radians().clamp(-0.74, 0.82) - self.inventory.flash * 1.35;
+        if a.weapon.is_some() {
+            super::walker::grip_with_offset(
                 &mut parts,
                 1.,
-                self.pitch.to_radians().clamp(-0.74, 0.82) - self.inventory.flash * 1.35,
-            );
-            let gun = &mut scene.entities[i];
-            gun.pos = self.player_pos
-                + Quat::from_rotation_z(self.yaw.to_radians())
-                    * parts[11].transform_point3(Vec3::ZERO);
-            gun.angles = Vec3::new(
-                self.pitch.clamp(-44., 48.) - self.inventory.flash * 68.,
-                self.yaw,
-                0.,
+                pitch,
+                -Vec3::Z * squat * 0.17,
+                a.carry.reach,
             );
         }
         let mut pose = vec![crate::Mat4::IDENTITY; sk.bones.len()];
         a.rig.apply(&sk, &mut pose, &parts);
+        if let Some(i) = a.weapon {
+            let gun = &mut scene.entities[i];
+            let wrist = self.player_pos
+                + Quat::from_rotation_z(self.yaw.to_radians()) * a.rig.palm(&pose, 11);
+            let rotation = crate::rotation(Vec3::new(pitch.to_degrees(), self.yaw, 0.))
+                * Quat::from_rotation_z(a.carry.yaw.to_radians());
+            let (yaw, pitch, roll) = rotation.to_euler(glam::EulerRot::ZYX);
+            gun.angles = Vec3::new(pitch.to_degrees(), yaw.to_degrees(), roll.to_degrees());
+            gun.pos = wrist - rotation * a.carry.grip;
+        }
         let mesh = std::sync::Arc::make_mut(mesh);
         mesh.bounds = crate::anim::skin_mesh(&sk, &pose, &mut mesh.vertices);
         mesh.version = mesh.version.wrapping_add(1);

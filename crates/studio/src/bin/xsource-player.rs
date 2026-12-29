@@ -52,6 +52,7 @@ struct Args {
     definitions: Option<PathBuf>,
     third_person: bool,
     ambush: bool,
+    no_hud: bool,
     fire_frame: bool,
     check_sandbox: bool,
     earthwork: bool,
@@ -103,6 +104,7 @@ impl Default for Args {
             definitions: None,
             third_person: false,
             ambush: false,
+            no_hud: false,
             fire_frame: false,
             check_sandbox: false,
             earthwork: false,
@@ -161,6 +163,7 @@ fn parse_args() -> Result<Args> {
         match arg.as_str() {
             "--third-person" => a.third_person = true,
             "--ambush" => a.ambush = true,
+            "--no-hud" => a.no_hud = true,
             "--fire-frame" => a.fire_frame = true,
             "--check-sandbox" => a.check_sandbox = true,
             "--console" => {
@@ -267,7 +270,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--sandbox [--check-sandbox]] [--swell] [--weir | --check-weir] [--range shell|tracer|flare] [--barricade] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --menu    Меню Player   --console    Консоль (Ё или F3)   O    Кратность оптики\n  --defaults  --paused  --skip-intro  --stats  --uncapped  --fps-bench КАДРЫ  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--sandbox [--check-sandbox]] [--swell] [--weir | --check-weir] [--range shell|tracer|flare] [--barricade] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --menu    Меню Player   --console    Консоль (Ё или F3)   O    Кратность оптики\n  --no-hud  --defaults  --paused  --skip-intro  --stats  --uncapped  --fps-bench КАДРЫ  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -928,7 +931,11 @@ impl PlayerApp {
         cc.egui_ctx.send_viewport_cmd(ViewportCommand::Title(title));
 
         Ok(Self {
-            shell: player_ui::PlayerUi::new(roster.as_ref(), args.console),
+            shell: {
+                let mut ui = player_ui::PlayerUi::new(roster.as_ref(), args.console);
+                ui.hide_hud = args.no_hud;
+                ui
+            },
             sandbox: args.sandbox,
             parked: None,
             roster,
@@ -1755,7 +1762,7 @@ fn main() -> Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Xsource Player")
+            .with_title("Xsource Player • Sandbox 1.5")
             .with_inner_size([args.size[0] as f32, args.size[1] as f32])
             .with_min_inner_size([800.0, 600.0]),
         wgpu_options,

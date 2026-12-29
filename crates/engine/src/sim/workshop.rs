@@ -71,6 +71,19 @@ fn merge_hands(s: &mut Scene, id: usize, mut hands: Scene) -> Result<()> {
             .bones
             .iter()
             .position(|q| q.name.eq_ignore_ascii_case(&b.name))
+            .or_else(|| {
+                let part = motion::bone_part(&b.name)?;
+                if !matches!(part,3..=5 | 9..=11) {
+                    return None;
+                }
+                let mut hits = rig
+                    .bones
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, q)| motion::bone_part(&q.name) == Some(part));
+                let (i, _) = hits.next()?;
+                hits.next().is_none().then_some(i)
+            })
         else {
             table.push(None);
             continue;

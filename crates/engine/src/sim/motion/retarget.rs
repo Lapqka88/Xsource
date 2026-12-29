@@ -25,7 +25,7 @@ fn limb(name: &str) -> Option<usize> {
     })
 }
 
-fn part(name: &str) -> Option<usize> {
+pub(in crate::sim) fn part(name: &str) -> Option<usize> {
     // Match whole names. For instance, L_Hand must not pick up a hand helper.
     let mut key = name.rsplit([':', '|']).next()?.to_ascii_lowercase();
     key.retain(|c| c.is_ascii_alphanumeric());
@@ -170,6 +170,13 @@ impl Rig {
             pivot,
             align,
         })
+    }
+
+    pub(super) fn palm(&self, pose: &[Mat4], hand: usize) -> Vec3 {
+        // The retargeted wrist follows the imported upper/lower arm lengths.
+        let m = pose[self.bone[hand]];
+        m.transform_point3(self.pivot[hand])
+            + m.transform_vector3(self.align[hand].inverse() * Vec3::NEG_Z) * to_hammer(0.08)
     }
 
     // Keep locomotion and torso motion. Match hands and gaze to the

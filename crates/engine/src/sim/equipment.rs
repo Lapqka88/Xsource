@@ -22,6 +22,7 @@ pub(super) struct ViewState {
     player: Option<AnimPlayer>,
     idle: usize,
     time_left: f32,
+    followups: Vec<usize>,
     raise: f32,
     recoil: f32,
     kick: crate::Vec2,
@@ -84,7 +85,7 @@ impl ViewState {
     pub(super) fn advance(
         &mut self,
         scene: &mut Scene,
-        inventory: &Inventory,
+        inventory: &mut Inventory,
         dt: f32,
         aimed: bool,
     ) {
@@ -165,7 +166,41 @@ impl ViewState {
                 self.idle = find(&["base_sprint", "sprint"]).unwrap_or(self.idle);
             }
         }
-        let action = if iwp.is_some() && fired {
+        let duration = |seq| AnimPlayer::sequence_duration(&rig, seq);
+        if switched || fired || reload {
+            self.followups.clear();
+        }
+        let action = if reload {
+            let reload = find(&[
+                if empty {
+                    "base_reloadempty"
+                } else {
+                    "base_reload"
+                },
+                "base_reload",
+                "ACT_VM_RELOAD",
+                "reload",
+            ]);
+            if reload.is_none()
+                && let (Some(begin), Some(insert), Some(end)) = (
+                    find(&["start_reload"]),
+                    find(&["insert"]),
+                    find(&["after_reload"]),
+                )
+            {
+                let rounds = inventory
+                    .active()
+                    .map_or(1, |w| w.capacity.saturating_sub(w.clip))
+                    .min(inventory.reserve())
+                    .clamp(1, 32);
+                self.followups.push(end);
+                self.followups
+                    .extend(std::iter::repeat_n(insert, rounds as usize));
+                Some(begin)
+            } else {
+                reload.or_else(|| find(&["base_insert"]))
+            }
+        } else if iwp.is_some() && fired {
             let shot = match (aimed, empty) {
                 (true, true) => "iron_fire_last",
                 (true, false) => "iron_fire_1",
@@ -173,24 +208,13 @@ impl ViewState {
                 _ => "base_fire_1",
             };
             find(&[shot, "base_fire_1", "light", "use", "aim_click"])
-                .map(|seq| (seq, AnimPlayer::sequence_duration(&rig, seq).clamp(0.1, 5.)))
-        } else if iwp.is_some() && reload {
-            find(&[
-                if empty {
-                    "base_reloadempty"
-                } else {
-                    "base_reload"
-                },
-                "base_reload",
-                "base_insert",
-                "reload",
-            ])
-            .map(|seq| (seq, 1.05))
-        } else if iwp.is_some() && switched {
-            find(&["base_draw", "draw"])
-                .map(|seq| (seq, AnimPlayer::sequence_duration(&rig, seq).clamp(0.1, 2.)))
         } else if fired {
             find(&[
+                if aimed {
+                    "fire_ads"
+                } else {
+                    "ACT_VM_PRIMARYATTACK"
+                },
                 "ACT_VM_PRIMARYATTACK",
                 "fire",
                 "fire01",
@@ -207,43 +231,42 @@ impl ViewState {
                 "inject",
                 "ACT_VM_THROW",
             ])
-            .map(|seq| (seq, 0.38))
-        } else if reload {
-            find(&["ACT_VM_RELOAD", "reload"]).map(|seq| (seq, 1.05))
+        } else if switched && dt > 0. {
+            find(&["base_draw", "ACT_VM_DRAW", "draw"])
+        } else if p.finished || self.time_left <= 0. {
+            self.followups.pop()
         } else {
             None
         };
-        if let Some((seq, length)) = action {
-            // A repeated shot restarts even if its predecessor has not ended.
+        if let Some(seq) = action {
+            let length = duration(seq);
+            if reload {
+                inventory
+                    .sync_reload(length + self.followups.iter().map(|&s| duration(s)).sum::<f32>());
+            }
             p.finished = true;
             p.set_sequence(seq, false, 0.035);
-            let duration = AnimPlayer::sequence_duration(&rig, seq);
-            p.rate = if duration > 0. && reload {
-                (duration / length).clamp(0.1, 5.)
-            } else {
-                1.
-            };
-            p.time = 0.;
-            p.finished = false;
-            self.time_left = length;
-        } else if p.finished || (self.time_left == 0. && p.sequence != self.idle) {
-            p.set_sequence(self.idle, true, 0.09);
-            p.rate = 1.;
-        }
-        p.advance(dt, &rig);
-        if p.sequence == self.idle
-            && p.looping
-            && let Some(seq) = rig.sequences.get(self.idle)
-            && matches!(
-                seq.activity.as_str(),
-                "ACT_VM_DRAW" | "ACT_VM_PRIMARYATTACK"
-            )
+            self.time_left = if length > 0. { length } else { 0.38 };
+        } else if p.finished
+            || (self.time_left <= 0. && !p.looping)
+            || (p.looping && p.sequence != self.idle)
         {
-            p.time = if seq.activity == "ACT_VM_DRAW" {
-                (AnimPlayer::sequence_duration(&rig, self.idle) - 0.02).max(0.)
-            } else {
-                0.
-            };
+            p.set_sequence(self.idle, true, 0.09);
+        }
+        p.rate = 1.;
+        p.advance(dt, &rig);
+        // Some C-models have no idle at all. Hold the ready frame rather
+        // than repeating a draw or shooting animation while standing still.
+        if p.looping
+            && let Some(seq) = rig.sequences.get(self.idle)
+        {
+            if seq.activity == "ACT_VM_DRAW" || seq.name.eq_ignore_ascii_case("draw") {
+                p.time = duration(self.idle);
+            } else if seq.activity == "ACT_VM_PRIMARYATTACK"
+                || seq.name.to_ascii_lowercase().starts_with("fire")
+            {
+                p.time = 0.;
+            }
         }
         let mut pose = p.sample_bone_matrices(&rig);
         if self.fists {
@@ -266,12 +289,23 @@ impl ViewState {
         self.muzzle = rig
             .attachments
             .iter()
-            .find(|a| a.name.to_ascii_lowercase().contains("muzzle"))
+            .filter(|a| a.name == "0" || a.name.to_ascii_lowercase().contains("muzzle"))
+            .min_by_key(|a| {
+                if a.name.eq_ignore_ascii_case("muzzle") {
+                    0
+                } else if a.name == "0" {
+                    2
+                } else {
+                    1
+                }
+            })
             .and_then(|a| {
                 pose.get(a.bone as usize)
                     .map(|m| (*m * a.bind_transform).transform_point3(Vec3::ZERO))
             })
-            .filter(|p| p.is_finite() && p.x > 3.);
+            .filter(|p| {
+                p.is_finite() && (3.0..96.).contains(&p.x) && p.y.abs() < 36. && p.z.abs() < 36.
+            });
         let m = Arc::make_mut(mesh);
         m.bounds = skin_mesh(&rig, &pose, &mut m.vertices);
         m.version = m.version.wrapping_add(1);

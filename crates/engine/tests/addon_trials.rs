@@ -334,3 +334,83 @@ fn held_aim_is_continuous_across_fixed_ticks_and_releases() {
     }
     assert_eq!(sim.aim_fraction, 0.);
 }
+
+#[test]
+fn imported_reload_tracks_authored_time_at_different_display_rates() {
+    use std::sync::Arc;
+    use xsource::anim::{AnimationClip, SequenceInfo, SkeletonData};
+    for hz in [30, 60, 144] {
+        let mut scene = motion::walk_scene();
+        fire_test(&mut scene);
+        let mut sk = SkeletonData {
+            bones: vec![],
+            face: None,
+            attachments: vec![],
+            layers: Default::default(),
+            clips: vec![],
+            sequences: vec![],
+            vertices: vec![],
+        };
+        for (i, name) in ["idle", "reload"].iter().enumerate() {
+            sk.clips.push(AnimationClip {
+                name: name.to_string(),
+                fps: 25.,
+                frame_count: 51,
+                looping: i == 0,
+                tracks: vec![],
+            });
+            sk.sequences.push(SequenceInfo {
+                name: name.to_string(),
+                activity: String::new(),
+                clip_index: i as u32,
+                looping: i == 0,
+                pose_param_x: None,
+                pose_range_x: [0., 1.],
+                blend_clips: vec![],
+            });
+        }
+        let mut model = Entity::new("Test", Kind::Prop, Vec3::ZERO);
+        model.mesh = Some(scene.meshes.len());
+        model.hidden = true;
+        model.solid = false;
+        model
+            .properties
+            .push(("xsource_first_person".into(), "weapon_test".into()));
+        scene.meshes.push(Arc::new(xsource::Mesh {
+            skeleton: Some(Arc::new(sk)),
+            ..Default::default()
+        }));
+        scene.entities.push(model);
+        let mut sim = Simulation::start(&scene);
+        sim.step(
+            &mut scene,
+            PlayerInput {
+                primary_action: true,
+                ..Default::default()
+            },
+            FIXED_STEP,
+        );
+        sim.step(
+            &mut scene,
+            PlayerInput {
+                reload: true,
+                ..Default::default()
+            },
+            FIXED_STEP,
+        );
+        let start = sim.tick_count();
+        for _ in 0..hz * 3 {
+            sim.step(&mut scene, PlayerInput::default(), 1. / hz as f32);
+            if !sim.inventory.reloading() {
+                break;
+            }
+            assert_eq!(sim.inventory.active().unwrap().clip, 3);
+        }
+        assert_eq!(sim.inventory.active().unwrap().clip, 4);
+        assert!(
+            (120..=122).contains(&(sim.tick_count() - start)),
+            "{hz} Hz, tick {}",
+            sim.tick_count() - start
+        );
+    }
+}

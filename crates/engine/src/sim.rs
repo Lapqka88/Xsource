@@ -1170,8 +1170,12 @@ impl Simulation {
             gait,
             FIXED_STEP,
         );
-        self.equipment
-            .advance(scene, &self.inventory, FIXED_STEP, self.aim_fraction > 0.5);
+        self.equipment.advance(
+            scene,
+            &mut self.inventory,
+            FIXED_STEP,
+            self.aim_fraction > 0.5,
+        );
         self.update_avatar(scene, FIXED_STEP);
         if self.trial.is_some() {
             self.field_ambience(scene);

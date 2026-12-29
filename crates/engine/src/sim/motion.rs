@@ -6,6 +6,7 @@ pub(super) use avatar::Avatar;
 mod control;
 mod gait;
 mod retarget;
+pub(super) use retarget::part as bone_part;
 mod walker;
 pub(super) use walker::{candidates, spawn_walkers};
 pub use walker::{model_room, walk_scene};

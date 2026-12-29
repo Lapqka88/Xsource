@@ -46,6 +46,60 @@ fn main() -> Result<()> {
     }
     content.mount(&game)?;
     xsource::import::workshop::arsenal(&content, &mut items);
+    if std::env::args_os().any(|a| a == "--rigs") {
+        for (key, d) in &items {
+            if !key.contains("launcher")
+                && !key.contains("rpg")
+                && !key.contains("ak103")
+                && !key.contains("ak47")
+                && !key.contains("hazmat")
+            {
+                continue;
+            }
+            for path in [key, &d.view] {
+                if path.is_empty() {
+                    continue;
+                }
+                let model = content.preview_model(path)?;
+                for m in model.meshes.iter().skip(2) {
+                    println!("{} {:?} to {:?}", path, m.bounds.min, m.bounds.max);
+                    if let Some(rig) = &m.skeleton {
+                        println!(
+                            "bones {} links {:?}",
+                            rig.bones.len(),
+                            rig.attachments
+                                .iter()
+                                .map(|a| (&a.name, a.bone, a.bind_transform.w_axis.truncate()))
+                                .collect::<Vec<_>>()
+                        );
+                        println!(
+                            "roots {:?}",
+                            rig.bones
+                                .iter()
+                                .filter(|b| b.parent < 0
+                                    || b.name.to_ascii_lowercase().contains("hand")
+                                        && !b.name.contains("Finger"))
+                                .take(8)
+                                .map(|b| (&b.name, b.inverse_bind.inverse().w_axis.truncate()))
+                                .collect::<Vec<_>>()
+                        );
+                        println!(
+                            "clips {:?}",
+                            rig.sequences
+                                .iter()
+                                .filter_map(|s| {
+                                    let c = rig.clips.get(s.clip_index as usize)?;
+                                    Some((&s.name, c.frame_count, c.fps, c.tracks.len()))
+                                })
+                                .take(19)
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
+            }
+        }
+        return Ok(());
+    }
     if std::env::args_os().any(|a| a == "--catalog") {
         let mut valid = 0;
         for key in &keys {

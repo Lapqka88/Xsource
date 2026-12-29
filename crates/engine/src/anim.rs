@@ -636,7 +636,7 @@ impl AnimPlayer {
         let Some(clip) = skel.clips.get(seq.clip_index as usize) else {
             return 0.0;
         };
-        if clip.frame_count <= 1 || clip.fps <= 0.01 {
+        if clip.frame_count <= 1 || !clip.fps.is_finite() || clip.fps <= 0.01 {
             return 0.0;
         }
         (clip.frame_count - 1) as f32 / clip.fps
@@ -644,6 +644,9 @@ impl AnimPlayer {
 
     /// Advance animation clock; returns `true` on the frame a non-looping sequence finishes.
     pub fn advance(&mut self, dt: f32, skel: &SkeletonData) -> bool {
+        if !dt.is_finite() || dt < 0. || !self.rate.is_finite() {
+            return false;
+        }
         if self.prev_sequence.is_some() {
             self.prev_time += dt * self.rate;
             if self.blend_duration > 1e-4 {
@@ -765,8 +768,18 @@ impl AnimPlayer {
             ) {
                 let mut b0 = Vec::with_capacity(skel.bones.len());
                 let mut b1 = Vec::with_capacity(skel.bones.len());
-                Self::sample_clip_locals(c0, time, &skel.bones, &mut b0);
-                Self::sample_clip_locals(c1, time, &skel.bones, &mut b1);
+                // Match phases, not absolute frame numbers, across a blend grid.
+                let period = Self::sequence_duration(skel, seq_idx);
+                let phase = if period > 0. {
+                    (time / period).clamp(0., 1.)
+                } else {
+                    0.
+                };
+                let at = |c: &AnimationClip| {
+                    phase * c.frame_count.saturating_sub(1) as f32 / c.fps.max(0.01)
+                };
+                Self::sample_clip_locals(c0, at(c0), &skel.bones, &mut b0);
+                Self::sample_clip_locals(c1, at(c1), &skel.bones, &mut b1);
                 for (p0, p1) in b0.into_iter().zip(b1) {
                     out.push((p0.0.lerp(p1.0, alpha), p0.1.slerp(p1.1, alpha)));
                 }
@@ -797,7 +810,8 @@ impl AnimPlayer {
         {
             let mut prev = Vec::with_capacity(count);
             self.sample_sequence_locals(skel, prev_seq, self.prev_time, &mut prev);
-            let a = self.blend_weight.clamp(0.0, 1.0);
+            let t = self.blend_weight.clamp(0.0, 1.0);
+            let a = t * t * (3. - 2. * t);
             for (c, p) in cur.iter_mut().zip(prev) {
                 c.0 = p.0.lerp(c.0, a);
                 c.1 = p.1.slerp(c.1, a);

@@ -115,6 +115,13 @@ impl Inventory {
             .copied()
             .unwrap_or_default()
     }
+    // The inventory starts a reload even if a level has no view model. When
+    // an authored reload starts, let its final key govern the magazine too.
+    pub(super) fn sync_reload(&mut self, seconds: f32) {
+        if self.reloading() && (0.05..=60.).contains(&seconds) {
+            self.reload = seconds;
+        }
+    }
     pub fn reloading(&self) -> bool {
         self.reload > 0.
     }

@@ -41,6 +41,15 @@ fn grip_target(pitch: f32) -> Vec3 {
 // Solve the hand contacts after the physical shoulder pose. The two
 // segments keep their lengths, even at the edge of the reachable volume.
 pub(super) fn grip_pose(parts: &mut [Mat4; SEGMENTS], blend: f32, pitch: f32) {
+    grip_with_offset(parts, blend, pitch, Vec3::ZERO, 0.185);
+}
+pub(super) fn grip_with_offset(
+    parts: &mut [Mat4; SEGMENTS],
+    blend: f32,
+    pitch: f32,
+    offset: Vec3,
+    reach: f32,
+) {
     if blend < 0.001 {
         return;
     }
@@ -50,17 +59,20 @@ pub(super) fn grip_pose(parts: &mut [Mat4; SEGMENTS], blend: f32, pitch: f32) {
             parts[CHEST].transform_point3(to_hammer(link(upper).pivot - link(CHEST).center)),
         );
         let hand = grip_target(pitch)
+            + offset
             + if upper == 3 {
-                aim * Vec3::new(0.185, 0.063, 0.015)
+                aim * Vec3::new(reach, 0.063, 0.015)
             } else {
                 Vec3::ZERO
             };
         let wrist = hand - aim * Vec3::X * 0.075;
         let delta = wrist - start;
         let length = delta.length().clamp(0.055, 0.549);
-        let dir = delta.normalize_or_zero();
+        let dir = delta.try_normalize().unwrap_or(Vec3::X);
         let pole = Vec3::new(0., side * 0.58, -1.);
-        let bend = (pole - dir * dir.dot(pole)).normalize_or_zero();
+        let bend = (pole - dir * dir.dot(pole))
+            .try_normalize()
+            .unwrap_or_else(|| dir.any_orthonormal_vector());
         let x = (0.30 * 0.30 - 0.25 * 0.25 + length * length) / (2. * length);
         let elbow = start + dir * x + bend * (0.30 * 0.30 - x * x).max(0.).sqrt();
         let mut joint = start;
