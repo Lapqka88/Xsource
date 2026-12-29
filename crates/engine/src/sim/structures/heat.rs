@@ -106,15 +106,19 @@ impl Simulation {
                     for &other in &n.links {
                         spread.push((id, other, fire));
                     }
-                    let cycle = self.time * 43. + id as f32 * 2.39;
+                    let phase = id as f32 * 2.39;
+                    let wave = (self.time * 5.8 + p.y * 2.7 + p.x * 1.9).sin();
+                    let cycle = self.time * (17.9 + phase.sin() * 5.4) + phase;
+                    let gust = 0.84 + 0.29 * wave + 0.19 * (cycle * 0.47).sin();
                     let loc = p + b.rotation()
                         * Vec3::new(
                             -n.size.x * 0.55,
-                            n.size.y * 0.47 * cycle.sin(),
+                            n.size.y * (0.31 * (cycle * 0.48).sin() + 0.15 * wave),
                             n.size.z * 0.28 * (cycle * 0.61).sin(),
                         );
-                    let drift =
-                        b.linvel() * 0.19 + wind * 0.09 + Vec3::Z * (1.2 + cycle.sin() * 0.51);
+                    let drift = b.linvel() * 0.19
+                        + wind * 0.18
+                        + Vec3::Z * (1.46 * gust + cycle.sin() * 0.52);
                     let tick = (self.time * 60.).round() as usize + id;
                     if tick.is_multiple_of(2) {
                         let pulse = 0.5 + 0.5 * (cycle * 2.37 + id as f32).sin();
@@ -123,8 +127,8 @@ impl Simulation {
                             Effect::Flame,
                             loc + edge,
                             drift + edge * 3.,
-                            (0.095 + 0.068 * pulse) * fire,
-                            0.27 + 0.16 * pulse,
+                            (0.118 + 0.097 * pulse) * fire * gust,
+                            0.24 + 0.18 * pulse + 0.09 * gust,
                         );
                     }
                     if tick.is_multiple_of(8) {
@@ -134,6 +138,15 @@ impl Simulation {
                             drift * 1.42,
                             0.18 * fire,
                             2.1,
+                        );
+                    }
+                    if tick.is_multiple_of(23) {
+                        out.emit(
+                            Effect::Ember,
+                            loc,
+                            drift * 0.47 + Vec3::new(-0.7, cycle.cos() * 0.51, 0.21),
+                            0.013 + 0.009 * fire,
+                            2. + gust,
                         );
                     }
                     if tick.is_multiple_of(17) {

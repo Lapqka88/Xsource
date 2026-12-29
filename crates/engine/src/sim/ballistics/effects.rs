@@ -12,6 +12,8 @@ pub enum Effect {
     Drop,
     Trace,
     Shock,
+    // Values 9 through 12 belong to surface decals.
+    Ember = 13,
 }
 #[derive(Clone, Debug)]
 pub struct Mote {
@@ -351,6 +353,25 @@ impl Ordnance {
             }
             match m.kind {
                 Effect::Shock | Effect::Trace => return true,
+                Effect::Ember => {
+                    // A heavier fragment loses lift, lands, and cools to ash.
+                    let u = m.age / m.life;
+                    m.velocity += (wind * 0.21 - m.velocity) * (dt * 1.14);
+                    m.velocity.z -= dt * (3.6 + 5.5 * u);
+                    m.pos += m.velocity * dt;
+                    if let Some(w) = &sim.wilderness {
+                        let bed = w.surface(m.pos.truncate());
+                        m.age += w.air.rain() * dt * 1.6;
+                        if m.pos.z <= bed.water && bed.depth() > 0.001 {
+                            return false;
+                        }
+                        if m.pos.z < bed.h + m.radius * 0.31 {
+                            m.pos.z = bed.h + m.radius * 0.31;
+                            m.velocity *= 0.54;
+                            m.velocity.z = m.velocity.z.abs() * 0.46;
+                        }
+                    }
+                }
                 Effect::Drop | Effect::Clod | Effect::Spark => {
                     m.velocity.z -= dt * 9.81;
                     let resistance = if m.kind == Effect::Clod { 0.29 } else { 1.15 };
@@ -440,6 +461,9 @@ impl Ordnance {
                     self.emit(Effect::Flame, p, rise, 0.245 * f.heat, 0.47);
                     self.emit(Effect::Smoke, p, rise, 0.24 * f.heat, 2.25);
                     self.emit(Effect::Spark, p, rise * 1.6, 0.014, 0.73);
+                    if self.tick.is_multiple_of(18) {
+                        self.emit(Effect::Ember, p, rise * 0.41, 0.017, 2.6);
+                    }
                     if to_meters(sim.player_pos).distance(f.pos) < 0.96 {
                         sim.inventory.damage(&mut sim.health, 1.24 * f.heat);
                     }
@@ -480,6 +504,21 @@ mod tests {
         };
         assert!(count(Flash::Sidearm) < count(Flash::Rifle));
         assert!(count(Flash::Launcher) < count(Flash::Scatter));
+    }
+    #[test]
+    fn embers_fall_and_expire_on_the_fixed_clock() {
+        let scene = crate::Scene::empty_level();
+        let mut sim = Simulation::start(&scene);
+        let mut state = Ordnance::default();
+        state.emit(Effect::Ember, Vec3::Z * 3., Vec3::Z, 0.015, 1.);
+        for _ in 0..45 {
+            state.update_effects(&mut sim);
+        }
+        assert!(state.particles[0].pos.z < 3.);
+        for _ in 0..20 {
+            state.update_effects(&mut sim);
+        }
+        assert!(state.particles.is_empty());
     }
     #[test]
     fn air_and_ground_bursts_have_different_debris() {

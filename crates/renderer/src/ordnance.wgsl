@@ -46,7 +46,7 @@ struct Burst {
             center-=0.5*streak;
         }
     }
-    if kind>=9 {
+    if kind>=9 && kind<=12 {
         across=f.clock.xyz;
         along=cross(f.speed.xyz,across);
     }
@@ -77,7 +77,7 @@ fn deflect(pixel:vec2f, shift:vec2f, depth:f32)->vec3f{
 }
 
 fn volume(i:Burst,f:Parcel,kind:i32,z_scene:f32)->vec4f{
-    let ndc=i.clip.xy/frame.screen.xy*vec2f(2.,-2.)+vec2f(-1.,1.);
+    let ndc=(i.clip.xy-frame.output_jitter.zw)/frame.screen.xy*vec2f(2.,-2.)+vec2f(-1.,1.);
     let world=frame.inv_vp*vec4f(ndc,1.,1.);
     let eye=frame.eye.xyz*0.0254;
     let ray=normalize(world.xyz-world.w*frame.eye.xyz);
@@ -121,7 +121,9 @@ fn volume(i:Burst,f:Parcel,kind:i32,z_scene:f32)->vec4f{
         let plume=0.66*n+0.34*rolls;
         var rim=dot(p,p);
         if fire {
-            let bend=vec2f(n-0.49,rolls-0.51)*0.96*(p.z+0.88);
+            let tongue=1.-smoothstep(0.17,0.45,f.pos.w);
+            let sway=clamp(f.speed.xy*0.16,vec2f(-0.39),vec2f(0.39))*tongue;
+            let bend=(vec2f(n-0.49,rolls-0.51)*(0.96+0.71*tongue)-sway)*(p.z+0.88);
             let wick=(p.xy+bend)*(1.+0.64*max(p.z+0.31,0.));
             rim=max(rim*0.81,dot(wick,wick)+p.z*p.z);
         }
@@ -171,7 +173,7 @@ fn volume(i:Burst,f:Parcel,kind:i32,z_scene:f32)->vec4f{
     if kind<4 {return volume(i,f,kind,scene_z);}
     if d2>=1. {discard;}
     let gap=(scene_z-1./i.clip.w)*0.0254;
-    if kind>=9 {
+    if kind>=9 && kind<=12 {
         // Reject foreground silhouettes, sky and fragments in front of holes.
         let view=normalize(frame.eye.xyz*0.0254-i.plane);
         let cosine=dot(view,f.speed.xyz);
@@ -208,6 +210,12 @@ fn volume(i:Burst,f:Parcel,kind:i32,z_scene:f32)->vec4f{
             a*=pow(1.-d2,2.)*smoothstep(-1.,0.42,i.uv.y);
             a*=smoothstep(0.45,1.4,distance(i.center,frame.eye.xyz*0.0254));
             tint=vec3f(7.8,2.11,0.14)+vec3f(7.,4.,1.)*(1.-d2);
+        }
+        if kind==13 {
+            let chip=noise(i.uv*3.8+phase);
+            let heat=fade*fade*(0.76+0.24*sin(phase+f.clock.x*16.));
+            a*=1.-smoothstep(0.2,0.53,d2+0.53*(chip-0.51));
+            tint=vec3f(0.026,0.018,0.012)+vec3f(7.8,1.37,0.047)*heat*(0.28+chip);
         }
         if kind==5 {
             let dirt=noise(i.uv*4.+phase+f.clock.x*0.77);
