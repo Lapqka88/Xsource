@@ -86,12 +86,18 @@ pub(super) fn run(
         .as_deref()
         .map(|path| encoder(path, renderer.output_size()))
         .transpose()?;
-    let draw = |renderer: &mut Renderer, s: &Scene, sim: &Simulation| {
-        let cam = if args.camera.is_some() || args.take.is_none() {
+    let draw = |renderer: &mut Renderer, s: &Scene, sim: &Simulation, tick: u32| {
+        let mut cam = if args.camera.is_some() || args.take.is_none() {
             s.camera
         } else {
             sim.render_camera(s.camera.fov)
         };
+        if args.sweep {
+            // The same path for movie and benchmark, independent of wall time.
+            let phase = tick as f32 * std::f32::consts::TAU / (6 * TICK_HZ) as f32;
+            cam.yaw += 42. * phase.sin();
+            cam.pitch = (cam.pitch + 6. * (1. - phase.cos())).clamp(-88., 88.);
+        }
         renderer.draw_interpolated(
             s,
             &cam,
@@ -103,7 +109,7 @@ pub(super) fn run(
         if movie.is_none() {
             args.motion.advance(scene, &mut sim)?;
         }
-        draw(&mut renderer, scene, &sim);
+        draw(&mut renderer, scene, &sim, 0);
     }
     d.poll(wgpu::PollType::wait_indefinitely())?;
     if movie.is_none() {
@@ -121,7 +127,7 @@ pub(super) fn run(
                 args.motion.advance(scene, &mut sim)?;
                 simulation_ms += sim.frame_stats().simulation_ms;
             }
-            draw(&mut renderer, scene, &sim);
+            draw(&mut renderer, scene, &sim, index);
             if let Some(encoder) = movie.as_mut() {
                 let rgba = pixels(d, q, renderer.output())?;
                 encoder

@@ -99,11 +99,19 @@ fn fetch_hdr(p: vec2i, max_p: vec2i) -> vec4f {
     if frame.misc.w > 0.5 && prev_uv.x >= 0. && prev_uv.x <= 1. && prev_uv.y >= 0. && prev_uv.y <= 1. {
         let history = textureSampleLevel(history_prev, lin, prev_uv, 0.);
         let hist_rgb = history.rgb;
-        let hist_ycocg = clamp(rgb_to_ycocg(hist_rgb), lo, hi);
+        // Clip along one line through the neighbourhood to preserve hue.
+        let history_delta=rgb_to_ycocg(hist_rgb)-mean;
+        let limits=max(hi-lo,vec3f(0.0001))*0.5;
+        let ratio=abs(history_delta)/limits;
+        let hist_ycocg = mean+history_delta/max(1.,max(ratio.x,max(ratio.y,ratio.z)));
         let clamped = ycocg_to_rgb(hist_ycocg);
         let base_alpha = select(0.14, 0.08, any_rt);
-        let alpha = clamp(base_alpha + speed * 0.02, base_alpha, 0.45);
-        let disoccluded = abs(history.a - best_z) > max(0.0005, 0.18 * (1. - abs(best_z)));
+        let lum=rgb_to_ycocg(curr_rgb).x;
+        let change=abs(lum-hist_ycocg.x)/(0.08+max(lum,hist_ycocg.x));
+        let reactive=smoothstep(0.24,0.84,change)*select(0.51,0.12,any_rt);
+        let alpha = clamp(base_alpha + speed * 0.021 + reactive, base_alpha, 0.78);
+        // Depth is stored in half precision; retain a floor at one ULP.
+        let disoccluded = (history.a < 0.)!=held || abs(history.a - best_z) > max(0.0005, 0.135 * (1. - abs(best_z)));
         accum = mix(clamped, curr_rgb, select(alpha, 1., disoccluded));
     }
 

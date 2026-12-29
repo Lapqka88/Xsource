@@ -55,7 +55,12 @@ impl Control {
     }
     pub fn bound(&self, x: f32) -> f32 {
         if x.is_finite() {
-            x.clamp(self.min, self.max)
+            let value = x.clamp(self.min, self.max);
+            if self.id == VolumeSteps {
+                value.round()
+            } else {
+                value
+            }
         } else {
             self.default
         }
@@ -123,6 +128,22 @@ impl Options {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn changes_before_reconstruction_cut_history_but_post_grade_does_not() {
+        use xsource::sim::Weather;
+        let mut o = Options::default();
+        o.adjust(VolumeSteps, 11.7);
+        assert_eq!(o.dial(VolumeSteps), 12.);
+        let first = o.history_settings(Some(Weather::Clear));
+        o.adjust(Dial::Gamma, 1.07);
+        assert!(first == o.history_settings(Some(Weather::Clear)));
+        assert!(first != o.history_settings(Some(Weather::Rain)));
+        o.adjust(Dial::ContactRadius, 1.7);
+        assert!(first != o.history_settings(Some(Weather::Clear)));
+        o.adjust(Dial::ContactRadius, 1.);
+        o.path_tracing = true;
+        assert!(first != o.history_settings(Some(Weather::Clear)));
+    }
     #[test]
     fn color_defaults_and_bounds_are_shared_by_the_ui_and_uniform() {
         let mut o = Options::default();

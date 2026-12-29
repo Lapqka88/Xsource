@@ -185,6 +185,14 @@ impl Landscape {
             } else {
                 (32, size * 0.901)
             };
+            // Broad blades crossing the water looked like a detached rotor.
+            // Wet margins favour narrow rooted sedges instead.
+            let reed = self.config.thickets() && kind >= 48 && (dh < 0.43 || a.h < 4.8);
+            let (kind, height) = if reed {
+                (36, size * 0.81)
+            } else {
+                (kind, height)
+            };
             emit(Tuft {
                 root: p.extend(a.h - 0.037),
                 height,

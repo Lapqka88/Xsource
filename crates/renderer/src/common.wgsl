@@ -40,16 +40,20 @@ fn contact_occlusion(depth: texture_depth_2d, p: vec2i, max_p: vec2i, held:bool)
     let radius = select(clamp(0.075*z,5.,24.),2.4,held)*frame.effects.z;
     let rad = clamp(radius * frame.screen.y / z, 3., 48.);
     var sum = 0.;
-    let rotation = hash(vec2f(p)) * 6.283;
+    // Interleaved gradient noise stratifies neighbouring pixels. Each
+    // opposite pair shares a radius; one rotation replaces twelve sin/cos.
+    let rotation = fract(52.982 * fract(dot(vec2f(p),vec2f(0.06711056,0.00583715)))) * 3.14159;
+    var axis=vec2f(cos(rotation),sin(rotation));
     for (var i = 0; i < 12; i++) {
-        let a = rotation + f32(i) * 2.40;
         let t = 0.09 + 0.91 * f32(i) / 12.;
-        let offset = vec2i(round(vec2f(cos(a), sin(a)) * rad * t));
+        let offset = vec2i(round(axis * rad * t));
+        axis=vec2f(-0.737369*axis.x-0.67549*axis.y,0.67549*axis.x-0.737369*axis.y);
+        if all(offset==vec2i(0)) || any(p-abs(offset)<vec2i(0)) || any(p+abs(offset)>max_p) {continue;}
         let diff = z - ao_depth(depth, p + offset, max_p);
         let reverse = z - ao_depth(depth, p - offset, max_p);
         // Subtract local plane slope before estimating concavity. Reject
         // unrelated foreground silhouettes and the sky behind small props.
-        let bias = radius*(0.002 + t*0.018);
+        let bias = radius*(0.002 + t*0.018)+0.000000042*z*z;
         let curvature=diff+reverse;
         let paired=abs(diff)<radius && abs(reverse)<radius;
         let horizon=select(0.18,smoothstep(bias,4.*bias,curvature),paired);

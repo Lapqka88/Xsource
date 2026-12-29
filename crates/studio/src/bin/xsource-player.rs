@@ -270,7 +270,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--sandbox [--check-sandbox]] [--swell] [--weir | --check-weir] [--range shell|tracer|flare] [--barricade] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --menu    Меню Player   --console    Консоль (Ё или F3)   O    Кратность оптики\n  --no-hud  --defaults  --paused  --skip-intro  --stats  --uncapped  --fps-bench КАДРЫ  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--sandbox [--check-sandbox]] [--swell] [--weir | --check-weir] [--range shell|tracer|flare] [--barricade] [--valley5] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --menu    Меню Player   --console    Консоль (Ё или F3)   O    Кратность оптики\n  --no-hud  --defaults  --paused  --skip-intro  --stats  --uncapped  --fps-bench КАДРЫ  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\n  --volume-steps 4..24  --refraction 0..2  --contact-radius 0.4..2  --air-density 0.3..2\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -325,8 +325,9 @@ fn parse_args() -> Result<Args> {
     );
     ensure!(
         !a.fire_frame
+            || (a.fps_bench.is_some() && a.range.is_some())
             || ((a.actors.is_some() || a.ambush || a.range.is_some()) && a.capture_time.is_some()),
-        "Для --fire-frame укажите --actors, --range или --ambush вместе с --at и --ui-capture"
+        "Для --fire-frame укажите --actors, --range или --ambush вместе с --at и --ui-capture либо --fps-bench и --range"
     );
     if a.actors.is_some() {
         ensure!(
@@ -596,6 +597,7 @@ struct PlayerApp {
     check_sandbox: bool,
     frame_count: u32,
     probe: Option<frame_probe::FrameProbe>,
+    probe_shot: bool,
     vsync: bool,
     capture_sent: bool,
     capture_done: Arc<AtomicBool>,
@@ -750,7 +752,7 @@ impl PlayerApp {
                 sim.pitch = cam.pitch;
                 sim.yaw = cam.yaw;
             }
-            if args.fire_frame {
+            if args.fire_frame && args.fps_bench.is_none() {
                 sim.launch(&mut scene, kind);
             }
         }
@@ -847,7 +849,7 @@ impl PlayerApp {
                 );
             }
         }
-        if args.range.is_some() && args.fire_frame {
+        if args.range.is_some() && args.fire_frame && args.fps_bench.is_none() {
             if args.barricade {
                 let parts = &sim.structures;
                 eprintln!(
@@ -975,6 +977,7 @@ impl PlayerApp {
             check_sandbox: args.check_sandbox,
             frame_count: 0,
             probe: args.fps_bench.map(frame_probe::FrameProbe::new),
+            probe_shot: args.fire_frame && args.fps_bench.is_some(),
             vsync: !args.uncapped,
             capture_sent: false,
             capture_done: Arc::new(AtomicBool::new(false)),
@@ -1301,6 +1304,14 @@ impl eframe::App for PlayerApp {
                 self.sim.frame_stats(),
             )
         {
+            if self.probe_shot {
+                eprintln!(
+                    "Полигон • контактов {} • взрывов {} • оторвано {}",
+                    self.sim.ordnance.impacts,
+                    self.sim.ordnance.detonations,
+                    self.sim.structures.released
+                );
+            }
             probe.report(&self.renderer);
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
@@ -1403,6 +1414,12 @@ impl eframe::App for PlayerApp {
             }
         }
         let input = if self.probe.is_some() {
+            if self.probe_shot
+                && self.frame_count == frame_probe::WARMUP
+                && let Some(payload) = self.sim.ordnance.selected
+            {
+                self.sim.launch(&mut self.scene, payload);
+            }
             Some(PlayerInput {
                 pitch: self.sim.pitch,
                 yaw: self.sim.yaw,

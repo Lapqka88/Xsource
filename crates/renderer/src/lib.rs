@@ -111,7 +111,38 @@ impl Default for Options {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct HistorySettings {
+    modes: [bool; 10],
+    medium: [f32; 4],
+    equipped: Option<usize>,
+    weather: Option<xsource::sim::Weather>,
+}
 impl Options {
+    fn history_settings(self, weather: Option<xsource::sim::Weather>) -> HistorySettings {
+        HistorySettings {
+            modes: [
+                self.rtx_shadows,
+                self.rtx_reflections,
+                self.rtx_gi,
+                self.rtx_relight,
+                self.path_tracing,
+                self.ao,
+                self.normal_maps,
+                self.shadows,
+                self.flashlight,
+                self.secondary.is_some(),
+            ],
+            medium: [
+                self.dial(Dial::AirDensity),
+                self.dial(Dial::ContactRadius),
+                self.dial(Dial::Occlusion),
+                self.dial(Dial::Refraction),
+            ],
+            equipped: self.held.map(|h| h.entity),
+            weather,
+        }
+    }
     pub fn rtx_enabled(&self) -> bool {
         self.rtx_shadows
             || self.rtx_reflections
@@ -275,7 +306,8 @@ pub struct Renderer {
     scene: Option<World>,
     prev_vp: Mat4,
     history_valid: bool,
-    last_rt: [bool; 5],
+    last_settings: Option<HistorySettings>,
+    last_sun: Vec3,
     frame_index: u32,
 }
 
@@ -648,7 +680,8 @@ impl Renderer {
             scene: None,
             prev_vp: Mat4::IDENTITY,
             history_valid: false,
-            last_rt: [false; 5],
+            last_settings: None,
+            last_sun: Vec3::Z,
             frame_index: 0,
         }
     }
@@ -939,21 +972,25 @@ impl Renderer {
         } else {
             camera.matrix(out_w / out_h)
         };
+        let now = std::time::Instant::now();
+        let ms = (now - self.last_draw).as_secs_f32() * 1000.;
+        let sun = s.sun.try_normalize().unwrap_or(Vec3::Z);
         if !backdrop {
-            let mode = [
-                o.rtx_shadows,
-                o.rtx_reflections,
-                o.rtx_gi,
-                o.rtx_relight,
-                o.path_tracing,
-            ];
-            if self.last_rt != mode {
-                // A raster history cannot reproject ray-query lighting or
-                // the reverse. Restart the stochastic sample sequence too.
+            self.last_draw = now;
+            let settings = o.history_settings(
+                frame
+                    .simulation
+                    .and_then(|v| v.wilderness.as_ref())
+                    .map(|w| w.weather),
+            );
+            // Cut history before publishing the uniform, so built-in and
+            // external temporal passes observe the same discontinuities.
+            if self.last_settings != Some(settings) || ms > 480. || self.last_sun.dot(sun) < 0.985 {
                 self.history_valid = false;
                 self.frame_index = 0;
-                self.last_rt = mode;
             }
+            self.last_sun = sun;
+            self.last_settings = Some(settings);
             if let Some((pos, dir, fov, view)) = self.last_view
                 && (camera.pos.distance_squared(pos) > 250_f32.powi(2)
                     || camera.forward().dot(dir) < 0.87
@@ -979,7 +1016,6 @@ impl Renderer {
         };
 
         let use_rt = self.world_rt.is_some() && world.rt_group.is_some() && o.rtx_enabled();
-        let sun = s.sun.try_normalize().unwrap_or(Vec3::Z);
         let sun_vp = if frame.coast {
             coast::light_matrix(camera, sun)
         } else {
@@ -1019,7 +1055,13 @@ impl Renderer {
                 if s.lightmap.is_some() { 1. } else { 0. },
                 o.grid as u32 as f32,
                 self.frame_index as f32,
-                if self.history_valid { 1. } else { 0. },
+                // An external reconstructor does not write the TAAU targets.
+                // On the first failed dispatch they contain unrelated data.
+                if self.history_valid && self.scale.active.backend() == Reconstructor::Taau {
+                    1.
+                } else {
+                    0.
+                },
             ],
             flags: [o.view as u32, o.shadows as u32, o.ao as u32, o.aa as u32],
             shading: o.secondary.map_or([o.normal_maps as u32, 0, 0, 0], |v| {
@@ -1303,9 +1345,6 @@ impl Renderer {
         }
         let mut reconstructed = false;
         if !backdrop {
-            let now = std::time::Instant::now();
-            let ms = (now - self.last_draw).as_secs_f32() * 1000.;
-            self.last_draw = now;
             let input = reconstruct::Inputs {
                 device: d,
                 queue: q,
@@ -1315,7 +1354,7 @@ impl Renderer {
                 lin: &self.linear,
                 view: resolved,
                 jitter,
-                reset: !self.history_valid || ms > 480.,
+                reset: !self.history_valid,
                 clip: if world.valley.is_some() {
                     [3., 324000.]
                 } else {

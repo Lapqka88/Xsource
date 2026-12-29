@@ -258,6 +258,10 @@ impl Scale {
                 self.mode.fallback().title()
             );
             eprintln!("{reason}");
+            // Drop the reconstruction targets on a permanent failure. The
+            // encoder retains references to any passes already recorded.
+            self.context = None;
+            self.data = None;
             self.fault = Some(reason);
             self.active = self.mode.fallback();
             return false;

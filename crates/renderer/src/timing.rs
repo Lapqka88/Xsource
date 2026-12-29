@@ -66,7 +66,9 @@ impl Renderer {
         let data = read.slice(..).get_mapped_range()?;
         let ms = f64::from(self.queue.get_timestamp_period()) * 1e-6;
         Ok(bytemuck::cast_slice::<_, u64>(&data)
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .filter(|v| v[2] > v[0] && v[1] >= v[0] && v[2] >= v[1])
             .map(|v| [(v[1] - v[0]) as f64 * ms, (v[2] - v[1]) as f64 * ms])
             .collect())

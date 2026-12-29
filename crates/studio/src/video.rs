@@ -34,6 +34,11 @@ fn heading(ui: &mut Ui, label: &str) {
 fn slider(ui: &mut Ui, o: &mut Options, id: Dial) {
     let c = id.info();
     let mut value = o.dial(id);
+    let (digits, step) = if id == Dial::VolumeSteps {
+        (0, 1.)
+    } else {
+        (2, 0.01)
+    };
     let response = ui
         .push_id(c.key, |ui| {
             let compact = ui.available_width() < 281.;
@@ -56,15 +61,15 @@ fn slider(ui: &mut Ui, o: &mut Options, id: Dial) {
                 ui.spacing_mut().slider_width = (ui.available_width() - 61.).clamp(54., 510.);
                 let s = ui.add(
                     egui::Slider::new(&mut value, c.min..=c.max)
-                        .fixed_decimals(2)
+                        .fixed_decimals(digits)
                         .show_value(false)
-                        .step_by(0.01),
+                        .step_by(step),
                 );
                 let v = ui.add(
                     egui::DragValue::new(&mut value)
                         .range(c.min..=c.max)
-                        .speed(0.01)
-                        .fixed_decimals(2),
+                        .speed(step)
+                        .fixed_decimals(digits),
                 );
                 if s.double_clicked() {
                     value = c.default;
@@ -275,7 +280,8 @@ pub(crate) fn graphics(ui: &mut Ui, renderer: &xsource_renderer::Renderer, o: &m
                         if !o.upscale.is_temporal(){o.upscale=UpscaleMode::TaauNative;}
                     }
                 });
-                ui.checkbox(&mut o.rtx_relight, "Заменить запечённый свет");
+                if o.path_tracing {o.rtx_relight=true;}
+                ui.add_enabled(!o.path_tracing,egui::Checkbox::new(&mut o.rtx_relight, "Заменить запечённый свет"));
             }
         });
     ui.separator();

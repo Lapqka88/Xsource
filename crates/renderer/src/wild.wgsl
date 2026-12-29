@@ -54,7 +54,11 @@ fn atmosphere_at(p:vec3f,col:vec3f)->vec3f{
     let h=0.603+0.48*haze_column(eye.z,p.z,0.0069);
     let haze=mix(vec3f(0.122,0.197,0.275),vec3f(0.484,0.585,0.726),0.72*pow(l,6.)+0.32*smoothstep(613.,3915.,dist));
     var optical=vec3f(0.000213,0.00026,0.000322)*h*dist;
-    var scatter=haze*daylight();
+    // Separate a forward aerosol lobe from the blue altitude term. Warm
+    // it near the setting sun and suppress it through the storm cover.
+    let phase=0.108*inverseSqrt(max(0.058,1.548-1.48*l));
+    let aerosol=phase*phase*(1.-0.79*region.climate.w);
+    var scatter=haze*daylight()+sunlight()*(0.18*aerosol);
     if mist+rain>0.001 {
         let q=(mix(eye.xy,p.xy,0.59)-region.windfield.xy)*0.0039;
         let bank=0.546+0.73*noise(q)+0.29*noise(q*3.1);
@@ -362,13 +366,22 @@ fn field_glow(p:vec3f,n:vec3f)->vec3f{
 fn shade_floor(p:vec3f,n:vec3f,albedo:vec3f,ao:f32,roughness:f32,shade:f32,occl:f32)->vec3f{
     let l=frame.sun.xyz;
     let v=normalize(frame.eye.xyz*metre-p);
-    let nl=max(0.,dot(n,l));let h=normalize(l+v);
-    let nh=clamp(dot(n,h),0.,1.);let nv=max(0.09,dot(n,v));
-    let a2=pow(max(roughness,0.11),4.);
+    let nl=clamp(dot(n,l),0.,1.);
+    let h=(l+v)*inverseSqrt(max(1.e-6,dot(l+v,l+v)));
+    let nh=clamp(dot(n,h),0.,1.);let nv=clamp(dot(n,v),0.031,1.);
+    let grit=clamp(roughness,0.145,1.);
+    let a2=grit*grit*grit*grit;
     let den=nh*nh*(a2-1.)+1.;
-    let spec=0.035*a2/max(0.0001,12.566*den*den*max(nl,0.097)*nv);
-    let ambient=mix(vec3f(0.216,0.21,0.156),vec3f(0.498,0.569,0.647),n.z*0.5+0.5)*occl*ao*day();
-    return albedo*(ambient+field_glow(p,n))+(albedo*0.627+min(spec,1.43))*nl*direct_sun(p)*shade*mix(0.63,1.,ao);
+    let visibility=0.5/max(0.001,nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2));
+    let fresnel=0.035+0.965*pow(1.-clamp(dot(v,h),0.,1.),5.);
+    let spec=fresnel*visibility*a2/max(0.000001,3.14159*den*den);
+    let sky_color=mix(vec3f(0.523,0.607,0.717),vec3f(0.536,0.568,0.611),region.climate.w);
+    let bounce=mix(vec3f(0.244,0.231,0.174),sky_color,n.z*0.5+0.5);
+    let diffuse=ao*day()*(bounce*occl+vec3f(0.074,0.088,0.074)*(1.-occl));
+    let wet_lobe=(1.-grit)*(1.-grit)*(0.035+0.57*pow(1.-nv,5.));
+    let reflected=wet_lobe*sky_color*ao*occl*day()*smoothstep(-0.07,0.37,reflect(-v,n).z);
+    let direct=(albedo*(0.643*(1.-fresnel))+min(spec,1.67))*nl*direct_sun(p)*shade*mix(0.63,1.,ao);
+    return albedo*(diffuse+field_glow(p,n))+reflected+direct;
 }
 // Beyond the cascades march towards the light through the height and
 // crown fields. This is also the contact shadow at the edge of a stand.

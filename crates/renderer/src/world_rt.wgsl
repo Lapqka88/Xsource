@@ -27,7 +27,7 @@ fn rt_occluded(origin: vec3f, dir: vec3f, tmax: f32) -> bool {
         dir,
     );
     rayQueryInitialize(&rq, tlas, desc);
-    rayQueryProceed(&rq);
+    while rayQueryProceed(&rq) {}
     let hit = rayQueryGetCommittedIntersection(&rq);
     return hit.kind != RAY_QUERY_INTERSECTION_NONE;
 }
@@ -80,15 +80,18 @@ fn rt_sample(origin: vec3f, dir: vec3f, tmax: f32, vertex:ptr<function,PathVerte
     let lm = v0.lm * w0 + v1.lm * w1 + v2.lm * w2;
     let mat_id = select(v0.material, inst.info.z, inst.info.z != 0xffffffffu);
     let m = surfaces[mat_id];
-    let geometric = n;
+    let edge1=(inst.model*vec4f(v1.pos-v0.pos,0.)).xyz;
+    let edge2=(inst.model*vec4f(v2.pos-v0.pos,0.)).xyz;
+    let face=normalize(cross(edge1,edge2));
+    let geometric=select(face,-face,dot(face,dir)>0.);
+    if dot(n,geometric)<0. {n=geometric;}
     var ts_normal = vec3f(0.,0.,1.);
     if m.detail.x > 0u && frame.shading.x != 0u {
         let size_n = vec2f(textureDimensions(normal_atlas));
         let st_n = (m.normal_rect.xy + fract(uv) * m.normal_rect.zw) / size_n;
         ts_normal = normal_vector(textureSampleLevel(normal_atlas,linear_sampler,st_n,i32(m.detail.x)-1,2.).rgb);
-        let axis_a = (inst.model*vec4f(v1.pos-v0.pos,0.)).xyz;
-        let axis_b = (inst.model*vec4f(v2.pos-v0.pos,0.)).xyz;
-        n=perturb(n,axis_a,axis_b,v1.uv-v0.uv,v2.uv-v0.uv,ts_normal);
+        n=perturb(n,edge1,edge2,v1.uv-v0.uv,v2.uv-v0.uv,ts_normal);
+        if dot(n,geometric)<0.08 {n=geometric;}
     }
     var albedo = pow(max(m.color_emission.xyz * inst.tint.xyz, vec3f(0.)), vec3f(2.2));
     if m.flags.w != 0u {
@@ -102,7 +105,7 @@ fn rt_sample(origin: vec3f, dir: vec3f, tmax: f32, vertex:ptr<function,PathVerte
     }
     let hit_pos = origin + dir * hit.t + geometric * 1.1;
     let nl = max(dot(n, frame.sun.xyz), 0.);
-    var sun_vis = 0.;
+    var sun_vis = select(0.,1.,frame.flags.y==0u);
     if nl > 0. && frame.flags.y != 0u {
         if !rt_occluded(hit_pos, frame.sun.xyz, 12000.) {
             sun_vis = 1.;
@@ -135,7 +138,10 @@ fn path_light(start:vec3f, first_dir:vec3f, pixel:vec2f, sample_id:u32)->vec3f {
             radiance+=throughput*min(hit.rgb,vec3f(8.));
             break;
         }
-        radiance+=throughput*vertex.direct;
+        let energy=throughput*vertex.direct;
+        // Limit high-energy outliers without shifting the tint of emission.
+        let peak=max(energy.x,max(energy.y,energy.z));
+        radiance+=energy*(16./max(16.,peak));
         throughput*=vertex.albedo;
         p=vertex.position;
         let j=f32(2u*bounce+sample_id)+frame.misc.z*7.;

@@ -73,7 +73,7 @@ impl Landscape {
             let a = self.at(p);
             let shore = a.h - a.water;
             if (self.config.thickets() && f(18) >= self.config.coastal_cover(p, a.h))
-                || shore < -0.08
+                || shore < if self.config.thickets() { 0.024 } else { -0.08 }
                 || a.snow > 0.63
                 || a.rock > 0.84
             {
@@ -134,7 +134,11 @@ impl Landscape {
                 }
             } else if a.h < 5.4 && shore > 0.84 && r < 0.24 {
                 (
-                    choose(&[FlowerUrsinia, FlowerGazania, DryQuiverLeaf, DideltaSpinosa]),
+                    if self.config.thickets() {
+                        choose(&[FlowerUrsinia, FlowerGazania, GrassBermuda01])
+                    } else {
+                        choose(&[FlowerUrsinia, FlowerGazania, DryQuiverLeaf, DideltaSpinosa])
+                    },
                     0.15 + 0.21 * size,
                     0.6,
                 )

@@ -4,7 +4,7 @@
 use xsource::sim::StepStats;
 use xsource_renderer::Renderer;
 
-const WARMUP: u32 = 60;
+pub(super) const WARMUP: u32 = 60;
 
 pub(super) struct FrameProbe {
     count: usize,

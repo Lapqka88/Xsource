@@ -290,7 +290,7 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
         let swell = noise(p * 0.025 + vec2f(-0.19,0.06)*t);
         n = normalize(geometric + vec3f(a1*0.049+a2*0.035, a2*0.06+swell*0.09-0.045, 0.));
     }
-    let ray_origin = i.pos + geometric * 0.9;
+    let ray_origin = i.pos + geometric * clamp(0.18+length(i.pos-frame.eye.xyz)*0.00014,0.18,0.95);
     let nl = max(dot(n, l), 0.);
     let nv = max(dot(n, v), 0.01);
     let nh = max(dot(n, h), 0.);
@@ -317,7 +317,7 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
     }
     let direct = nl * vec3f(1., 0.86, 0.67) * frame.sun.w * sun_vis;
 
-    let use_relight = frame.rt_flags.w != 0u;
+    let use_relight = frame.rt_flags.w != 0u || frame.rt_flags.z==2u;
     let baked = i.lm.x >= 0. && !use_relight;
 
     var ambient = mix(vec3f(0.18, 0.18, 0.20), vec3f(0.45, 0.60, 0.80), n.z * 0.5 + 0.5);
@@ -353,7 +353,8 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
         let spread = rough * rough * 0.39;
         let rr = sqrt(rs) * spread;
         let rphi = fract(rs * 3.7) * 6.283185;
-        let rdir = normalize(b_r * vec3f(cos(rphi) * rr, sin(rphi) * rr, 1.));
+        let sample_dir = normalize(b_r * vec3f(cos(rphi) * rr, sin(rphi) * rr, 1.));
+        let rdir=normalize(sample_dir+geometric*max(0.,0.015-dot(sample_dir,geometric)));
         let traced = rt_shade_hit(ray_origin, rdir, 6000.);
         env_ref = mix(env_ref, traced.rgb, select(0.95, 1.0, traced.a > 0.5));
     }

@@ -6,7 +6,7 @@ struct RiverBack{
     @builtin(frag_depth) z:f32,
 }
 fn river_z(z:f32)->f32{
-    return (3.*metre)/max(1.-z*(1.-3./188000.),0.000015);
+    return metre/max(1e-7,frame.inv_vp[3].w+z*frame.inv_vp[2].w);
 }
 fn ray_depth(uv:vec2f)->f32{
     return river_z(textureLoad(river_depth,clamp(vec2i(uv*frame.screen.xy),vec2i(0),vec2i(frame.screen.xy)-1),0));
@@ -61,7 +61,12 @@ fn river_reflect(p:vec3f,r:vec3f,far_color:vec3f,dist:f32)->vec3f{
             }
             let at=projected(clip+velocity*b);
             let edge=min(at,1.-at);
-            let confidence=smoothstep(0.,0.057,min(edge.x,edge.y))*smoothstep(0.04,0.27,b);
+            // Reject a jump onto an unrelated foreground silhouette after
+            // the refinement, even if the coarse step spanned both depths.
+            let error=abs(z+b*rate-ray_depth(at));
+            let tolerance=0.045+0.006*z+0.08*step;
+            let confidence=(1.-smoothstep(tolerance,3.*tolerance,error))*
+                smoothstep(0.,0.071,min(edge.x,edge.y))*smoothstep(0.04,0.27,b);
             let color=textureSampleLevel(river_scene,lin,at,0.).rgb;
             return mix(far_color,color,confidence);
         }

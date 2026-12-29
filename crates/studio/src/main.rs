@@ -35,6 +35,7 @@ pub(crate) struct Args {
     pub record: Option<PathBuf>,
     pub duration: Option<f32>,
     pub live_frames: u32,
+    pub sweep: bool,
     pub ui_capture: Option<PathBuf>,
     pub select: Option<usize>,
     pub tabs: Option<String>,
@@ -99,6 +100,7 @@ fn main() -> Result<()> {
             "--render" => a.render = Some(value()?.into()),
             "--record" => a.record = Some(value()?.into()),
             "--duration" => a.duration = Some(finite_value(&value()?)?),
+            "--sweep" => a.sweep = true,
             "--live-bench" => a.live_frames = value()?.parse::<u32>()?.clamp(1, 100000),
             "--ui-capture" => a.ui_capture = Some(value()?.into()),
             "--select" => a.select = Some(value()?.parse()?),
@@ -110,19 +112,12 @@ fn main() -> Result<()> {
             "--show-normals" => a.options.view = xsource_renderer::View::Normal,
             "--no-aa" => a.options.aa = false,
             "--flashlight" => a.options.flashlight = true,
-            "--rtx" => {
+            "--rtx" | "--rtx-relight" | "--path-tracing" => {
                 a.options.rtx_shadows = true;
                 a.options.rtx_reflections = true;
                 a.options.rtx_gi = true;
-                if a.options.upscale == xsource_renderer::UpscaleMode::Off {
-                    a.options.upscale = xsource_renderer::UpscaleMode::TaauNative;
-                }
-            }
-            "--rtx-relight" => {
-                a.options.rtx_shadows = true;
-                a.options.rtx_reflections = true;
-                a.options.rtx_gi = true;
-                a.options.rtx_relight = true;
+                a.options.path_tracing |= s == "--path-tracing";
+                a.options.rtx_relight |= s != "--rtx";
                 if a.options.upscale == xsource_renderer::UpscaleMode::Off {
                     a.options.upscale = xsource_renderer::UpscaleMode::TaauNative;
                 }
@@ -157,7 +152,7 @@ fn main() -> Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --walk    Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  [--shove Н·с] [--at СЕКУНДЫ]  Стенд манекена, толчок в грудь через 0,4 с\n    --render КАДР.png или --record КЛИП.mp4 [--duration СЕКУНДЫ]\n  --forest [--weir] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --record КЛИП.mp4 [--duration СЕКУНДЫ]  --live-bench КАДРЫ\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --sharpness ЧИСЛО  --contrast ЧИСЛО  --saturation ЧИСЛО\n  --temperature ЧИСЛО  --tint ЧИСЛО  --gamma ЧИСЛО  --lift ЧИСЛО  --highlights ЧИСЛО\n  --grain ЧИСЛО  --vignette ЧИСЛО  --occlusion ЧИСЛО  --bloom-threshold ЧИСЛО\n  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs map|hierarchy|palette,object|io|materials|scene|graphics,project|content|profiler|console  --defaults\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
+                    "Xsource Studio {} | Rust + wgpu\nxsource [ФАЙЛ|ПРОЕКТ] [--mount ПАПКА] [--play] [--size 1280x720]\n  --walk    Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  [--shove Н·с] [--at СЕКУНДЫ]  Стенд манекена, толчок в грудь через 0,4 с\n    --render КАДР.png или --record КЛИП.mp4 [--duration СЕКУНДЫ]\n  --forest [--weir] [--valley5] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]  [--at СЕКУНДЫ]\n  --record КЛИП.mp4 [--duration СЕКУНДЫ]  --live-bench КАДРЫ  [--sweep]\n  --render КАДР.png  --bench КАДРЫ  --camera X Y Z YAW PITCH\n  --rtx  --rtx-relight  --path-tracing  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-shadows  --no-ao  --no-aa  --no-normal-maps  --show-normals\n  --exposure ЧИСЛО  --bloom ЧИСЛО  --sharpness ЧИСЛО  --contrast ЧИСЛО  --saturation ЧИСЛО\n  --temperature ЧИСЛО  --tint ЧИСЛО  --gamma ЧИСЛО  --lift ЧИСЛО  --highlights ЧИСЛО\n  --grain ЧИСЛО  --vignette ЧИСЛО  --occlusion ЧИСЛО  --bloom-threshold ЧИСЛО\n  --flashlight  --ui-capture ОКНО.png\n  --select ИНДЕКС  --tabs map|hierarchy|palette,object|io|materials|scene|graphics,project|content|profiler|console  --defaults\n  --volume-steps 4..24  --refraction 0..2  --contact-radius 0.4..2  --air-density 0.3..2\nСм. docs/graphics.md. Без файла откроется сцена «Док 07».",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
@@ -226,6 +221,10 @@ fn main() -> Result<()> {
     };
     let valley = xsource::wild::Config::from_scene(&scene).is_some();
     let animation = a.record.is_some() || a.live_frames > 0;
+    ensure!(
+        !a.sweep || animation,
+        "Панорама --sweep доступна для --record и --live-bench"
+    );
     let offscreen = animation || a.render.is_some() || a.frames > 0;
     ensure!(
         !a.weir || (valley && offscreen && !a.surge),
