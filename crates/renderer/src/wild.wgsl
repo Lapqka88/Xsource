@@ -774,12 +774,16 @@ struct CrownView{
 }
 // The depth atlas contains orthographic samples. Undo the vertical
 // shear about the root before moving the shaded point along the ray.
+// Three slices per form, then two alder and two aspen forms.
+fn crown_family(layer:i32)->i32{
+    return select(layer/24,select(0,1,layer>=102),layer>=96);
+}
 fn crown_offset(uv:vec2f,shape:vec4f,encoded:f32)->f32{
     let id=i32(round(shape.x));
     let side=id%3;
     let angle=array<f32,3>(0.06,0.598,1.204)[side];
     let sine=sin(angle);let cosine=cos(angle);
-    let radius=array<f32,4>(0.326,0.219,0.19,0.164)[id/24];
+    let radius=array<f32,4>(0.326,0.219,0.19,0.164)[crown_family(id)];
     let extent=max(1.13*shape.w*cosine+1.4*shape.z*sine,2.87*shape.z*sine);
     let shear=(0.5-uv.y)*extent*(sine/cosine)*(1.-smoothstep(0.33,1.14,angle));
     let scale=mix(shape.w,shape.z/radius,cosine*cosine);
@@ -809,7 +813,7 @@ struct CrownLit{
     let point=i.pos+to_eye*crown_offset(i.uv,i.tint,profile.r);
     let clip=frame.vp*vec4f(point/metre,1.);
     let shelter=clamp(profile.g,0.07,1.);
-    let family=layer/24;
+    let family=crown_family(layer);
     let q=c.xy*2.-1.;
     let view=normalize(i.n);
     let right=normalize(cross(-view,vec3f(0.,0.,1.)));

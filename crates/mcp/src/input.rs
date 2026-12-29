@@ -29,6 +29,7 @@ pub enum Layout {
     Valley3,
     Valley4,
     Valley5,
+    Valley6,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -38,7 +39,7 @@ pub struct Open {
     pub source: Source,
     /// Номер из scene_save, только для copy.
     pub copy_id: Option<u32>,
-    /// Вариант расстановки, по умолчанию valley5. Параметры карты доступны только для forest.
+    /// Вариант расстановки, по умолчанию valley6. Параметры карты доступны только для forest.
     pub layout: Option<Layout>,
     /// Зерно генератора. По умолчанию 731.
     pub seed: Option<u32>,

@@ -124,6 +124,14 @@ impl Landscape {
             } else {
                 0.
             };
+            if self.config.thickets() {
+                let cover = self.config.coastal_cover(p, a.h);
+                if cover < 1. && u(25) >= cover {
+                    continue;
+                }
+                let light = 1. - 0.68 * edge;
+                saplings += edge * light * (0.16 + 0.27 * a.wet) * (0.4 + 0.6 * young);
+            }
             let recruit = self.config.woodland()
                 && u(6) >= allow * self.config.density
                 && u(6)
@@ -164,6 +172,14 @@ impl Landscape {
                 } else {
                     Species::Pine
                 }
+            } else if self.config.thickets()
+                && u(18) < (0.43 * smooth(0.21, 0.69, a.wet) + 0.33 * bank) * (1. - a.rock)
+            {
+                Species::Alder
+            } else if self.config.thickets()
+                && u(19) < (0.07 + 0.37 * margin + 0.21 * young) * (1. - a.wet)
+            {
+                Species::Aspen
             } else if u(8) < birch {
                 Species::Birch
             } else {
@@ -182,6 +198,8 @@ impl Landscape {
                 0.658 + u(13) * 0.457
             };
             let (h, w, r) = match kind {
+                Species::Alder => (15.1, 0.268, 0.0142),
+                Species::Aspen => (20.8, 0.179, 0.0109),
                 Species::Oak => (18.6, 0.326, 0.0168),
                 Species::Birch => (17.4, 0.219, 0.0105),
                 Species::Fir => (20., 0.19, 0.012),

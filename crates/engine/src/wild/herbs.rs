@@ -16,6 +16,45 @@ impl Herb {
     }
 }
 impl Landscape {
+    /// Groups grow around a shared moist site, with crowns of different ages.
+    pub fn fungi(&self, x: i32, y: i32, mut emit: impl FnMut(Vec3, f32, f32)) {
+        let c = self.config;
+        if !c.thickets() || c.density <= 0. {
+            return;
+        }
+        let seed = hash(c.seed ^ 0xac1d, x, y);
+        for i in 0..5 {
+            let r = |k| unit(hash(seed, i, k));
+            let centre = (Vec2::new(x as f32, y as f32) + Vec2::new(r(0), r(1))) * 8.;
+            let a = self.at(centre);
+            if r(2) >= a.canopy * (0.26 + 0.62 * a.wet) * (1. - a.rock) || a.h < 4.4 {
+                continue;
+            }
+            let scale = 0.094 + 0.121 * r(4);
+            for j in 0..2 + (r(3) * 6.) as i32 {
+                let f = |k| unit(hash(seed ^ 0x291, 8 * i + j, k));
+                let p = centre
+                    + Vec2::from_angle(j as f32 * 2.39996 + f(0) * 0.51)
+                        * ((j as f32).sqrt() * 0.17);
+                if p.abs().max_element() >= self.extent() {
+                    continue;
+                }
+                let a = self.at(p);
+                if a.h - a.water < 0.16
+                    || a.snow > 0.08
+                    || c.path_offset(p) < 1.06
+                    || self.normal(p).z < 0.76
+                {
+                    continue;
+                }
+                emit(
+                    p.extend(a.h - 0.006),
+                    scale * (0.57 + 0.51 * f(1)),
+                    r(5) * 0.87 + 0.13 * f(2),
+                );
+            }
+        }
+    }
     /// Visits visible ground cover in one 8×8 metre patch. Large objects,
     /// including shrubs, are generated separately by Landscape::scatter.
     pub fn herbs(&self, x: i32, y: i32, mut emit: impl FnMut(Herb)) {
@@ -33,7 +72,11 @@ impl Landscape {
             }
             let a = self.at(p);
             let shore = a.h - a.water;
-            if shore < -0.08 || a.snow > 0.63 || a.rock > 0.84 {
+            if (self.config.thickets() && f(18) >= self.config.coastal_cover(p, a.h))
+                || shore < -0.08
+                || a.snow > 0.63
+                || a.rock > 0.84
+            {
                 continue;
             }
             let water = smooth(2.4, 0.12, shore);
@@ -44,7 +87,12 @@ impl Landscape {
             let variation = 0.5
                 + 0.27 * (p.x * 1.52 + (p.y * 0.83).cos() * 3.04).sin()
                 + 0.23 * (p.y * 1.19 - p.x * 0.28).cos();
-            let dense = (1. - tree_cover * 0.78 + water * 0.46)
+            let shade_loss = if self.config.thickets() {
+                0.66 - 0.23 * a.wet - 0.11 * variation
+            } else {
+                0.78
+            };
+            let dense = (1. - tree_cover * shade_loss + water * 0.46)
                 * (0.64 + 0.56 * variation)
                 * (1. - a.rock)
                 * (1. - a.snow);
@@ -68,6 +116,22 @@ impl Landscape {
                 )
             } else if f(0) > dense {
                 continue;
+            } else if self.config.thickets() && tree_cover > 0.58 && r < 0.18 && shore > 0.35 {
+                let near_trunk = r < 0.074
+                    && self.tile_ids(p, 1.4).any(|i| {
+                        self.trees_in(i).iter().any(|t| {
+                            t.pos.truncate().distance_squared(p) < (t.radius + 0.89).powi(2)
+                        })
+                    });
+                if near_trunk {
+                    (
+                        choose(&[RootCluster01, RootCluster02, PineRoots]),
+                        0.116 + size * 0.149,
+                        1.,
+                    )
+                } else {
+                    (Moss01, 0.045 + size * 0.063, 1.)
+                }
             } else if a.h < 5.4 && shore > 0.84 && r < 0.24 {
                 (
                     choose(&[FlowerUrsinia, FlowerGazania, DryQuiverLeaf, DideltaSpinosa]),

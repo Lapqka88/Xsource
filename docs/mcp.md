@@ -24,7 +24,7 @@ codex mcp get xsource --json
 
 | Инструмент | Аргументы | Что проверить |
 | --- | --- | --- |
-| `scene_open` | `{"source":"forest","seed":731,"span_m":1024,"landmark":"surf"}` | В ответе `world.layout` равно `valley5` |
+| `scene_open` | `{"source":"forest","seed":731,"span_m":1024,"landmark":"surf"}` | В ответе `world.layout` равно `valley6` |
 | `view_set` | `{"sun_deg":43,"weather":"rain"}` | Камера у прибоя, начальная погода дождливая |
 | `simulation_step` | `{"ticks":8,"action":"surge"}` | Появляется игровая копия в режиме `play`, в воде идёт волна |
 | `terrain_sample` | `{"limit":0}` | `local_solver` равно `true`. В `water` есть глубина, скорость и пена |
@@ -74,7 +74,7 @@ codex mcp get xsource --json
 | `scene_undo` | Отменяет последнюю правку объекта или вида. Хранится до 64 правок |
 | `scene_save` | Сохраняет новую копию сцены и проверяет её повторным чтением |
 
-Только для `source=forest` можно выбрать `layout` от `valley1` до `valley5`, `seed`, `span_m` из 1024, 2048, 4096, 8192, `density` от 0 до 1,6 и `relief` от 0,5 до 1,8. По умолчанию открывается роща № 731 в `valley5`. Для прежней расстановки Wilds 5 укажите `layout` со значением `valley4`. При открытии `landmark` задаёт и камеру, и старт. Доступны `forest`, `river`, `meadow`, `beach`, `ridge`, `snow`, `vista`, `surf`, `trail`, `field`.
+Только для `source=forest` можно выбрать `layout` от `valley1` до `valley6`, `seed`, `span_m` из 1024, 2048, 4096, 8192, `density` от 0 до 1,6 и `relief` от 0,5 до 1,8. По умолчанию открывается роща № 731 в `valley6`. Для прежней расстановки Wilds 5 укажите `layout` со значением `valley4`. При открытии `landmark` задаёт и камеру, и старт. Доступны `forest`, `river`, `meadow`, `beach`, `ridge`, `snow`, `vista`, `surf`, `trail`, `field`.
 
 ## Физика и кадр
 

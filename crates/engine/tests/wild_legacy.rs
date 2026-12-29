@@ -97,6 +97,7 @@ fn the_footpath_remains_walkable_through_the_groves() {
 #[test]
 fn glades_preserve_relief_and_attach_repeatable_litter_to_woodland() {
     let c = Config {
+        layout: Layout::Glades,
         span: 1024,
         ..Config::default()
     };
@@ -173,4 +174,75 @@ fn woodland_preserves_the_upland_relief_and_assigns_each_thicket_to_one_tile() {
         old.scatter(i, |o| assert_ne!(o.id >> 28, 9));
     }
     assert!(sizes.iter().all(|n| *n > 30), "{sizes:?}");
+}
+
+#[test]
+fn thickets_preserve_bookmarks_and_keep_the_tide_line_clear() {
+    let c = Config {
+        seed: 731,
+        span: 1024,
+        ..Config::default()
+    };
+    let old = Config {
+        layout: Layout::Glades,
+        ..c
+    };
+    assert_eq!(c.layout.marker(), "valley6");
+    for config in [c, old] {
+        assert_eq!(
+            Config::from_scene(&config.scene(Landmark::Beach).unwrap()),
+            Some(config)
+        );
+    }
+    for &m in &VISITS {
+        assert_eq!(c.view(m), old.view(m));
+    }
+    let w = Landscape::generate(c).unwrap();
+    let prior = Landscape::generate(old).unwrap();
+    assert_eq!(w.grid, prior.grid);
+    assert_ne!(w.trees, prior.trees);
+    for species in [Species::Alder, Species::Aspen] {
+        assert!(w.trees.iter().any(|t| t.kind == species));
+        assert!(!prior.trees.iter().any(|t| t.kind == species));
+    }
+    for t in &w.trees {
+        assert!(t.pos.z > 1.7);
+        assert_eq!(
+            xsource::wild::growth::stock()[t.architecture().unwrap()].species,
+            t.kind
+        );
+    }
+    let mut count = [0; 3];
+    for i in 0..w.tiles.len() {
+        w.scatter(i, |o| {
+            if o.id >> 28 == 10 {
+                assert!(o.mass_kg() > 0.);
+                count[if o.kind == Species::Stump {
+                    0
+                } else if o.height > 2.7 {
+                    1
+                } else {
+                    2
+                }] += 1;
+            }
+        });
+    }
+    assert!(count.iter().all(|&n| n > 20));
+    let mut mushrooms = 0;
+    for x in -16..16 {
+        for y in -16..16 {
+            w.fungi(x, y, |p, h, _| {
+                assert!((0.04..0.24).contains(&h));
+                assert!(p.z > w.at(p.truncate()).water);
+                mushrooms += 1;
+            });
+            prior.fungi(x, y, |_, _, _| panic!("mushroom in legacy scene"));
+        }
+    }
+    assert!(mushrooms > 10);
+    eprintln!(
+        "trees {} -> {}, windfall {count:?}, fungi {mushrooms}",
+        prior.trees.len(),
+        w.trees.len()
+    );
 }

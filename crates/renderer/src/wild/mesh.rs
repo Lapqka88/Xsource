@@ -30,6 +30,7 @@ pub(super) enum Shape {
     Timber(usize),
     Stone(usize),
     Coppice(usize),
+    Mushroom,
     Scan(Model, f32),
 }
 #[repr(C)]
@@ -47,6 +48,46 @@ impl Pose {
             rotation: q.to_array(),
             scale: scale.extend(seed).to_array(),
             state,
+        }
+    }
+}
+// Profile from the buried stem to the gills and crown. Duplicate the seam
+// to keep the radial gill texture continuous across the last triangle.
+fn mushroom(points: &mut Vec<Vertex>, indices: &mut Vec<u32>, sides: u32) {
+    let profile = [
+        (0.134, -0.09, 0.),
+        (0.159, 0.17, 0.05),
+        (0.094, 0.55, 0.12),
+        (0.115, 0.64, -0.72),
+        (0.344, 0.615, -1.52),
+        (0.432, 0.624, -0.88),
+        (0.444, 0.676, 0.16),
+        (0.372, 0.842, 0.69),
+        (0.218, 0.964, 1.17),
+        (0., 1., 1.57),
+    ];
+    for (row, (r, z, slope)) in profile.into_iter().enumerate() {
+        let start = points.len() as u32;
+        for j in 0..=sides {
+            let u = j as f32 / sides as f32;
+            let d = Vec2::from_angle(std::f32::consts::TAU * u);
+            let (s, c) = f32::sin_cos(slope);
+            let p = (d * r * (1. + 0.045 * d.y * d.x) + Vec2::X * (0.082 * z * z)).extend(z);
+            points.push(Vertex::from_parts(
+                p,
+                0,
+                Vec2::new(u, row as f32),
+                (d * c).extend(s),
+                Vec3::ZERO,
+            ));
+            if row > 0 && j < sides {
+                let b = start + j;
+                let a = b - sides - 1;
+                indices.extend([a, a + 1, b]);
+                if r > 0. {
+                    indices.extend([b, a + 1, b + 1]);
+                }
+            }
         }
     }
 }
@@ -98,6 +139,11 @@ impl Shapes {
                 idx.extend(shell.indices.iter().map(|&i| i + base));
                 ranges.push(first..idx.len() as u32);
             }
+        }
+        for lod in 0..LEVELS {
+            let first = idx.len() as u32;
+            mushroom(&mut v, &mut idx, [14, 8, 5][lod]);
+            ranges.push(first..idx.len() as u32);
         }
         let native = ranges.len();
         let start = idx.len();
@@ -157,6 +203,7 @@ impl Shapes {
             Shape::Timber(i) => i,
             Shape::Coppice(i) => growth::stock().len() + i,
             Shape::Stone(i) => growth::stock().len() + super::coppice::FORMS + i,
+            Shape::Mushroom => growth::stock().len() + super::coppice::FORMS + boulder::FORMS,
             Shape::Scan(model, random) => {
                 let Some(lib) = self.catalog.as_ref() else {
                     return;
@@ -164,6 +211,7 @@ impl Shapes {
                 growth::stock().len()
                     + super::coppice::FORMS
                     + boulder::FORMS
+                    + 1
                     + lib.variant(model, random)
             }
         };

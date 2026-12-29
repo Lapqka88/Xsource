@@ -35,6 +35,11 @@ pub fn stock() -> &'static [Architecture] {
         TYPES
             .into_iter()
             .flat_map(|species| (0..VARIETIES).map(move |i| Architecture::grow(species, i)))
+            .chain(
+                [Species::Alder, Species::Aspen]
+                    .into_iter()
+                    .flat_map(|species| [0, 4].map(|i| Architecture::grow(species, i))),
+            )
             .collect()
     });
     &TREES
@@ -49,6 +54,12 @@ impl Object {
         // A broad unshaded specimen retains low live limbs. Under competition
         // the lower shoots die back while the crown reaches above neighbours.
         let variant = match self.kind {
+            Species::Alder => {
+                return Some(4 * VARIETIES + usize::from(self.width < self.height * 0.28));
+            }
+            Species::Aspen => {
+                return Some(4 * VARIETIES + 2 + usize::from(self.width < self.height * 0.19));
+            }
             Species::Oak | Species::Birch => {
                 let broad = if self.kind == Species::Oak {
                     0.377
@@ -82,12 +93,16 @@ impl Architecture {
     fn grow(species: Species, variety: usize) -> Self {
         let seed = hash(0x82ab8492, species as i32, variety as i32);
         let r = |index| unit(hash(seed, index, 139));
-        let oak = species == Species::Oak;
-        let birch = species == Species::Birch;
+        let oak = matches!(species, Species::Oak | Species::Alder);
+        let birch = matches!(species, Species::Birch | Species::Aspen);
         let fir = species == Species::Fir;
         let needle = !oak && !birch;
         let open = variety < 4;
-        let fork = if oak {
+        let fork = if species == Species::Alder {
+            0.09 + 0.16 * r(1)
+        } else if species == Species::Aspen {
+            0.32 + 0.24 * r(1)
+        } else if oak {
             if open {
                 0.102 + 0.128 * r(1)
             } else {
@@ -319,7 +334,7 @@ mod tests {
     use super::*;
     #[test]
     fn limbs_belong_to_the_leader_and_taper_from_it() {
-        assert_eq!(stock().len(), 4 * VARIETIES);
+        assert_eq!(stock().len(), 4 * VARIETIES + 4);
         let mut keys = std::collections::BTreeSet::new();
         for tree in stock() {
             assert!(keys.insert(tree.seed));

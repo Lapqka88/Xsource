@@ -79,6 +79,7 @@ impl Landscape {
             } else if choice < stump + bushes
                 && dh > 0.03
                 && a.h > 2.1
+                && (!self.config.thickets() || f(19) < self.config.coastal_cover(p, a.h))
                 && self.config.density > 0.
                 && a.snow < 0.44
             {
@@ -121,8 +122,83 @@ impl Landscape {
             });
         }
         self.trail_margin(tile, corner, emit);
+        if self.config.thickets() && self.config.density > 0. {
+            self.windfall(tile, corner, emit);
+        }
         if self.config.woodland() {
             self.understory(corner, emit);
+        }
+    }
+
+    // Test the full length of the fallen stem against standing trunks and
+    // the support plane. All bodies use the normal rest_pose and mass_kg.
+    fn windfall(&self, tile: usize, corner: Vec2, emit: &mut impl FnMut(Object)) {
+        let c = self.config;
+        for j in 0..64 {
+            let id = 0xa000_0000 | (tile * 64 + j) as u32;
+            let f = |i| unit(hash(c.seed ^ 0xc0a81, id as i32, i));
+            let p =
+                corner + (Vec2::new((j % 8) as f32, (j / 8) as f32) + Vec2::new(f(0), f(1))) * 4.;
+            let a = self.at(p);
+            if a.h < 4.4
+                || a.h < a.water + 0.26
+                || a.snow > 0.38
+                || f(2) > a.canopy * (1. - a.rock) * c.density * (0.34 + 0.23 * c.opening(p))
+            {
+                continue;
+            }
+            let n = self.normal(p);
+            if n.z < 0.76 {
+                continue;
+            }
+            let (kind, height, radius) = if f(3) < 0.095 {
+                (Species::Stump, 0.29 + 0.57 * f(4), 0.14 + 0.23 * f(5))
+            } else if f(3) < 0.21 {
+                (Species::Driftwood, 2.8 + 4.7 * f(4), 0.095 + 0.16 * f(5))
+            } else {
+                (Species::Driftwood, 0.42 + 1.64 * f(4), 0.014 + 0.029 * f(5))
+            };
+            let half = if kind == Species::Stump {
+                0.
+            } else {
+                height * 0.5
+            };
+            if c.path_offset(p) < 1. + half + radius
+                || self.blocks_start(p, half + radius, kind, 1.55)
+            {
+                continue;
+            }
+            let yaw = f(7) * std::f32::consts::TAU;
+            let axis = crate::Quat::from_rotation_arc(crate::Vec3::Z, n)
+                * Vec2::from_angle(yaw).extend(0.);
+            let dir = axis.truncate();
+            if self.tile_ids(p, half + radius + 1.).any(|i| {
+                self.trees_in(i).iter().any(|t| {
+                    let d = t.pos.truncate() - p;
+                    let u = (d.dot(dir) / dir.length_squared()).clamp(-half, half);
+                    (d - dir * u).length_squared() < (radius + t.radius + 0.12).powi(2)
+                })
+            }) {
+                continue;
+            }
+            if half > 0.
+                && [-1., -0.5, 0.5, 1.].into_iter().any(|u| {
+                    let q = p.extend(a.h) + axis * (u * half);
+                    let soil = self.at(q.truncate());
+                    (soil.h - q.z).abs() > radius * 0.58 + 0.024 || soil.h <= soil.water
+                })
+            {
+                continue;
+            }
+            emit(Object {
+                id,
+                kind,
+                pos: p.extend(a.h),
+                height,
+                radius,
+                width: radius,
+                yaw,
+            });
         }
     }
 
@@ -151,6 +227,12 @@ impl Landscape {
                     + 0.723 * edge
                     + 0.594 * stream
                     + 0.31 * stand.canopy * gap;
+                let chance = if c.thickets() {
+                    let light = 1. - stand.canopy * (1. - gap) * 0.73;
+                    chance + stand.canopy * (0.36 + 0.46 * stand.wet) * light
+                } else {
+                    chance
+                };
                 if r(3) >= chance * c.density || stand.h < 3.6 {
                     continue;
                 }
@@ -259,7 +341,8 @@ impl Landscape {
                     continue;
                 }
                 let (kind, height, radius, width) = if shrub {
-                    if a.h - a.water < 0.24
+                    if (s.thickets() && f(18) >= s.coastal_cover(p, a.h))
+                        || a.h - a.water < 0.24
                         || a.canopy > 0.75
                         || self.normal(p).z < 0.73
                         || self.blocks_start(p, h * 0.54, Species::Shrub, 0.91)

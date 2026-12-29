@@ -41,8 +41,8 @@ struct View {
 impl View {
     fn new(plan: &Architecture, elevation: usize) -> Self {
         let r = match plan.species {
-            Species::Oak => 0.326,
-            Species::Birch => 0.219,
+            Species::Oak | Species::Alder => 0.326,
+            Species::Birch | Species::Aspen => 0.219,
             Species::Fir => 0.19,
             _ => 0.164,
         };

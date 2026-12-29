@@ -17,6 +17,7 @@ impl TerrainArgs {
         match flag {
             "--forest" | "--world" => {}
             "--seed" => self.params.seed = value()?.parse()?,
+            "--valley5" => self.params.layout = xsource::wild::Layout::Glades,
             "--span" => self.params.span = value()?.parse()?,
             "--density" => self.params.density = value()?.parse()?,
             "--relief" => self.params.relief = value()?.parse()?,

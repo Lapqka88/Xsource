@@ -167,6 +167,17 @@ fn tangent_normal(n:vec3f,p:vec3f,dx:vec2f,dy:vec2f,xy:vec2f)->vec3f{
     return normalize(n*sqrt(max(0.11,1.-dot(xy,xy)))+(u*xy.x-v*xy.y)*m);
 }
 @fragment fn scan_color(i:ScanView)->Lit{
+    if i.tint.y>=8. {
+        let n=normalize(i.n);
+        let cap=smoothstep(4.94,5.51,i.uv.y);
+        let specks=noise(i.pos.xy*145.+i.pos.z*64.);
+        let gills=sin(i.uv.x*201.06)*0.09*smoothstep(2.8,3.9,i.uv.y);
+        let skin=mix(vec3f(0.13,0.042,0.013),vec3f(0.406,0.142,0.034),placement[i.pose_id].size.w);
+        let pigment=mix(vec3f(0.58,0.448,0.302)*(0.86+gills),skin,cap)*(0.82+specks*0.36);
+        let light=forest_light(i.pos,n,1.);
+        let ao=0.45+smoothstep(0.,0.72,i.tint.z)*0.54;
+        return finish(i.pos,shade_floor(i.pos,n,pigment,ao,0.69-0.26*cap,light,0.81));
+    }
     if i.tint.y>=7.{return boulder(i,placement[i.pose_id]);}
     let p=i.pos;
     let uv=i.uv;

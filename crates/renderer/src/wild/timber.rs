@@ -425,8 +425,8 @@ pub(super) fn grow(
     individual: bool,
 ) {
     let (width, height, girth, family) = match plan.species {
-        Species::Oak => (4.75, 15., 0.249, 0),
-        Species::Birch => (2.86, 14., 0.162, 1),
+        Species::Oak | Species::Alder => (4.75, 15., 0.249, 0),
+        Species::Birch | Species::Aspen => (2.86, 14., 0.162, 1),
         Species::Fir => (3.11, 18., 0.211, 2),
         _ => (3.42, 20., 0.237, 2),
     };
@@ -513,7 +513,10 @@ mod tests {
         for plan in xsource::wild::growth::stock() {
             let first = idx.len();
             grow(&mut v, &mut idx, plan, 0, true);
-            let broad = matches!(plan.species, Species::Oak | Species::Birch);
+            let broad = matches!(
+                plan.species,
+                Species::Oak | Species::Birch | Species::Alder | Species::Aspen
+            );
             let before = leaves;
             for k in first..idx.len() {
                 let i = idx[k];
@@ -533,7 +536,10 @@ mod tests {
                 } else {
                     (layer - 3072) / 4
                 };
-                assert_eq!(sheet / 4, u32::from(plan.species == Species::Birch));
+                assert_eq!(
+                    sheet / 4,
+                    u32::from(matches!(plan.species, Species::Birch | Species::Aspen))
+                );
                 if corner == 1 && idx[k + 1] >> 24 == 2 {
                     assert!(
                         idx[k..k + 12]

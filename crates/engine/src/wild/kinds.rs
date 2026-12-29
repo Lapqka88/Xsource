@@ -103,9 +103,9 @@ impl Object {
         let r = self.random(350);
         let pick = |list: &[Model]| list[((list.len() as f32 * r) as usize).min(list.len() - 1)];
         let coast = s.h < 2.7;
-        let arid = s.h < 6.2 && s.wet < 0.44;
+        let arid = !world.config.thickets() && s.h < 6.2 && s.wet < 0.44;
         Some(match self.kind {
-            Species::Birch => TreeSmall02,
+            Species::Birch | Species::Alder | Species::Aspen => TreeSmall02,
             Species::Oak if s.h < 5.7 => pick(&[IslandTree01, IslandTree02, IslandTree03]),
             Species::Oak if self.height > 13. && r > 0.34 => JacarandaTree,
             Species::Oak if self.random(434) < 0.34 => {
@@ -123,6 +123,9 @@ impl Object {
                 DeadQuiverBranch01,
                 DeadQuiverBranch02,
             ]),
+            Species::Driftwood if world.config.thickets() && self.height > 2. => {
+                pick(&[DeadTreeTrunk, DeadTreeTrunk02])
+            }
             Species::Driftwood if coast => pick(&[DeadTreeTrunk, DeadQuiverTrunk, DeadTreeTrunk02]),
             Species::Driftwood => pick(&[DeadTreeTrunk, DeadTreeTrunk02, DryBranchesMedium01]),
             Species::Shrub if arid => pick(&[

@@ -81,13 +81,20 @@ pub enum Species {
     Stump,
     Pebble,
     Shrub,
+    Alder,
+    Aspen,
 }
 impl Species {
     pub fn tree(self) -> bool {
-        matches!(self, Self::Oak | Self::Birch | Self::Fir | Self::Pine)
+        matches!(
+            self,
+            Self::Oak | Self::Birch | Self::Fir | Self::Pine | Self::Alder | Self::Aspen
+        )
     }
     pub fn name(self) -> &'static str {
         match self {
+            Self::Alder => "Ольха",
+            Self::Aspen => "Осина",
             Self::Oak => "Дуб",
             Self::Birch => "Берёза",
             Self::Fir => "Пихта",
@@ -101,6 +108,8 @@ impl Species {
     }
     pub fn density(self) -> f32 {
         match self {
+            Self::Alder => 530.,
+            Self::Aspen => 490.,
             Self::Oak => 735.,
             Self::Birch => 630.,
             Self::Fir => 460.,

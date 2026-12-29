@@ -19,14 +19,15 @@ impl Landscape {
         let c = self.config;
         let corner = Vec2::new(x as f32, y as f32) * 4.;
         let base = hash(c.seed ^ 0x561ba, x, y);
-        for k in 0..118 {
+        for k in 0..if c.thickets() { 172 } else { 118 } {
             let f = |j| unit(hash(base, k, j));
             let p = corner + Vec2::new(f(1), f(2)) * 4.;
             if p.abs().max_element() >= self.extent() {
                 continue;
             }
             let a = self.at(p);
-            if a.canopy < 0.11
+            if (c.thickets() && f(18) >= c.coastal_cover(p, a.h))
+                || a.canopy < 0.11
                 || a.h < a.water + 0.072
                 || a.snow > 0.25
                 || a.rock > 0.67
@@ -65,7 +66,12 @@ impl Landscape {
             }
             let a = self.at(p);
             let dh = a.h - a.water;
-            if a.h < 1.46 || dh < -0.085 || a.snow > 0.63 || a.rock > 0.86 {
+            if (self.config.thickets() && f(18) >= self.config.coastal_cover(p, a.h))
+                || a.h < 1.46
+                || dh < -0.085
+                || a.snow > 0.63
+                || a.rock > 0.86
+            {
                 continue;
             }
             let forest = smooth(0.33, 0.82, a.canopy);
@@ -136,7 +142,12 @@ impl Landscape {
             }
             let a = self.at(p);
             let dh = a.h - a.water;
-            if a.h < 1.53 || dh < 0.042 || a.rock > 0.74 || a.snow > 0.43 {
+            if (self.config.thickets() && f(18) >= self.config.coastal_cover(p, a.h))
+                || a.h < 1.53
+                || dh < 0.042
+                || a.rock > 0.74
+                || a.snow > 0.43
+            {
                 continue;
             }
             let large = noise(id, p * 0.085);

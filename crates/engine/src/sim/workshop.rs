@@ -755,11 +755,20 @@ impl Trial {
                 self.velocity -= direction * travel.length();
                 self.velocity += normal.with_z(0.) * 0.85;
             }
-            let surface = w.surface(p.truncate());
-            (
-                (w.world.config.span as f32 * 0.5 - 9.).max(20.),
-                surface.h.max(surface.water),
-            )
+            // Sample both skids, not just the hub. At the tidal boundary the
+            // uphill skid or the water can be above the centre of the craft.
+            let mut level = f32::NEG_INFINITY;
+            for (x, y) in [
+                (0., 0.),
+                (0.92, 0.57),
+                (0.92, -0.57),
+                (-0.92, 0.57),
+                (-0.92, -0.57),
+            ] {
+                let surface = w.surface((p + rot * Vec3::new(x, y, 0.)).truncate());
+                level = level.max(surface.h).max(surface.water);
+            }
+            ((w.world.config.span as f32 * 0.5 - 9.).max(20.), level)
         } else {
             (78., 0.)
         };
@@ -784,7 +793,8 @@ impl Trial {
         }
         self.speed = self.velocity.length();
         craft.pos = to_hammer(p) + Vec3::Z * self.ground;
-        craft.angles = Vec3::new(desired.x * 10., input.yaw, desired.y * 14.);
+        let tilt = (self.height / 0.48).min(1.);
+        craft.angles = Vec3::new(desired.x * 10. * tilt, input.yaw, desired.y * 14. * tilt);
         let look = craft.pos + to_hammer(Vec3::Z * 0.65);
         let rot = rot * crate::Quat::from_rotation_z(0.23);
         let mut cam = Camera {

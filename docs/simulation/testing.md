@@ -158,7 +158,7 @@ cargo run --release --locked -p xsource --example coast -- --camp --take douse -
 
 `cargo test --release --locked -p xsource --test wild_play -- --nocapture` проверяет перемещение камеры, падение дерева, перенос грунта, плавание и расход на границах. Для повторения с геометрией установите [локальный комплект](../world-materials.md). Дополнительная проверка 200 карт запускается отдельно через `cargo test --release --locked -p xsource --test wild -- --ignored --nocapture`.
 
-Для проверки `valley5` и старых карт выполните `cargo test --release --locked -p xsource --test wild_legacy`. Набор проверяет совпадение рельефа `valley4` и `valley5`, изменение древостоя и повторяемость опада над сухой почвой. Отдельный тест сравнивает сетки `valley3` и `valley4`, проверяет свободный проход по тропе и распределение кустов по участкам. Для проверки геометрии и привязок рендера выполните `cargo test --release --locked -p xsource-renderer --lib wild::`, затем повторите [рендер рощи и побега](../devlog/14-woodland.md) на GPU.
+Для проверки `valley6` и старых карт выполните `cargo test --release --locked -p xsource --test wild_legacy`. Набор проверяет совпадение рельефа `valley4` и `valley5`, изменение древостоя и повторяемость опада над сухой почвой. Отдельный тест сравнивает сетки `valley3` и `valley4`, проверяет свободный проход по тропе и распределение кустов по участкам. Для проверки геометрии и привязок рендера выполните `cargo test --release --locked -p xsource-renderer --lib wild::`, затем повторите [рендер рощи и побега](../devlog/14-woodland.md) на GPU.
 
 ### Рубка через MCP
 

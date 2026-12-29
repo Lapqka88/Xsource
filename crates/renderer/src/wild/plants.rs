@@ -56,7 +56,8 @@ pub(super) struct GroundCover {
 }
 impl GroundCover {
     pub fn gather(&mut self, visible: &mut Plants<'_>) {
-        if !visible.shapes.has_scans() {
+        let scans = visible.shapes.has_scans();
+        if !scans && !visible.world.config.thickets() {
             return;
         }
         let eye = visible.eye;
@@ -72,15 +73,53 @@ impl GroundCover {
                 if v.length_squared() > 40. * 40. || !(visible.inside)(v, 8.5) {
                     continue;
                 }
+
+                let burns = visible
+                    .state
+                    .map(|s| s.burn_marks(p, 4.))
+                    .unwrap_or_default();
+                if v.length_squared() < 22. * 22. {
+                    w.fungi(x, y, |pos, h, seed| {
+                        let dv = pos - eye;
+                        let d = dv.length();
+                        let xy = pos.truncate();
+                        if d >= 15.
+                            || !(visible.inside)(dv, h)
+                            || burns
+                                .iter()
+                                .any(|b| b.truncate().distance_squared(xy) < b.z * b.z)
+                            || visible
+                                .state
+                                .and_then(|s| s.shore.as_ref())
+                                .is_some_and(|s| s.contains(xy) && s.ground.disturbed(s.local(xy)))
+                        {
+                            return;
+                        }
+                        let size = h * ((15. - d) * 0.31).min(1.);
+                        let q = Quat::from_rotation_z(seed * 19.);
+                        let pose = Pose::new(
+                            pos,
+                            q,
+                            Vec3::new(0.77 + seed * 0.48, 0.89 + seed * 0.22, 1.) * size,
+                            8.,
+                            seed,
+                            [0.; 4],
+                        );
+                        let lod = usize::from(d > 3.5) + usize::from(d > 8.);
+                        visible.shapes.queue(Shape::Mushroom, lod, pose, 0);
+                        if visible.sun.is_some() && d < 7. {
+                            visible.shapes.queue(Shape::Mushroom, 1, pose, 1);
+                        }
+                    });
+                }
+                if !scans {
+                    continue;
+                }
                 let patch = self.patches.entry((x, y)).or_insert_with(|| {
                     let mut out = Vec::new();
                     w.herbs(x, y, |a| out.push(a));
                     out
                 });
-                let burns = visible
-                    .state
-                    .map(|s| s.burn_marks(p, 4.))
-                    .unwrap_or_default();
                 for &h in patch.iter() {
                     let xy = h.pos.truncate();
                     if burns
@@ -272,8 +311,8 @@ impl Plants<'_> {
         };
         let seed = o.random(67);
         let kind = match o.kind {
-            Species::Birch => 2.,
-            Species::Oak => 1.,
+            Species::Birch | Species::Aspen => 2.,
+            Species::Oak | Species::Alder => 1.,
             Species::Fir | Species::Pine => 3.,
             Species::Shrub => 4.,
             Species::Rock | Species::Pebble => 7.,

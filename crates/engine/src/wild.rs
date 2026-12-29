@@ -28,7 +28,8 @@ pub use stands::{Landmark, Object, Species, TILE, Tile, VISITS};
 use std::sync::{Arc, Mutex, Weak};
 pub use tuft::Tuft;
 
-pub const VERSION: &str = "valley5";
+pub const VERSION: &str = "valley6";
+const GLADES: &str = "valley5";
 const WOODLAND: &str = "valley4";
 const HIGHLANDS: &str = "valley3";
 const LOWLANDS: &str = "valley2";
@@ -42,8 +43,9 @@ pub enum Layout {
     Lowlands,
     Highlands,
     Woodland,
-    #[default]
     Glades,
+    #[default]
+    Thickets,
 }
 impl Layout {
     pub fn marker(self) -> &'static str {
@@ -52,7 +54,8 @@ impl Layout {
             Self::Lowlands => LOWLANDS,
             Self::Highlands => HIGHLANDS,
             Self::Woodland => WOODLAND,
-            Self::Glades => VERSION,
+            Self::Glades => GLADES,
+            Self::Thickets => VERSION,
         }
     }
 }
@@ -82,14 +85,32 @@ impl Config {
     pub fn highlands(self) -> bool {
         matches!(
             self.layout,
-            Layout::Highlands | Layout::Woodland | Layout::Glades
+            Layout::Highlands | Layout::Woodland | Layout::Glades | Layout::Thickets
         )
     }
     pub fn woodland(self) -> bool {
-        matches!(self.layout, Layout::Woodland | Layout::Glades)
+        matches!(
+            self.layout,
+            Layout::Woodland | Layout::Glades | Layout::Thickets
+        )
     }
     pub fn glades(self) -> bool {
-        self.layout == Layout::Glades
+        matches!(self.layout, Layout::Glades | Layout::Thickets)
+    }
+    pub fn thickets(self) -> bool {
+        self.layout == Layout::Thickets
+    }
+    // Salt spray reaches inland along hollows. Keep the same irregular
+    // boundary at all detail levels, including the distant grass layer.
+    fn coastal_cover(self, p: Vec2, height: f32) -> f32 {
+        if !self.thickets() || height >= 5. {
+            return 1.;
+        }
+        smooth(
+            2.35,
+            4.35,
+            height + 0.63 * relief::noise(self.seed ^ 0x765, p * 0.114),
+        )
     }
     pub fn checked(self) -> Result<Self, &'static str> {
         if !matches!(self.span, 1024 | 2048 | 4096 | 8192) {
@@ -108,7 +129,7 @@ impl Config {
             e.kind == Kind::World
                 && matches!(
                     e.property("xsource_world"),
-                    Some(VERSION | WOODLAND | HIGHLANDS | LOWLANDS | PREVIOUS)
+                    Some(VERSION | GLADES | WOODLAND | HIGHLANDS | LOWLANDS | PREVIOUS)
                 )
         })?;
         Self {
@@ -117,7 +138,8 @@ impl Config {
                 LOWLANDS => Layout::Lowlands,
                 HIGHLANDS => Layout::Highlands,
                 WOODLAND => Layout::Woodland,
-                VERSION => Layout::Glades,
+                GLADES => Layout::Glades,
+                VERSION => Layout::Thickets,
                 _ => return None,
             },
             seed: e.property("seed")?.parse().ok()?,
