@@ -4,7 +4,44 @@ use super::{Device, Item, RenderPipeline, TextureView, pipeline};
 use glam::{Mat4, Vec3};
 const RES: u32 = 2048;
 const EXTENT: [(f32, f32); 4] = [(15., 132.), (68., 132.), (302., 650.), (1110., 2110.)];
+// Only the distant passes use static terrain and unbent crown profiles.
+// Keep their exact projection with the texture. The widest allowed anchor
+// drift is below a quarter of the narrowest transition band (0.121).
+#[derive(Default)]
+struct Horizon {
+    cascades: Option<[Mat4; 2]>,
+    sun: Vec3,
+    removed: Vec<u32>,
+}
+
+impl Horizon {
+    fn update(
+        &mut self,
+        matrices: &mut [Mat4; 4],
+        sun: Vec3,
+        removed: impl Iterator<Item = u32> + Clone,
+    ) -> bool {
+        if let Some(saved) = self.cascades
+            && self.sun == sun
+            && self.removed.iter().copied().eq(removed.clone())
+            && saved
+                .iter()
+                .zip(&matrices[2..])
+                .all(|(a, b)| (a.w_axis - b.w_axis).abs().max_element() <= 0.02)
+        {
+            matrices[2..].copy_from_slice(&saved);
+            return false;
+        }
+        self.cascades = Some([matrices[2], matrices[3]]);
+        self.sun = sun;
+        self.removed.clear();
+        self.removed.extend(removed);
+        true
+    }
+}
+
 pub(super) struct Sun {
+    horizon: Horizon,
     pub depth: [TextureView; 4],
     pub array: TextureView,
     pub foliage: [RenderPipeline; 2],
@@ -23,6 +60,18 @@ pub fn matrices(eye: Vec3, dir: Vec3, sun: Vec3) -> [Mat4; 4] {
     })
 }
 impl Sun {
+    pub fn refresh(
+        &mut self,
+        matrices: &mut [Mat4; 4],
+        sun: Vec3,
+        state: Option<&xsource::sim::Wilderness>,
+    ) -> bool {
+        self.horizon.update(
+            matrices,
+            sun,
+            state.into_iter().flat_map(|s| s.moved.keys().copied()),
+        )
+    }
     pub fn new(d: &Device, shader: &wgpu::ShaderModule) -> Self {
         let map = d.create_texture(&wgpu::TextureDescriptor {
             label: Some("Valley cascades"),
@@ -39,6 +88,7 @@ impl Sun {
             view_formats: &[],
         });
         Self {
+            horizon: Horizon::default(),
             depth: [0, 1, 2, 3].map(|i| {
                 map.create_view(&wgpu::TextureViewDescriptor {
                     base_array_layer: i,
@@ -154,6 +204,22 @@ mod tests {
         assert_eq!(layers.shadow[0].len(), 2);
         assert_eq!(layers.shadow[1].len(), 4);
         assert_eq!(data.len(), 5);
+    }
+    #[test]
+    fn distant_cascades_track_projection_sun_and_tree_identity() {
+        let mut cache = Horizon::default();
+        let sun = Vec3::ONE.normalize();
+        let mut first = matrices(Vec3::ZERO, Vec3::X, sun);
+        assert!(cache.update(&mut first, sun, [7].into_iter()));
+        let mut shifted = matrices(Vec3::Y, Vec3::X, sun);
+        let near = shifted[0];
+        assert!(!cache.update(&mut shifted, sun, [7].into_iter()));
+        assert_eq!(first[2..], shifted[2..]);
+        assert_eq!(shifted[0], near);
+        assert!(cache.update(&mut shifted, sun, [9].into_iter()));
+        let mut rotated = matrices(Vec3::Y, Vec3::Y, sun);
+        assert!(cache.update(&mut rotated, sun, [9].into_iter()));
+        assert!(cache.update(&mut rotated, Vec3::Z, [9].into_iter()));
     }
     #[test]
     fn cascade_near_plane_faces_the_sun() {

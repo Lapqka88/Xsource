@@ -106,6 +106,9 @@ pub(super) fn run(
         draw(&mut renderer, scene, &sim);
     }
     d.poll(wgpu::PollType::wait_indefinitely())?;
+    if movie.is_none() {
+        renderer.start_gpu_profile(frames);
+    }
     let start = Instant::now();
     let mut simulation_ms = 0.;
     let mut timings = Vec::with_capacity(frames as usize);
@@ -145,6 +148,21 @@ pub(super) fn run(
         );
     } else {
         status?;
+        let samples = renderer.finish_gpu_profile()?;
+        if !samples.is_empty() {
+            let n = samples.len() as f64;
+            let avg = |k: usize| samples.iter().map(|s| s[k]).sum::<f64>() / n;
+            let mut total: Vec<_> = samples.iter().map(|s| s[0] + s[1]).collect();
+            total.sort_by(f64::total_cmp);
+            println!(
+                "GPU {} • мир {:.3} мс • реконструкция и вывод {:.3} мс • всего {:.3} мс • P95 {:.3} мс",
+                samples.len(),
+                avg(0),
+                avg(1),
+                avg(0) + avg(1),
+                total[(total.len() * 95).div_ceil(100) - 1]
+            );
+        }
         timings.sort_by(f64::total_cmp);
         let n = f64::from(frames);
         let [w, h] = renderer.internal_size();

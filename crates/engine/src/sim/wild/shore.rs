@@ -95,7 +95,6 @@ impl Shore {
     }
     fn displace(
         &mut self,
-        world: &Landscape,
         active: &BTreeMap<u32, Active>,
         moved: &BTreeMap<u32, FieldBody>,
         rigids: &RigidWorld,
@@ -105,7 +104,7 @@ impl Shore {
             let o = a.object;
             if !o.kind.tree() && (o.pos.truncate() - self.origin.truncate()).length_squared() < 250.
             {
-                let (p, r) = o.rest_pose(world);
+                let (p, r) = a.rest;
                 self.obstacle(o, p, r, rigids.world.colliders.get(a.handle));
             }
         }
@@ -657,7 +656,7 @@ impl Wilderness {
             }
             far.water
                 .receive(self.waves.active_pages() > 0, |p| self.waves.sample(p));
-            far.displace(&self.world, &self.active, &self.moved, rigids);
+            far.displace(&self.active, &self.moved, rigids);
             if far.ground.unstable() {
                 far.ground.settle();
             }
@@ -694,7 +693,7 @@ impl Wilderness {
             p.volume_m3 > 1e-10
         });
 
-        s.displace(&self.world, &self.active, &self.moved, rigids);
+        s.displace(&self.active, &self.moved, rigids);
         if !no_clip {
             s.step_foot(feet, velocity, dt, &mut self.waves, &self.world)
         }

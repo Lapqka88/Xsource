@@ -653,6 +653,8 @@ impl PlayerApp {
                 .text("Поле зрения")
                 .suffix("°"),
         );
+        ui.checkbox(&mut self.vsync, "Вертикальная синхронизация")
+            .on_hover_text("Отключите для максимальной частоты кадров. Возможны разрывы изображения. Действует до выхода.");
         crate::video::graphics(ui, &self.renderer, &mut self.options);
         ui.separator();
         ui.checkbox(&mut self.telemetry, "Статистика рендера   F1");

@@ -3,6 +3,8 @@
 mod actors;
 #[path = "../audio_out.rs"]
 mod audio_out;
+#[path = "../frame_probe.rs"]
+mod frame_probe;
 #[path = "../glass.rs"]
 mod glass;
 #[path = "../graphics_device.rs"]
@@ -73,6 +75,8 @@ struct Args {
     size: [u32; 2],
     rtx: bool,
     start_paused: bool,
+    uncapped: bool,
+    fps_bench: Option<usize>,
     defaults: bool,
     telemetry: bool,
     rtx_relight: bool,
@@ -122,6 +126,8 @@ impl Default for Args {
             size: [1440, 900],
             rtx: false,
             start_paused: false,
+            uncapped: false,
+            fps_bench: None,
             defaults: false,
             telemetry: false,
             rtx_relight: false,
@@ -211,6 +217,15 @@ fn parse_args() -> Result<Args> {
             "--paused" => a.start_paused = true,
             "--defaults" => a.defaults = true,
             "--stats" => a.telemetry = true,
+            "--uncapped" => a.uncapped = true,
+            "--fps-bench" => {
+                let count = value()?.parse()?;
+                ensure!(
+                    (1..=100000).contains(&count),
+                    "Для замера нужно от 1 до 100000 кадров"
+                );
+                a.fps_bench = Some(count);
+            }
             "--rtx" => a.rtx = true,
             "--path-tracing" => {
                 a.rtx = true;
@@ -252,7 +267,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--sandbox [--check-sandbox]] [--swell] [--weir | --check-weir] [--range shell|tracer|flare] [--barricade] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --menu    Меню Player   --console    Консоль (Ё или F3)   O    Кратность оптики\n  --defaults  --paused  --skip-intro  --stats  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--sandbox [--check-sandbox]] [--swell] [--weir | --check-weir] [--range shell|tracer|flare] [--barricade] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --menu    Меню Player   --console    Консоль (Ё или F3)   O    Кратность оптики\n  --defaults  --paused  --skip-intro  --stats  --uncapped  --fps-bench КАДРЫ  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -352,6 +367,10 @@ fn parse_args() -> Result<Args> {
     ensure!(
         a.motion.shove.is_none() || (a.motion.lab.is_some() && a.capture_time.is_some()),
         "Для --shove укажите --motion или --walk вместе с --ui-capture и --at"
+    );
+    ensure!(
+        a.fps_bench.is_none() || (!a.start_paused && a.ui_capture.is_none()),
+        "Для --fps-bench запустите игру без паузы и снимка окна"
     );
     Ok(a)
 }
@@ -573,6 +592,8 @@ struct PlayerApp {
     fixed_capture: bool,
     check_sandbox: bool,
     frame_count: u32,
+    probe: Option<frame_probe::FrameProbe>,
+    vsync: bool,
     capture_sent: bool,
     capture_done: Arc<AtomicBool>,
     capture_error: Arc<Mutex<Option<String>>>,
@@ -892,7 +913,7 @@ impl PlayerApp {
         let audio_out = args.ui_capture.is_none().then(audio_out::AudioOutput::new);
 
         let mut cursor_locked = false;
-        if args.ui_capture.is_none() && !args.start_paused {
+        if args.ui_capture.is_none() && !args.start_paused && args.fps_bench.is_none() {
             cc.egui_ctx
                 .send_viewport_cmd(ViewportCommand::CursorGrab(egui::CursorGrab::Locked));
             cc.egui_ctx
@@ -946,6 +967,8 @@ impl PlayerApp {
             fixed_capture: args.capture_time.is_some(),
             check_sandbox: args.check_sandbox,
             frame_count: 0,
+            probe: args.fps_bench.map(frame_probe::FrameProbe::new),
+            vsync: !args.uncapped,
             capture_sent: false,
             capture_done: Arc::new(AtomicBool::new(false)),
             capture_error: Arc::new(Mutex::new(None)),
@@ -962,7 +985,7 @@ impl PlayerApp {
         self.skip_motion = true;
         self.tab = pause::Tab::Home;
         self.last_frame = Instant::now();
-        if self.ui_capture.is_some() {
+        if self.ui_capture.is_some() || self.probe.is_some() {
             return;
         }
         if paused && self.cursor_locked {
@@ -1260,13 +1283,25 @@ impl PlayerApp {
 }
 
 impl eframe::App for PlayerApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = Instant::now();
+        let elapsed = now.duration_since(self.last_frame);
+        if let Some(probe) = &mut self.probe
+            && probe.sample(
+                self.frame_count,
+                elapsed.as_secs_f64(),
+                self.sim.frame_stats(),
+            )
+        {
+            probe.report(&self.renderer);
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
         let dt = if self.fixed_capture {
             0.
         } else {
-            now.duration_since(self.last_frame).as_secs_f32().min(0.1)
+            elapsed.as_secs_f32().min(0.1)
         };
         self.last_frame = now;
         if dt > 0.0001 {
@@ -1279,7 +1314,7 @@ impl eframe::App for PlayerApp {
             self.fps = 1000.0 / self.frame_ms.max(0.01);
         }
 
-        let console_frame = self.console_keys(&ctx);
+        let console_frame = self.probe.is_some() || self.console_keys(&ctx);
         if !console_frame {
             // Draw both worlds through the regular F12 path in the capture probe.
             let visit = self.check_sandbox && matches!(self.frame_count, 1 | 3);
@@ -1360,7 +1395,13 @@ impl eframe::App for PlayerApp {
                 self.quick_load();
             }
         }
-        if !self.paused && !console_frame {
+        let input = if self.probe.is_some() {
+            Some(PlayerInput {
+                pitch: self.sim.pitch,
+                yaw: self.sim.yaw,
+                ..Default::default()
+            })
+        } else if !self.paused && !console_frame {
             if ctx.input(|i| i.key_pressed(Key::O)) {
                 self.sim.cycle_optic();
             }
@@ -1454,6 +1495,11 @@ impl eframe::App for PlayerApp {
                     input.coast.press = false;
                 }
             }
+            Some(input)
+        } else {
+            None
+        };
+        if let Some(input) = input {
             self.sim.step(&mut self.scene, input, dt);
             if let Some(out) = self.audio_out.as_mut() {
                 let cam = self.sim.camera(self.settings.fov);
@@ -1498,6 +1544,7 @@ impl eframe::App for PlayerApp {
                 self.sim.held_view(&cam)
             };
             self.options.secondary = self.sim.secondary_view(&self.scene, self.settings.fov);
+            let started = self.probe.as_ref().map(|_| Instant::now());
             self.stats = self.renderer.draw_interpolated(
                 &self.scene,
                 &cam,
@@ -1509,6 +1556,9 @@ impl eframe::App for PlayerApp {
                 .then_some(&self.sim),
             );
 
+            if let (Some(started), Some(probe)) = (started, &mut self.probe) {
+                probe.last_submission_ms = started.elapsed().as_secs_f64() * 1000.;
+            }
             let painter = ui.painter_at(rect);
             painter.image(
                 self.tex_id,
@@ -1625,6 +1675,17 @@ impl eframe::App for PlayerApp {
                 }
             } else {
                 self.pause_menu(ui);
+                if let Some(mut surface) = frame.wgpu_surface_config() {
+                    let mode = if self.vsync {
+                        wgpu::PresentMode::AutoVsync
+                    } else {
+                        wgpu::PresentMode::AutoNoVsync
+                    };
+                    if surface.present_mode != mode {
+                        surface.present_mode = mode;
+                        frame.set_wgpu_surface_config(surface);
+                    }
+                }
             }
         }
 
@@ -1688,7 +1749,10 @@ fn main() -> Result<()> {
     if let Some(angle) = args.sun {
         xsource::coast::daylight(&mut scene, angle);
     }
-    let (wgpu_options, ngx) = crate::graphics_device::configuration()?;
+    let (mut wgpu_options, ngx) = crate::graphics_device::configuration()?;
+    if args.uncapped {
+        wgpu_options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Xsource Player")

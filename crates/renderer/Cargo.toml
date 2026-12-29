@@ -20,8 +20,8 @@ bytemuck.workspace = true
 glam.workspace = true
 wgpu.workspace = true
 xsource.workspace = true
+rayon = "1"
 
 [dev-dependencies]
 image.workspace = true
 meshopt = "0.6.2"
-rayon = "1"

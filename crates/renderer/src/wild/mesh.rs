@@ -60,6 +60,7 @@ pub(super) struct Shapes {
     pub vertices: Buffer,
     pub indices: Buffer,
     pub instances: Buffer,
+    packed: Vec<Pose>,
     slots: [Vec<Vec<Pose>>; 3],
     ranges: Vec<Range<u32>>,
 }
@@ -146,6 +147,7 @@ impl Shapes {
                 usage: Usage::STORAGE | Usage::COPY_DST,
                 mapped_at_creation: false,
             }),
+            packed: Vec::new(),
             slots: std::array::from_fn(|_| vec![Vec::new(); ranges.len()]),
             ranges,
         })
@@ -171,7 +173,8 @@ impl Shapes {
         self.catalog.is_some()
     }
     pub fn upload(&mut self, q: &Queue) -> [Vec<Batch>; 3] {
-        let mut packed = Vec::new();
+        let packed = &mut self.packed;
+        packed.clear();
         let mut result: [Vec<Batch>; 3] = Default::default();
         for (set, batches) in self.slots.iter_mut().zip(result.iter_mut()) {
             for (i, s) in set.iter_mut().enumerate() {
@@ -191,7 +194,7 @@ impl Shapes {
             }
         }
         if !packed.is_empty() {
-            q.write_buffer(&self.instances, 0, bytemuck::cast_slice(&packed));
+            q.write_buffer(&self.instances, 0, bytemuck::cast_slice(packed));
         }
         result
     }

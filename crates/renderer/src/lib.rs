@@ -13,6 +13,7 @@ pub mod grade;
 pub use grade::{ColorGrade, Dial};
 mod ordnance;
 mod probes;
+mod timing;
 mod wild;
 pub use dlss::{DlssStatus, Reconstructor, UpscaleMode, halton_jitter};
 pub use geometry::Stats;
@@ -168,6 +169,7 @@ pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'sta
         label: Some("Xsource Device"),
         required_features: required_features
             | fidelity
+            | (available & timing::CLOCK)
             | (available & wgpu::Features::TEXTURE_COMPRESSION_BC),
         required_limits: limits,
         experimental_features,
@@ -245,6 +247,7 @@ struct World {
 }
 
 pub struct Renderer {
+    timing: Option<timing::Timing>,
     scale: reconstruct::Scale,
     last_draw: std::time::Instant,
     last_view: Option<(Vec3, Vec3, f32, View)>,
@@ -618,6 +621,7 @@ impl Renderer {
             device: d.clone(),
             queue: q.clone(),
             scale: Default::default(),
+            timing: None,
             last_draw: std::time::Instant::now(),
             last_view: None,
             uniform,
@@ -1100,6 +1104,9 @@ impl Renderer {
             .update(d, q, frame, [vp_unjittered, sun_vp], o, backdrop);
 
         let mut encoder = d.create_command_encoder(&Default::default());
+        if let Some(t) = &mut self.timing {
+            t.stamp(&mut encoder, !backdrop);
+        }
         if use_rt {
             let blas_dirty = world.geometry.sync_meshes(q, Some(&mut encoder), s);
             let recreated = world
@@ -1281,6 +1288,9 @@ impl Renderer {
             Some(pair) => &pair.main,
             None => &self.targets.view,
         };
+        if let Some(t) = &mut self.timing {
+            t.stamp(&mut encoder, !backdrop);
+        }
         let mut reconstructed = false;
         if !backdrop {
             let now = std::time::Instant::now();
@@ -1349,6 +1359,9 @@ impl Renderer {
             p.set_pipeline(&self.compose);
             p.set_bind_group(0, &pair.group, &[]);
             p.draw(0..3, 0..1);
+        }
+        if let Some(t) = &mut self.timing {
+            t.stamp(&mut encoder, !backdrop);
         }
         q.submit([encoder.finish()]);
         if !backdrop {

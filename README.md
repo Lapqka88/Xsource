@@ -37,6 +37,10 @@ cargo run --release --locked --bin xsource
 
 `cargo run --release --locked --bin xsource-world` открывает [интерактивную карту](docs/guide.md#карта-мира) с выбором рельефа, густоты деревьев и номера мира. Пример `cargo run --release --locked -p xsource --example forest -- --seed 731 --span 4096` выводит статистику без окна. [Материалы 4K для ландшафта](docs/world-materials.md).
 
+### [Sandbox 1.5](docs/devlog/24-sandbox.md)
+
+Для измерения частоты кадров добавьте к запуску Player `--uncapped --fps-bench 360`. В меню видео можно включить вертикальную синхронизацию до конца сеанса.
+
 ### Sandbox 1.4
 
 Откройте поляну с меню через `cargo run --release --locked --bin xsource-player -- --sandbox --start meadow --menu`. **Esc** возвращает в игру. Для стрельбы без внешних ресурсов нажмите **F7**. С подключённым [Workshop](docs/guide.md#sandbox-14) откройте **F2**, выберите оружие, удерживайте **ПКМ** и меняйте кратность клавишей **O**. **Ё** или **F3** открывает консоль.

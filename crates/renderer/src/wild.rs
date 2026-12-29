@@ -16,6 +16,7 @@ mod sprigs;
 #[cfg(test)]
 mod tests;
 mod timber;
+mod visibility;
 use super::{
     Format, HDR, MOTION, Res, Stats, coast::Frame, color_clear, depth, geometry::buffer, pipeline,
 };
@@ -370,26 +371,36 @@ impl Valley {
             b.foot.extend(xsource::wild::unit(b.seed)).to_array()
         });
         let sun = frame.scene.sun.try_normalize().unwrap_or(Vec3::Z);
-        let matrices = light::matrices(eye, forward, sun);
+        let mut matrices = light::matrices(eye, forward, sun);
         let shadows = f.o.shadows && sun.z > 0.005 && self.shapes.is_some();
-        let [batches, near, far] = if let Some(shapes) = &mut self.shapes {
-            let mut list = plants::Plants {
-                shapes,
-                world: w,
-                state: forest,
-                eye,
-                inside: &inside,
-                alpha: sim.map_or(1., |s| s.interpolation_alpha()),
-                sun: shadows.then_some([matrices[0], matrices[1]]),
-            };
-            list.nearby();
-            self.herbs.gather(&mut list);
-            shapes.upload(q)
-        } else {
-            Default::default()
-        };
-        let grass = self.meadow.upload(q, w, eye, forest, inside);
-        let (shore, grains) = self.bank.upload(q, forest, eye.truncate());
+        let refresh = shadows && self.sun.refresh(&mut matrices, sun, forest);
+        let alpha = sim.map_or(1., |s| s.interpolation_alpha());
+        let ([batches, near, far], (grass, (shore, grains))) = rayon::join(
+            || {
+                if let Some(shapes) = &mut self.shapes {
+                    let mut list = plants::Plants {
+                        shapes,
+                        world: w,
+                        state: forest,
+                        eye,
+                        inside: &inside,
+                        alpha,
+                        sun: shadows.then_some([matrices[0], matrices[1]]),
+                    };
+                    list.nearby(&mut self.herbs);
+                    self.herbs.gather(&mut list);
+                    shapes.upload(q)
+                } else {
+                    Default::default()
+                }
+            },
+            || {
+                rayon::join(
+                    || self.meadow.upload(q, w, eye, forest, inside),
+                    || self.bank.upload(q, forest, eye.truncate()),
+                )
+            },
+        );
         let waterline = forest.map_or_else(
             || w.at(eye.truncate()).water,
             |w| w.surface(eye.truncate()).water,
@@ -434,7 +445,7 @@ impl Valley {
             let delta = center - eye;
             let radius = 37. + (tile.max_h - tile.min_h) * 0.5;
             let draw = (shadows && delta.length_squared() < 129. * 129.) || inside(delta, radius);
-            let tier = if shadows {
+            let tier = if refresh {
                 light::Tier::from_bounds(&matrices, center, radius)
             } else {
                 light::Tier::Beyond
@@ -477,7 +488,8 @@ impl Valley {
                     && inside(
                         tree.pos + Vec3::Z * (tree.height * 0.5) - eye,
                         tree.height * 0.78,
-                    );
+                    )
+                    && !visibility::occluded(w, eye, tree.pos, tree.height.max(tree.width));
                 if !visible && tier == light::Tier::Beyond {
                     continue;
                 }
@@ -602,7 +614,7 @@ impl Valley {
             pass.draw(0..3, 0..1);
         }
         if shadows && let Some(shapes) = &self.shapes {
-            for k in 0..2 {
+            for k in 0..if refresh { 2 } else { 0 } {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Woodland skyline"),
                     depth_stencil_attachment: depth(&self.sun.depth[k + 2]),

@@ -13,6 +13,7 @@ pub(super) struct Chunk {
 #[derive(Clone, Debug)]
 pub(super) struct Active {
     pub object: Object,
+    pub rest: (Vec3, Quat),
     pub handle: ColliderHandle,
 }
 pub(super) fn ground(w: &Landscape, i: usize) -> ColliderBuilder {
@@ -148,6 +149,7 @@ fn insert_static(
     col.set_position(base * *col.position());
     Active {
         object: o,
+        rest: (p, rot),
         handle: r.world.insert_collider(col, None),
     }
 }

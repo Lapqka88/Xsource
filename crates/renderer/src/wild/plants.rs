@@ -49,6 +49,9 @@ fn tree_levels(d: f32, mut add: impl FnMut(usize, f32)) {
 
 #[derive(Default, Clone)]
 pub(super) struct GroundCover {
+    // Base scatter belongs to the immutable Landscape. Motion, cutting,
+    // wetness, LOD and visibility still come from this frame.
+    scatter: std::collections::BTreeMap<usize, Vec<Object>>,
     patches: std::collections::BTreeMap<(i32, i32), Vec<Herb>>,
 }
 impl GroundCover {
@@ -150,9 +153,12 @@ pub(super) struct Plants<'a> {
     pub sun: Option<[glam::Mat4; 2]>,
 }
 impl Plants<'_> {
-    pub fn nearby(&mut self) {
+    pub fn nearby(&mut self, cover: &mut GroundCover) {
         let w = self.world;
         let eye = self.eye;
+        cover
+            .scatter
+            .retain(|&tile, _| w.tiles[tile].center.distance_squared(eye.truncate()) < 135. * 135.);
         for i in w.tile_ids(eye.truncate(), GEOMETRY_END + 5.) {
             let t = &w.tiles[i];
             let c = t.center.extend((t.min_h + t.max_h) * 0.5 + 7.);
@@ -177,11 +183,16 @@ impl Plants<'_> {
                 }
             }
             if t.center.distance_squared(eye.truncate()) < 110. * 110. {
-                w.scatter(i, |o| {
+                let objects = cover.scatter.entry(i).or_insert_with(|| {
+                    let mut objects = Vec::new();
+                    w.scatter(i, |o| objects.push(o));
+                    objects
+                });
+                for &o in objects.iter() {
                     if self.state.is_none_or(|s| !s.moved.contains_key(&o.id)) {
                         self.insert(o, false);
                     }
-                });
+                }
             }
         }
         if let Some(s) = self.state {
