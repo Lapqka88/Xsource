@@ -281,6 +281,7 @@ struct World {
 
 pub struct Renderer {
     timing: Option<timing::Timing>,
+    in_flight: std::collections::VecDeque<wgpu::SubmissionIndex>,
     scale: reconstruct::Scale,
     last_draw: std::time::Instant,
     last_view: Option<(Vec3, Vec3, f32, View)>,
@@ -658,6 +659,7 @@ impl Renderer {
             queue: q.clone(),
             scale: Default::default(),
             timing: None,
+            in_flight: Default::default(),
             last_draw: std::time::Instant::now(),
             last_view: None,
             uniform,
@@ -909,6 +911,19 @@ impl Renderer {
         o: Options,
         simulation: Option<&Simulation>,
     ) -> Stats {
+        // Offscreen rendering has no swap chain to limit outstanding uploads.
+        // A completed main view also retires the secondary view before it.
+        if self.in_flight.len() >= 3
+            && let Some(index) = self.in_flight.pop_front()
+            && let Err(error) = self.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(index),
+                timeout: None,
+            })
+        {
+            eprintln!("Ошибка ожидания GPU: {error}");
+            self.history_valid = false;
+            return Stats::default();
+        }
         let frame = RenderScene {
             scene: s,
             simulation,
@@ -1412,8 +1427,9 @@ impl Renderer {
         if let Some(t) = &mut self.timing {
             t.stamp(&mut encoder, !backdrop);
         }
-        q.submit([encoder.finish()]);
+        let submitted = q.submit([encoder.finish()]);
         if !backdrop {
+            self.in_flight.push_back(submitted);
             self.prev_vp = vp_unjittered;
             self.frame_index = self.frame_index.wrapping_add(1);
         }

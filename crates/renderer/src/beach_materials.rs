@@ -101,16 +101,22 @@ pub fn write_map(out: &mut impl Write, side: u32, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn read_map(input: &mut impl Read, side: u32, buf: &mut Vec<u8>) -> Result<()> {
+fn read_map<'a>(input: &mut impl Read, side: u32, buf: &'a mut Vec<u8>) -> Result<&'a [u8]> {
     let mut crc = [0; 4];
     input.read_exact(&mut crc)?;
-    buf.resize(bytes(side), 0);
+    // Keep the largest plane initialised between materials. Shrinking to
+    // a 4x4 mip used to zero another 16 MiB at the start of each 4K layer.
+    let len = bytes(side);
+    if buf.len() < len {
+        buf.resize(len, 0);
+    }
+    let buf = &mut buf[..len];
     input.read_exact(buf)?;
     ensure!(
         crc32fast::hash(buf) == u32::from_le_bytes(crc),
         "Ошибка контрольной суммы материала"
     );
-    Ok(())
+    Ok(buf)
 }
 
 /// Load at most one plane at a time. Lower quality tiers never read the
@@ -225,9 +231,9 @@ fn stream_named(
             }
             let mip = side.min(max_side).ilog2() - size.ilog2();
             for map in 0..MAPS {
-                read_map(input, size, &mut buf)
+                let plane = read_map(input, size, &mut buf)
                     .map_err(|e| anyhow::anyhow!("{name}, {size}×{size}, карта {map}: {e}"))?;
-                upload(id, map, mip, size, &buf);
+                upload(id, map, mip, size, plane);
             }
         }
     }
@@ -249,8 +255,8 @@ mod tests {
         let mut c = Cursor::new(&data);
         let mut buf = vec![];
         for side in levels(8) {
-            read_map(&mut c, side, &mut buf).unwrap();
-            assert_eq!(buf, vec![side as u8; bytes(side)]);
+            let plane = read_map(&mut c, side, &mut buf).unwrap();
+            assert_eq!(plane, vec![side as u8; bytes(side)]);
         }
         data[8] ^= 128;
         assert!(read_map(&mut Cursor::new(&data), 8, &mut buf).is_err());

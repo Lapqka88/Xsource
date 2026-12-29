@@ -1,5 +1,20 @@
 # Проверка сборки и диагностика
 
+## Sandbox 1.5
+
+Из каталога сборки с настроенными [пакетами](world-materials.md) запустите следующие опыты. При сравнении используйте одинаковый набор пакетов и установленное разрешение материалов.
+
+```sh
+xsource.exe --defaults --forest --seed 731 --span 1024 --start forest --sun 37 --size 1536x850 --upscale native --live-bench 360
+xsource.exe --defaults --forest --seed 731 --span 1024 --start forest --sun 37 --size 1536x850 --upscale native --live-bench 3600 --sweep
+xsource-player.exe --defaults --sandbox --seed 731 --span 1024 --start meadow --sun 37 --size 1536x850 --upscale native --range shell --barricade --uncapped --fps-bench 360 --fire-frame
+xsource-player.exe --defaults --sandbox --seed 731 --span 1024 --start meadow --sun 37 --size 1280x720 --upscale native --range shell --barricade --no-hud --ui-capture burst.png --fire-frame --at 0.37
+```
+
+Первый опыт измеряет 360 кадров Studio без окна после прогрева в 30 кадров. Для контрольного прогона в старой долине добавьте `--valley5`. Во втором опыте камера повторяет шестисекундную дугу, симуляция продвигается на один такт за кадр. Для фильма замените `--live-bench 3600` на `--record forest.mp4 --duration 6`. Потребуется FFmpeg.
+
+При наличии меток времени GPU в отчёте видны проход мира, реконструкция с выводом и суммарный P95 первых 1024 измеряемых кадров или меньшей выборки. P95 подачи включает ожидание места в очереди. В Player отсчёт начинается после 60 кадров. Уберите `--fire-frame`, чтобы снять базовый результат без подрыва. Частота в окне зависит от композитора и режима синхронизации. Отдельно проверяйте строку пропущенного времени симуляции. [Результаты](devlog/24-sandbox.md).
+
 ## Река с насыпью в Studio
 
 ```sh
