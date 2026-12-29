@@ -3,6 +3,9 @@
 struct Parcel { pos:vec4f, speed:vec4f, clock:vec4f }
 @group(0) @binding(1) var<storage,read> parcels:array<Parcel>;
 @group(0) @binding(2) var field_depth:texture_depth_2d;
+@group(0) @binding(3) var density_field:texture_3d<f32>;
+@group(0) @binding(4) var repeat_linear:sampler;
+@group(0) @binding(5) var scene_color:texture_2d<f32>;
 struct Burst {
     @builtin(position) clip:vec4f,
     @location(0) uv:vec2f,
@@ -25,7 +28,11 @@ struct Burst {
     if kind==4 || kind==7 {extent*=mix(0.14,1.,smoothstep(0.4,4.,distance(center,eye)));}
     if kind<4 {
         extent*=0.69+sqrt(age)*select(2.42,0.87,kind==1);
-        if kind==1 {extent.y*=1.31;}
+        if kind==1 {
+            let tongue=1.-smoothstep(0.18,0.54,f.pos.w);
+            extent.y*=1.19+tongue*(0.59+f.clock.z*0.62);
+            center.z+=extent.y*0.38*tongue;
+        }
         if kind==3 {extent.y*=1.68;}
     }
     if kind==8 {extent*=0.12+age*7.;}
@@ -43,21 +50,126 @@ struct Burst {
         across=f.clock.xyz;
         along=cross(f.speed.xyz,across);
     }
+    if kind<4 {
+        // Tangent cone around a sphere enclosing the world-space ellipsoid.
+        let r=max(extent.x,extent.y);
+        let d=distance(eye,center);
+        if d<r*1.18+0.09 {
+            return Burst(vec4f(uv,0.5,1.),uv,center,center,extent,id);
+        }
+        let reach=r*d/sqrt(max(0.00001,d*d-r*r));
+        let pt=center+reach*(across*uv.x+along*uv.y);
+        return Burst(frame.vp*vec4f(pt/0.0254,1.),uv,pt,center,extent,id);
+    }
     let p=center+across*uv.x*extent.x+along*uv.y*extent.y;
     return Burst(frame.vp*vec4f(p/0.0254,1.),uv,p,center,extent,id);
 }
-fn vapour(q:vec3f,phase:f32)->f32{
-    let st=q.xy+q.z*vec2f(0.46,-0.73);
-    let n=noise(st*2.7+phase);
-    let curl=vec2f(n,-n)*1.13;
-    return n*0.51+noise(st*5.9+curl-phase)*0.26+noise(st*15.+curl)*0.15+noise(st*33.-phase)*0.08;
+fn field(p:vec3f)->f32{
+    return textureSampleLevel(density_field,repeat_linear,p,0.).x;
 }
+// Refract the opaque HDR scene, rejecting samples across a foreground edge.
+fn deflect(pixel:vec2f, shift:vec2f, depth:f32)->vec3f{
+    let dims=vec2i(textureDimensions(field_depth))-1;
+    let q=clamp(pixel+shift*frame.effects.y,vec2f(0.5),vec2f(dims)+0.5);
+    if ao_depth(field_depth,vec2i(q),dims)<depth {return vec3f(0.);}
+    let source=textureLoad(scene_color,vec2i(pixel),0).rgb;
+    return textureSampleLevel(scene_color,repeat_linear,q/frame.screen.xy,0.).rgb-source;
+}
+
+fn volume(i:Burst,f:Parcel,kind:i32,z_scene:f32)->vec4f{
+    let ndc=i.clip.xy/frame.screen.xy*vec2f(2.,-2.)+vec2f(-1.,1.);
+    let world=frame.inv_vp*vec4f(ndc,1.,1.);
+    let eye=frame.eye.xyz*0.0254;
+    let ray=normalize(world.xyz-world.w*frame.eye.xyz);
+    let forward=dot(ray,vec3f(frame.vp[0].w,frame.vp[1].w,frame.vp[2].w));
+    let size=max(i.extent.xxy,vec3f(0.0001));
+    let origin=(eye-i.center)/size;
+    let dir=ray/size;
+    let aa=dot(dir,dir);
+    let bb=dot(origin,dir);
+    let disc=bb*bb-aa*(dot(origin,origin)-1.);
+    if disc<=0. {discard;}
+    let half_chord=sqrt(disc)/aa;
+    let enter=max(0.,-bb/aa-half_chord);
+    let exit=min(z_scene*0.0254/max(forward,0.01),-bb/aa+half_chord);
+    if exit<=enter {discard;}
+    let age=f.clock.y;
+    let fade=1.-age;
+    let seed=f.clock.z*vec3f(12.83,23.07,9.47);
+    let fire=kind==1;
+    let steam=kind==3;
+    let rain_dust=kind==2;
+    let phase=f.clock.x*select(0.32,0.85,fire);
+    let drift=seed-vec3f(0.11,0.08,0.31)*phase;
+    let light=frame.sun.xyz;
+    let mu=dot(ray,light);
+    let scattering=0.72+0.36*mu*mu+0.41*max(mu,0.);
+    let daylight=0.39+0.61*max(light.z,0.);
+    let steps=i32(frame.effects.x);
+    let ds=(exit-enter)/f32(steps);
+    let stride=ds*sqrt(aa);
+    var trans=1.;
+    var color=vec3f(0.);
+    var hot=0.;
+    var warp=vec2f(0.);
+    for(var k=0;k<steps;k++){
+        let t=enter+(f32(k)+0.5)*ds;
+        let p=origin+t*dir;
+        let st=p*vec3f(0.65,0.65,select(0.65,0.42,fire))+drift;
+        let n=field(st);
+        let rolls=field(st*2.72+vec3f(n*0.43,-n*0.51,phase*0.22));
+        let plume=0.66*n+0.34*rolls;
+        var rim=dot(p,p);
+        if fire {
+            let bend=vec2f(n-0.49,rolls-0.51)*0.96*(p.z+0.88);
+            let wick=(p.xy+bend)*(1.+0.64*max(p.z+0.31,0.));
+            rim=max(rim*0.81,dot(wick,wick)+p.z*p.z);
+        }
+        let turbulence=plume-0.48;
+        let voids=smoothstep(0.21,0.53,plume);
+        let rho=max(0.,0.74-rim+1.85*turbulence)*voids*(1.-smoothstep(0.66,1.,rim));
+        if rho<0.002 {continue;}
+        let blocking=field(st+light*0.21);
+        let shadow=exp(-max(0.,blocking-0.25)*(1.04-dot(light,p))*3.5);
+        let scatter=(0.35+0.91*shadow)*scattering*daylight;
+        var albedo=vec3f(0.122,0.118,0.112)*scatter;
+        var extinction=2.32;
+        if kind==0 {
+            albedo+=vec3f(1.31,0.28,0.039)*exp(-f.clock.x*6.1)*rho;
+            albedo+=vec3f(0.063,0.077,0.096)*age;
+        }else if rain_dust {
+            albedo=vec3f(0.51,0.375,0.242)*scatter;
+            extinction=0.97;
+        }else if steam {
+            albedo=vec3f(0.68,0.84,0.98)*(0.57+scatter);
+            extinction=1.4;
+        }else{
+            let temp=clamp(0.46*rho+0.59*fade+1.31*turbulence-0.18*p.z-0.26*age,0.,1.);
+            albedo=mix(vec3f(0.12,0.026,0.007),vec3f(4.49,0.75,0.055),temp*temp);
+            albedo+=vec3f(5.8,3.22,0.96)*pow(temp,6.);
+            extinction=3.64;
+            hot+=rho*stride*temp;
+            warp+=vec2f(n-0.5,rolls-0.5)*rho*stride;
+        }
+        let opacity=1.-exp(-extinction*rho*stride*fade);
+        color+=albedo*(trans*opacity);
+        trans*=1.-opacity;
+        if trans<0.018 {break;}
+    }
+    if fire && hot>0.004 && frame.effects.y>0. {
+        color+=trans*deflect(i.clip.xy,clamp(warp*18.,vec2f(-5.),vec2f(5.)),enter*forward/0.0254);
+    }
+    return vec4f(color,1.-trans);
+}
+
 @fragment fn burst_fragment(i:Burst)->@location(0) vec4f{
     let d2=dot(i.uv,i.uv);
-    if d2>=1. {discard;}
+
     let f=parcels[i.id];
     let kind=i32(f.speed.w);
     let scene_z=ao_depth(field_depth,vec2i(i.clip.xy),vec2i(textureDimensions(field_depth))-1);
+    if kind<4 {return volume(i,f,kind,scene_z);}
+    if d2>=1. {discard;}
     let gap=(scene_z-1./i.clip.w)*0.0254;
     if kind>=9 {
         // Reject foreground silhouettes, sky and fragments in front of holes.
@@ -88,41 +200,8 @@ fn vapour(q:vec3f,phase:f32)->f32{
     let fade=1.-age;
     var tint=vec3f(0.);
     var a=0.;
-    if kind<4 {
-        let span=sqrt(1.-d2);
-        let reach=clamp(gap/i.extent.x,-span,span);
-        if reach<=-span {discard;}
-        // Integrate three slices through the turbulent cloud chord.
-        var density=0.;
-        let flow=vec2f(phase,phase*0.69-f.clock.x*0.35);
-        for(var k=0;k<3;k++){
-            let z=mix(-span,reach,(f32(k)+0.5)/3.);
-            let coord=vec3f(i.uv+flow,z+phase*0.447);
-            let turbulent=vapour(coord,f.clock.x*0.41);
-            density+=max(0.,turbulent*1.52-0.18-(d2+z*z)*0.57);
-        }
-        let optical=density*(span+reach)*0.49*smoothstep(0.,0.26,1.-d2);
-        let facing=clamp(dot(normalize(i.plane-i.center+vec3f(0.0001)),frame.sun.xyz),-1.,1.);
-        let sky=0.36+0.64*max(0.,frame.sun.z);
-        let scatter=(0.91+0.53*facing)*(1.-0.5*min(1.,optical))*sky;
-        let fire=kind==1;
-        a=1.-exp(-optical*fade*select(1.47,3.8,fire));
-        tint=vec3f(0.122,0.103,0.088)*scatter;
-        if kind==0 {
-            tint+=vec3f(1.13,0.244,0.032)*exp(-f.clock.x*5.)*optical;
-            tint+=vec3f(0.056,0.068,0.09)*age;
-        }
-        if kind==2 {tint=vec3f(0.47,0.326,0.19)*scatter;a*=0.73;}
-        if kind==3 {
-            tint=vec3f(0.71,0.877,1.)*(0.78+0.34*facing+0.51*noise(i.uv*16.+phase));
-            a*=0.39+0.43*noise(i.uv*67.+phase);
-        }
-        if fire {
-            let heat=clamp(0.79*optical+0.51*fade-0.43*age,0.,1.);
-            tint=mix(vec3f(0.61,0.052,0.005),vec3f(5.41,1.23,0.073),heat);
-            tint+=vec3f(5.,3.6,1.72)*pow(heat,5.);
-        }
-    }else{
+    var shift=vec2f(0.);
+    {
         if gap<0. {discard;}
         a=smoothstep(0.,0.33,1.-d2)*smoothstep(0.,0.33,fade);
         if kind==4 || kind==7 {
@@ -141,9 +220,14 @@ fn vapour(q:vec3f,phase:f32)->f32{
         }
         if kind==8 {
             let ring=exp(-abs(sqrt(d2)-0.886)*41.);
-            a=(0.32*ring+exp(-d2*4.3)*0.43)*fade*fade;
+            shift=i.uv*ring*fade*6.;
+            a=(0.083*ring+exp(-d2*4.3)*0.39)*fade*fade;
             tint=mix(vec3f(1.09,0.91,0.76),vec3f(14.,6.,2.),pow(fade,5.));
         }
+    }
+    if kind==7 {shift=vec2f(i.uv.x,-i.uv.y)*fade*(1.-d2)*4.;}
+    if dot(shift,shift)>0.01 && frame.effects.y>0. {
+        return vec4f(tint*a+(1.-a)*deflect(i.clip.xy,shift,1./i.clip.w),a);
     }
     return vec4f(tint*a,a);
 }

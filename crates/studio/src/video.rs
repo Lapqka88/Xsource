@@ -95,7 +95,13 @@ pub(crate) fn color_controls(ui: &mut Ui, o: &mut Options) {
             ui.add_enabled_ui(o.bloom > 0., |ui| slider(ui, o, BloomThreshold));
             slider(ui, o, Vignette);
             slider(ui, o, Grain);
-            ui.add_enabled_ui(o.ao, |ui| slider(ui, o, Occlusion));
+            ui.add_enabled_ui(o.ao, |ui| {
+                slider(ui, o, Occlusion);
+                slider(ui, o, ContactRadius);
+            });
+            slider(ui, o, AirDensity);
+            slider(ui, o, VolumeSteps);
+            slider(ui, o, Refraction);
         });
     ui.separator();
     egui::CollapsingHeader::new(RichText::new("Цветокоррекция").strong().color(TEXT))

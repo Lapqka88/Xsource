@@ -32,7 +32,128 @@ pub struct Fire {
     pub age: f32,
     next_spread: f32,
 }
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Burst {
+    Ground,
+    Air,
+    Charge,
+}
+pub(in crate::sim) enum Flash {
+    Sidearm,
+    Rifle,
+    Scatter,
+    Launcher,
+    Flare,
+}
+
 impl Ordnance {
+    // Visual variation has its own sequence. Changing particle detail must
+    // not change craters, ignition, or the next gameplay random number.
+    fn visual(&mut self) -> f32 {
+        self.visual_seed = self
+            .visual_seed
+            .wrapping_mul(1664525)
+            .wrapping_add(1013904223);
+        (self.visual_seed >> 8) as f32 / 16777216.
+    }
+    pub(in crate::sim) fn muzzle(&mut self, p: Vec3, dir: Vec3, class: Flash) {
+        let (scale, lobes, length, lifetime) = match class {
+            Flash::Sidearm => (0.037, 3, 1.8, 0.057),
+            Flash::Rifle => (0.048, 5, 3.4, 0.061),
+            Flash::Scatter => (0.081, 8, 2.6, 0.088),
+            Flash::Launcher => (0.097, 6, 1.4, 0.126),
+            Flash::Flare => (0.049, 4, 1.7, 0.154),
+        };
+        let side = dir.any_orthonormal_vector();
+        let phase = self.visual() * std::f32::consts::TAU;
+        for k in 0..lobes {
+            let angle = phase + std::f32::consts::TAU * k as f32 / lobes as f32;
+            let radial = angle.cos() * side + angle.sin() * side.cross(dir);
+            let jet = dir * length * (0.6 + self.visual()) + radial * (0.38 + self.visual());
+            let origin = p + jet * scale * 0.54;
+            self.emit(
+                Effect::Flame,
+                origin,
+                jet,
+                scale * (if k == 0 { 1.3 } else { 0.73 }),
+                lifetime,
+            );
+            if k % 2 == 0 {
+                self.emit(
+                    Effect::Smoke,
+                    origin,
+                    jet * 0.59 + Vec3::Z * 0.32,
+                    scale * 0.66,
+                    lifetime * 6.,
+                );
+                self.emit(
+                    Effect::Spark,
+                    origin,
+                    jet * 3.,
+                    scale * 0.054,
+                    lifetime * 1.75,
+                );
+            }
+        }
+    }
+    // Sample the travelled segment, including near misses. Never inject
+    // water volume or change the trajectory in response to a visual wake.
+    pub(super) fn wake(&mut self, sim: &mut Simulation, a: Vec3, b: Vec3, energy: f32) {
+        let ab = b - a;
+        let Some(axis) = ab.try_normalize() else {
+            return;
+        };
+        let power = (energy / 45.).clamp(0.2, 2.).sqrt();
+        for m in &mut self.particles {
+            if !matches!(m.kind, Effect::Smoke | Effect::Dust | Effect::Steam) {
+                continue;
+            }
+            let r = m.pos - a;
+            let radial = r - ab * (r.dot(ab) / ab.length_squared()).clamp(0., 1.);
+            let t = 1. - radial.length_squared() / (m.radius + 0.26).powi(2);
+            if t > 0. {
+                m.velocity += (axis + radial.normalize_or_zero() * 2.) * t * power;
+            }
+        }
+        let Some(w) = sim.wilderness.as_mut() else {
+            return;
+        };
+        let count = (ab.length() / 0.38).ceil().clamp(1., 16.) as usize;
+        for i in 0..count {
+            let p = a.lerp(b, (i as f32 + 0.5) / count as f32);
+            let xy = p.truncate();
+            let soil = w.surface(xy);
+            let height = p.z - soil.h.max(soil.water);
+            if !(0.0..0.75).contains(&height) {
+                continue;
+            }
+            let load = power * (1. - height / 0.75);
+            if soil.depth() > 0.01 {
+                if height < 0.19
+                    && let Some(s) = w.shore.as_mut().filter(|s| s.contains(xy))
+                {
+                    s.water.disturb(
+                        s.local(xy),
+                        0.17,
+                        axis.truncate() * 0.08 * load,
+                        0.035 * load,
+                    );
+                }
+            } else {
+                w.gust_at(xy, axis.truncate() * 3., 0.35, load);
+                if height < 0.24 && soil.wet + w.air.rain() < 0.65 && self.visual() < 0.38 {
+                    self.emit(
+                        Effect::Dust,
+                        xy.extend(soil.h + 0.04),
+                        axis * 0.52 + Vec3::Z * 0.37,
+                        0.065 * power,
+                        0.47,
+                    );
+                }
+            }
+        }
+    }
+
     pub(in crate::sim) fn emit(
         &mut self,
         kind: Effect,
@@ -44,7 +165,7 @@ impl Ordnance {
         if self.particles.len() >= 3072 {
             return;
         }
-        let seed = self.rand();
+        let seed = self.visual();
         self.particles.push(Mote {
             pos,
             velocity,
@@ -75,8 +196,17 @@ impl Ordnance {
             self.emit(Effect::Spark, b, Vec3::Z, 0.04, 0.055);
         }
     }
-    pub(super) fn hit_debris(&mut self, p: Vec3, n: Vec3, hard: bool, wet: bool) {
-        for _ in 0..10 {
+    pub(super) fn hit_debris(
+        &mut self,
+        p: Vec3,
+        n: Vec3,
+        hard: bool,
+        wet: bool,
+        energy: f32,
+        moisture: f32,
+    ) {
+        let force = (energy / 32.).clamp(0.16, 3.).sqrt();
+        for _ in 0..(10. * force).ceil() as usize {
             let d = self.fan();
             let speed = 2. + self.rand() * 5.;
             let age = 0.15 + 0.38 * self.rand();
@@ -87,14 +217,18 @@ impl Ordnance {
             } else {
                 Effect::Clod
             };
-            self.emit(kind, p, (n + d) * speed, 0.015, age)
+            self.emit(kind, p, (n + d) * speed * force, 0.015, age)
         }
         self.emit(
-            if wet { Effect::Steam } else { Effect::Dust },
+            if wet || moisture > 0.83 {
+                Effect::Steam
+            } else {
+                Effect::Dust
+            },
             p,
-            n,
-            0.12,
-            0.59,
+            n * force,
+            0.12 * force * (1. - 0.62 * moisture),
+            0.59 * (1. - 0.52 * moisture),
         );
     }
     pub(in crate::sim) fn splash(&mut self, p: Vec3, k: f32) {
@@ -112,17 +246,33 @@ impl Ordnance {
             self.emit(Effect::Drop, p + dir * 0.16, vel, r, 2.4);
         }
     }
-    pub(super) fn fireball(&mut self, p: Vec3, k: f32, dust: f32) {
+    pub(super) fn fireball(&mut self, p: Vec3, k: f32, dust: f32, shape: Burst) {
         self.emit(Effect::Shock, p, Vec3::ZERO, k, 0.24);
-        for i in 0..22 {
-            let dir = self.fan();
-            let v = dir * (4.6 + self.rand() * 9.) * k;
+        let axis = self.fan();
+        let (count, spread, rise, smoke) = match shape {
+            Burst::Ground => (24, 1.12, 1.38, 1.13),
+            Burst::Air => (20, 1., 0.84, 0.76),
+            Burst::Charge => (14, 0.73, 1.56, 0.92),
+        };
+        for i in 0..count {
+            let mut dir = self.fan();
+            if shape == Burst::Air && i % 2 == 0 {
+                dir.z = -dir.z;
+            }
+            let jet = (dir.dot(axis) * 1.7).cos().abs();
+            let v = dir * Vec3::new(spread, spread, rise) * (4.6 + self.rand() * 7. + jet * 3.) * k;
             let start = p + dir * (0.11 + self.rand() * 0.48);
             let r = (0.38 + self.rand() * 0.70) * k;
             let life = 0.26 + 0.64 * self.rand();
             self.emit(Effect::Flame, start, v, r, life);
-            self.emit(Effect::Smoke, start, v * 0.72, r * 0.85, life * 5. + 1.);
-            if i < 18 {
+            self.emit(
+                Effect::Smoke,
+                start,
+                v * 0.72,
+                r * 0.85 * smoke,
+                (life * 5. + 1.) * smoke,
+            );
+            if i < 18 && shape != Burst::Air {
                 let edge = (dir.truncate().normalize_or_zero() * (6. + self.rand() * 11.))
                     .extend(0.65 + 1.6 * self.rand());
                 self.emit(
@@ -134,12 +284,12 @@ impl Ordnance {
                 );
             }
         }
-        for i in 0..296 {
+        for i in 0..(296. * k).ceil() as usize {
             let dir = self.fan();
             let v = dir * (3. + self.rand().powi(2) * 24.) * k;
             let r = 0.006 + self.rand().powi(3) * 0.049;
             let life = 0.49 + self.rand() * 1.23;
-            if i % 3 == 0 {
+            if i % 3 == 0 && shape != Burst::Air {
                 self.emit(Effect::Clod, p + dir * 0.24, v * 0.75, r, life + 0.53);
             } else {
                 self.emit(
@@ -232,7 +382,25 @@ impl Ordnance {
                     };
                     let swirl =
                         Vec2::from_angle(m.seed * std::f32::consts::TAU + m.age * 2.9).extend(0.);
-                    let goal = wind * (0.38 + u * 0.45) + Vec3::Z * buoyancy + swirl * (1. - u);
+                    let vortex = Vec3::new(
+                        (m.pos.y * 1.7 + m.age * 1.4).sin(),
+                        (m.pos.z * 2.5 - m.age).sin(),
+                        (m.pos.x * 1.6 + m.age).cos(),
+                    );
+                    let goal = wind * (0.38 + u * 0.45)
+                        + Vec3::Z * buoyancy
+                        + (vortex * 0.75 + swirl * 0.68) * (1. - u);
+                    if hot && let Some(w) = &sim.wilderness {
+                        m.age += dt * w.air.rain() * 0.9;
+                        let a = w.surface(m.pos.truncate());
+                        if a.depth() > 0.01 && m.pos.z <= a.water {
+                            m.kind = Effect::Steam;
+                            m.velocity = Vec3::Z * 1.1;
+                        }
+                        if m.age >= m.life {
+                            return false;
+                        }
+                    }
                     m.velocity += (goal - m.velocity) * dt * if hot { 5.6 } else { 3.4 };
                     m.pos += m.velocity * dt;
                 }
@@ -290,5 +458,50 @@ impl Ordnance {
         for (p, e) in spread {
             self.ignite(sim, p, e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn visual_profiles_do_not_advance_the_gameplay_generator() {
+        let count = |flash| {
+            let mut state = Ordnance::default();
+            state.muzzle(Vec3::ZERO, Vec3::X, flash);
+            assert_eq!(state.seed, 0);
+            assert!(
+                state
+                    .particles
+                    .iter()
+                    .all(|m| m.velocity.is_finite() && m.life > 0. && m.radius > 0.)
+            );
+            state.particles.len()
+        };
+        assert!(count(Flash::Sidearm) < count(Flash::Rifle));
+        assert!(count(Flash::Launcher) < count(Flash::Scatter));
+    }
+    #[test]
+    fn air_and_ground_bursts_have_different_debris() {
+        let mut state = Ordnance::default();
+        state.fireball(Vec3::ZERO, 1., 1., Burst::Air);
+        assert!(
+            state
+                .particles
+                .iter()
+                .all(|p| !matches!(p.kind, Effect::Clod | Effect::Dust))
+        );
+        assert!(
+            state
+                .particles
+                .iter()
+                .any(|p| p.kind == Effect::Smoke && p.velocity.z < 0.)
+        );
+        state.fireball(Vec3::ZERO, 1., 1., Burst::Ground);
+        assert!(state.particles.iter().any(|p| p.kind == Effect::Dust));
+        for _ in 0..12 {
+            state.fireball(Vec3::ZERO, 1., 1., Burst::Charge);
+        }
+        assert_eq!(state.particles.len(), 3072);
     }
 }

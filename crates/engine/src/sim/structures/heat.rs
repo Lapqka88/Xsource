@@ -117,7 +117,15 @@ impl Simulation {
                         b.linvel() * 0.19 + wind * 0.09 + Vec3::Z * (1.2 + cycle.sin() * 0.51);
                     let tick = (self.time * 60.).round() as usize + id;
                     if tick.is_multiple_of(2) {
-                        out.emit(Effect::Flame, loc, drift, 0.14 * fire, 0.36);
+                        let pulse = 0.5 + 0.5 * (cycle * 2.37 + id as f32).sin();
+                        let edge = Vec3::new(cycle.cos(), cycle.sin(), 0.) * 0.056;
+                        out.emit(
+                            Effect::Flame,
+                            loc + edge,
+                            drift + edge * 3.,
+                            (0.095 + 0.068 * pulse) * fire,
+                            0.27 + 0.16 * pulse,
+                        );
                     }
                     if tick.is_multiple_of(8) {
                         out.emit(

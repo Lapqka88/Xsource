@@ -66,6 +66,7 @@ fn atmosphere_at(p:vec3f,col:vec3f)->vec3f{
         scatter=mix(scatter,g,depth/max(0.00001,depth+optical.g));
         optical+=depth;
     }
+    optical*=frame.effects.w;
     // In a wood, light filtering through the stand illuminates suspended
     // moisture. Integrate along the line of sight, counting only sunlit
     // lengths. The effect disappears above the crowns and in open fields.

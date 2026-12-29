@@ -199,8 +199,9 @@ struct Uniform {
     shading: [u32; 4],
     lights: [[[f32; 4]; 2]; LIGHTS],
     grade: [[f32; 4]; 3],
+    effects: [f32; 4],
 }
-const _: () = assert!(size_of::<Uniform>() == 1152);
+const _: () = assert!(size_of::<Uniform>() == 1168);
 const _: () = assert!(size_of::<atlas::Surface>() == 96);
 
 #[cfg(test)]
@@ -210,6 +211,7 @@ struct Targets {
     output_size: [u32; 2],
     internal_size: [u32; 2],
     hdr: TextureView,
+    heat_source: std::sync::OnceLock<TextureView>,
     depth: TextureView,
     equipment_depth: TextureView,
     motion: TextureView,
@@ -330,7 +332,7 @@ impl Targets {
         sky: &TextureView,
         [output_size, internal_size]: [[u32; 2]; 2],
     ) -> Self {
-        let hdr = target(d, HDR, internal_size, wgpu::TextureUsages::empty())
+        let hdr = target(d, HDR, internal_size, wgpu::TextureUsages::COPY_SRC)
             .create_view(&Default::default());
         let depth = target(d, DEPTH, internal_size, wgpu::TextureUsages::empty())
             .create_view(&Default::default());
@@ -390,6 +392,7 @@ impl Targets {
             output_size,
             internal_size,
             hdr,
+            heat_source: Default::default(),
             depth,
             equipment_depth,
             motion,
@@ -570,6 +573,7 @@ impl Renderer {
         );
         let effects = ordnance::Effects::new(
             d,
+            q,
             &shader("Pressure and smoke", "", include_str!("ordnance.wgsl")),
         );
         let post_mod = shader("Post", "", include_str!("post.wgsl"));
@@ -1053,6 +1057,12 @@ impl Renderer {
                 .to_array(),
             lights: [[[0.; 4]; 2]; LIGHTS],
             grade: o.grading(),
+            effects: [
+                o.dial(Dial::VolumeSteps).round(),
+                o.dial(Dial::Refraction),
+                o.dial(Dial::ContactRadius),
+                o.dial(Dial::AirDensity),
+            ],
         };
         let mut slots = u.lights.iter_mut();
         if let Some(sim) = frame.simulation {
@@ -1174,7 +1184,7 @@ impl Renderer {
         // Valley writes HDR, motion and scene depth, including water. Keep all
         // three for ordinary actors/props and the private view-model pass.
         let outdoor = world.valley.is_some();
-        let fx = |encoder: &mut wgpu::CommandEncoder| {
+        let mut fx = |encoder: &mut wgpu::CommandEncoder| {
             if let Some(sim) = frame.simulation
                 && (!sim.ordnance.particles.is_empty() || !sim.ordnance.decals.is_empty())
             {

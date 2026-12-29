@@ -38,10 +38,25 @@ pub(super) fn lights(sim: &Simulation) -> impl Iterator<Item = (Vec3, f32, Vec3)
 pub(super) struct Effects {
     pass: RenderPipeline,
     particles: Buffer,
+    field: TextureView,
+    linear: wgpu::Sampler,
+    order: Vec<(u32, usize)>,
+    upload: Vec<[f32; 4]>,
 }
 impl Effects {
-    pub fn new(d: &Device, module: &wgpu::ShaderModule) -> Self {
+    pub fn new(d: &Device, q: &Queue, module: &wgpu::ShaderModule) -> Self {
         Self {
+            field: turbulence(d, q),
+            linear: d.create_sampler(&wgpu::SamplerDescriptor {
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: wgpu::AddressMode::Repeat,
+                address_mode_w: wgpu::AddressMode::Repeat,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+            order: Vec::new(),
+            upload: Vec::new(),
             pass: pipeline(
                 d,
                 module,
@@ -60,7 +75,7 @@ impl Effects {
     }
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
-        &self,
+        &mut self,
         d: &Device,
         q: &Queue,
         encoder: &mut wgpu::CommandEncoder,
@@ -71,9 +86,19 @@ impl Effects {
         eye: Vec3,
     ) {
         let eye = to_meters(eye);
-        let mut order = sim.ordnance.particles.iter().take(3072).collect::<Vec<_>>();
-        order.sort_by_cached_key(|m| std::cmp::Reverse(m.pos.distance_squared(eye).to_bits()));
-        let mut data = Vec::with_capacity((order.len() + sim.ordnance.decals.len()) * 3);
+        let order = &mut self.order;
+        order.clear();
+        let mut distort = false;
+        for (i, m) in sim.ordnance.particles.iter().take(3072).enumerate() {
+            if m.radius <= 0. || m.life <= 0. || !m.pos.is_finite() {
+                continue;
+            }
+            distort |= matches!(m.kind, Effect::Flame | Effect::Shock | Effect::Trace);
+            order.push((!m.pos.distance_squared(eye).to_bits(), i));
+        }
+        order.sort_unstable();
+        let data = &mut self.upload;
+        data.clear();
         for m in sim
             .ordnance
             .decals
@@ -90,12 +115,27 @@ impl Effects {
             data.push(normal.extend(m.kind as u8 as f32).to_array());
             data.push(tangent.extend(m.opacity).to_array());
         }
-        for m in order {
+        for &(_, i) in order.iter() {
+            let m = &sim.ordnance.particles[i];
             data.push(m.pos.extend(m.radius).to_array());
             data.push(m.velocity.extend(m.kind as u8 as f32).to_array());
             data.push([m.age, m.age / m.life, m.seed, 0.]);
         }
-        q.write_buffer(&self.particles, 0, bytemuck::cast_slice(&data));
+        if data.is_empty() {
+            return;
+        }
+        let copy = t.heat_source.get_or_init(|| {
+            target(d, HDR, t.internal_size, wgpu::TextureUsages::COPY_DST)
+                .create_view(&Default::default())
+        });
+        if distort {
+            encoder.copy_texture_to_texture(
+                t.hdr.texture().as_image_copy(),
+                copy.texture().as_image_copy(),
+                t.hdr.texture().size(),
+            );
+        }
+        q.write_buffer(&self.particles, 0, bytemuck::cast_slice(data));
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Ballistic effects"),
             layout: &self.pass.get_bind_group_layout(0),
@@ -112,6 +152,18 @@ impl Effects {
                     binding: 2,
                     resource: Res::TextureView(&t.depth),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: Res::TextureView(&self.field),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: Res::Sampler(&self.linear),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: Res::TextureView(copy),
+                },
             ],
         });
         let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -126,4 +178,55 @@ impl Effects {
         p.set_bind_group(0, &group, &[]);
         p.draw(0..6, 0..(data.len() / 3) as u32);
     }
+}
+
+// Tileable value noise. Precompute four octaves once, then trilinearly
+// interpolate in the parcel's 3D coordinates on the device.
+fn turbulence(d: &Device, q: &Queue) -> TextureView {
+    use wgpu::util::DeviceExt;
+    const SIDE: usize = 64;
+    let mut data = Vec::with_capacity(SIDE.pow(3));
+    for i in 0..SIDE.pow(3) {
+        let mut value = 0.;
+        for (period, weight) in [(4, 0.49), (8, 0.28), (16, 0.15), (32, 0.08)] {
+            let p = glam::Vec3::new(
+                (i % SIDE) as f32,
+                ((i / SIDE) % SIDE) as f32,
+                (i / (SIDE * SIDE)) as f32,
+            ) * (period as f32 / SIDE as f32);
+            let a = p.as_uvec3();
+            let f = p.fract();
+            let t = f * f * (3. - 2. * f);
+            let mut corner = 0.;
+            for k in 0..8 {
+                let bit = glam::UVec3::new(k & 1, (k >> 1) & 1, k >> 2);
+                let index = (a + bit) % period;
+                let w = glam::Vec3::select(bit.cmpeq(glam::UVec3::ONE), t, glam::Vec3::ONE - t);
+                let h = xsource::wild::hash(0x4251 + index.z, index.x as i32, index.y as i32);
+                corner += w.x * w.y * w.z * xsource::wild::unit(h);
+            }
+            value += weight * corner;
+        }
+        data.push((255. * value) as u8);
+    }
+    d.create_texture_with_data(
+        q,
+        &wgpu::TextureDescriptor {
+            label: Some("Smoke density"),
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 64,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        &data,
+    )
+    .create_view(&Default::default())
 }

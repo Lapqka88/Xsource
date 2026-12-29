@@ -19,6 +19,7 @@ struct Uniform {
     shading: vec4u,
     lights: array<Light, 16>,
     grade: array<vec4f,3>,
+    effects:vec4f,
 }
 @group(0) @binding(0) var<uniform> frame: Uniform;
 
@@ -36,7 +37,7 @@ fn contact_occlusion(depth: texture_depth_2d, p: vec2i, max_p: vec2i, held:bool)
     // unbounded kernel produces contour lines on hills and distant crowns.
     let visibility = 1. - smoothstep(980., 2150., z);
     if visibility <= 0. {return 1.;}
-    let radius = select(clamp(0.075*z,5.,24.),2.4,held);
+    let radius = select(clamp(0.075*z,5.,24.),2.4,held)*frame.effects.z;
     let rad = clamp(radius * frame.screen.y / z, 3., 48.);
     var sum = 0.;
     let rotation = hash(vec2f(p)) * 6.283;

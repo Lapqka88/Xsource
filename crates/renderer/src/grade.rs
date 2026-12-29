@@ -19,6 +19,10 @@ pub enum Dial {
     BloomThreshold,
     Exposure,
     Bloom,
+    VolumeSteps,
+    Refraction,
+    ContactRadius,
+    AirDensity,
 }
 use Dial::*;
 
@@ -57,7 +61,7 @@ impl Control {
         }
     }
 }
-pub const CONTROLS: [Control; 14] = [
+pub const CONTROLS: [Control; 18] = [
     Control::new(Sharpness, "sharpness", "Резкость", 0., 1.5, 0.22),
     Control::new(Contrast, "contrast", "Контраст", 0.5, 1.6, 1.),
     Control::new(Saturation, "saturation", "Насыщенность", 0., 1.8, 1.),
@@ -79,6 +83,10 @@ pub const CONTROLS: [Control; 14] = [
     ),
     Control::new(Exposure, "exposure", "Экспозиция", 0.05, 10., 1.),
     Control::new(Bloom, "bloom", "Свечение", 0., 0.5, 0.12),
+    Control::new(VolumeSteps, "volume-steps", "Шаги в дыме", 4., 24., 10.),
+    Control::new(Refraction, "refraction", "Марево", 0., 2., 1.),
+    Control::new(ContactRadius, "contact-radius", "Радиус SSAO", 0.4, 2., 1.),
+    Control::new(AirDensity, "air-density", "Дымка в долине", 0.3, 2., 1.),
 ];
 impl Dial {
     pub fn info(self) -> &'static Control {
@@ -86,7 +94,7 @@ impl Dial {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ColorGrade([f32; 12]);
+pub struct ColorGrade([f32; 18]);
 impl Default for ColorGrade {
     fn default() -> Self {
         Self(std::array::from_fn(|i| CONTROLS[i].default))

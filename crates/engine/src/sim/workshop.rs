@@ -954,6 +954,28 @@ impl Trial {
         let Some((damage, range, sound)) = sim.inventory.advance(input, dt) else {
             return;
         };
+        if self.kind == "gun" || self.launcher {
+            use super::ballistics::effects::Flash;
+            let flash = if self.launcher {
+                Flash::Launcher
+            } else if double || self.pellets > 1 || self.tool == "shotgun" {
+                Flash::Scatter
+            } else if sim.inventory.active().is_some_and(|w| w.capacity <= 15) {
+                Flash::Sidearm
+            } else {
+                Flash::Rifle
+            };
+            let muzzle = if sim.third_person {
+                s.entities
+                    .iter()
+                    .find(|e| e.property("xsource_carried").is_some())
+                    .map(|e| e.pos + dir * 15.)
+            } else {
+                sim.muzzle(&sim.camera(s.camera.fov))
+            };
+            sim.ordnance
+                .muzzle(to_meters(muzzle.unwrap_or(eye + dir * 22.)), dir, flash);
+        }
         if double {
             sim.inventory.weapons[sim.inventory.selected].clip -= 1;
             sim.field_sound(s, "weapons/shotgun/shotgun_dbl_fire", None, 0.76, 1.);

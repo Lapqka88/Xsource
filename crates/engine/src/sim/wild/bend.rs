@@ -63,6 +63,9 @@ impl Brush {
     }
 }
 impl Wilderness {
+    pub(in crate::sim) fn gust_at(&mut self, p: Vec2, direction: Vec2, radius: f32, pressure: f32) {
+        self.brush.press(p, direction, radius, pressure);
+    }
     pub fn bent_plants(&self) -> usize {
         self.brush.cells.len()
     }

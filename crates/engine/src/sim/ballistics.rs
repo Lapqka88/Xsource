@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{Scene, Vec2, Vec3};
 use std::collections::BTreeSet;
-mod effects;
+pub(super) mod effects;
 mod marks;
 pub use effects::{Effect, Fire, Mote};
 pub use marks::{Decal, DecalKind, MAX_DECALS};
@@ -69,6 +69,7 @@ pub struct Ordnance {
     fronts: Vec<Front>,
     sounds: Vec<sound::Arrival>,
     seed: u32,
+    visual_seed: u32,
     cooldown: f32,
     tick: u32,
     pub impacts: u32,
@@ -117,6 +118,15 @@ impl Simulation {
             wet: false,
             workshop: false,
         });
+        self.ordnance.muzzle(
+            p + dir * 0.65 - Vec3::Z * 0.07,
+            dir,
+            match kind {
+                Payload::Tracer => effects::Flash::Rifle,
+                Payload::Shell => effects::Flash::Launcher,
+                Payload::Flare => effects::Flash::Flare,
+            },
+        );
         self.ordnance.report(s, p, sound::Cue::Launch, 0., 0.48);
         self.combat.flash(
             None,
@@ -243,6 +253,9 @@ impl Ordnance {
         r.pos += dir * d;
         r.travel += d;
         self.streak(start, r.pos, r.kind, r.wet);
+        if !r.wet {
+            self.wake(sim, start, r.pos, r.damage);
+        }
         if r.workshop
             && (entered || hit.is_some())
             && let Some(trial) = &mut sim.trial
@@ -329,7 +342,11 @@ impl Ordnance {
         if r.kind == Payload::Flare && !sim.structures.is_member(hit.entity) {
             self.ignite(sim, p, 1.);
         }
-        self.hit_debris(p, n, hard, r.wet);
+        let moisture = sim.wilderness.as_ref().map_or(0., |w| {
+            let ground = w.surface(p.truncate());
+            (w.air.rain() * 0.7 + w.wet * 0.5 + if field { ground.wet * 0.65 } else { 0. }).min(1.)
+        });
+        self.hit_debris(p, n, hard, r.wet, r.damage, moisture);
         if !r.workshop || self.tick.is_multiple_of(3) {
             let t = to_meters(sim.player_pos).distance(p) / 340.;
             self.report(s, p, sound::Cue::Tap, t, 0.24);
@@ -351,12 +368,17 @@ impl Ordnance {
         let power = (damage / 150.).clamp(0.18, 1.52);
         let mut wet = false;
         let mut dust = 1.;
+        let mut ground = false;
         self.detonations += 1;
         let seed = self.rand() * std::f32::consts::TAU;
         if let Some(w) = &mut sim.wilderness {
             let a = w.surface(p.truncate());
             wet = a.depth() > 0.01 && p.z <= a.water + 0.07;
-            dust = (1. - a.wet * 0.84).clamp(0.12, 1.);
+            dust = (1. - a.wet * 0.84 - w.air.rain() * 0.63).clamp(0.05, 1.);
+            ground = (p.z - a.h).abs() < 1.45;
+            if ground {
+                w.gust_at(p.truncate(), Vec2::ZERO, 2.6 * power.sqrt(), 1.6);
+            }
             if a.depth() > 0.005 && p.z < a.water + 1.6 {
                 w.strike_water(p.truncate(), 1.75, Vec2::ZERO, 72. * power);
                 if let Some(b) = w.shore.as_mut().filter(|b| b.contains(p.truncate())) {
@@ -376,7 +398,14 @@ impl Ordnance {
         if wet {
             self.splash(p, power.sqrt() * 1.75);
         } else {
-            self.fireball(p, power.sqrt(), dust);
+            let shape = if !ground {
+                effects::Burst::Air
+            } else if damage < 95. {
+                effects::Burst::Charge
+            } else {
+                effects::Burst::Ground
+            };
+            self.fireball(p, power.sqrt(), dust, shape);
             self.ignite(sim, p, power.min(1.));
             if let Some(w) = &mut sim.wilderness
                 && (w.surface(p.truncate()).h - p.z).abs() < 1.6
