@@ -39,6 +39,10 @@ cargo run --release --locked --bin xsource
 
 ### [Sandbox 1.5](docs/devlog/24-sandbox.md)
 
+Запустите `cargo run --release --locked --bin xsource-player -- --defaults --sandbox --seed 731 --span 1024 --start forest`. Для опыта с разрушаемым щитом укажите `--start meadow --range shell` вместо старта в лесу. Обновление добавляет ольху и осину, пни, валежник и грибы. Дым и огонь учитывают ветер, дождь и воду. Анимации импортированного оружия идут по времени исходных клипов. В [графике](docs/graphics.md#свет-и-дым-в-sandbox-15) регулируются плотность дымки, радиус SSAO, марево и шаги интегрирования дыма.
+
+[Сравнение 1.4.1 и 1.5](docs/devlog/24-sandbox.md#сравнение-с-141) · [Проверка сборки](docs/testing.md#sandbox-15) · [Известные ограничения](docs/simulation/known_issues.md#sandbox-15)
+
 Для измерения частоты кадров добавьте к запуску Player `--uncapped --fps-bench 360`. В меню видео можно включить вертикальную синхронизацию до конца сеанса.
 
 ### Sandbox 1.4
