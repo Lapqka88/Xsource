@@ -24,6 +24,10 @@ pub(super) fn pack(bank: &Path, forest: &Path, output: &Path) -> Result<()> {
         ("dry_river_pebbles", 4, false),
         ("grass_path_3", 4, false),
         ("sign", 4, false),
+        ("pine_tree_01_twig", 4, true),
+        ("shrub_03", 4, true),
+        ("moss_01", 4, true),
+        ("mud_forest", 4, false),
     ] {
         let path = output.join(format!("{name}.xhd"));
         if path.is_file() {

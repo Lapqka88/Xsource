@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     $rows = Get-Content -LiteralPath "$PSScriptRoot/polygon.sha256"
-    if ($rows.Count -ne 55) { throw 'Неполный список материалов полигона' }
+    if ($rows.Count -ne 75) { throw 'Неполный список материалов полигона' }
     foreach ($row in $rows) {
         if ($row -cnotmatch '^([a-f0-9]{64})  ((?:Textures|Models|HDRIs)/(?:jpg|hdr|gltf)/[48]k/(?:[a-z0-9_]+/)?([a-z0-9_]+\.(?:jpg|gltf|bin|hdr)))$') {
             throw 'Недопустимый путь материала'
@@ -29,7 +29,7 @@ try {
             throw "Локальный файл $name отличается от контрольной суммы. Он сохранён без изменений."
         }
     }
-    Write-Output 'Полигон · проверены 55 исходных файлов'
+    Write-Output 'Полигон · проверены 75 исходных файлов'
 } finally {
     Pop-Location
 }

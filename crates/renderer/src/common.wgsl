@@ -63,7 +63,27 @@ fn contact_occlusion(depth: texture_depth_2d, p: vec2i, max_p: vec2i, held:bool)
         let span=max(0.02,radius*0.058);
         sum += horizon * (v/(v+span)*(1.-smoothstep(0.18*radius,falloff,v)) + r/(r+span)*(1.-smoothstep(0.18*radius,falloff,r)));
     }
-    return 1. - visibility * min(0.88,frame.grade[1].w*min(0.55, sum / 19.));
+    var occlusion=frame.grade[1].w*min(0.55,sum/19.);
+    if frame.sky_rects[0].z>0.5 && !held && frame.flags.y!=0u {
+        // Trace a short segment toward the sun in the resolved depth field.
+        // Thickness rejection prevents unrelated silhouettes leaking across it.
+        let uv=(vec2f(p)+0.5)/vec2f(max_p+1);
+        let clip=vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),textureLoad(depth,p,0),1.);
+        let wp=frame.inv_vp*clip;
+        let endpoint=frame.vp_unjittered*vec4f(wp.xyz/wp.w+frame.sun.xyz*min(11.,z*0.057),1.);
+        let offset=(endpoint.xy/endpoint.w-clip.xy)*vec2f(0.5,-0.5)*vec2f(max_p);
+        var blocker=0.;
+        for(var j=1;j<=7;j++){
+            let t=f32(j)/7.;
+            let at=p+vec2i(round(t*offset));
+            if any(at<vec2i(0)) || any(at>max_p) {break;}
+            let delta=mix(z,endpoint.w,t)-ao_depth(depth,at,max_p);
+            let bias=0.063+z*0.0016;
+            blocker=max(blocker,smoothstep(bias,2.*bias,delta)*(1.-smoothstep(2.6,6.,delta))*(1.-t*0.64));
+        }
+        occlusion+=blocker*0.27;
+    }
+    return 1. - visibility * min(0.88,occlusion);
 }
 
 fn hash(p: vec2f) -> f32 {
@@ -98,7 +118,21 @@ fn sky(rd: vec3f, sky_faces: texture_2d_array<f32>, sky_filter: sampler) -> vec3
         }
         let dims = frame.sky_rects[face].xy;
         let st = (0.5 + (uv * 0.5 + 0.5) * (dims - 1.)) / vec2f(textureDimensions(sky_faces));
-        return textureSampleLevel(sky_faces, sky_filter, st, i32(face), 0.).rgb * 1.32;
+        let upper=textureSampleLevel(sky_faces,sky_filter,st,i32(face),0.).rgb*1.32;
+        if frame.sky_rects[0].z<0.5 {return upper;}
+        // Two moving decks below the high photographed sky. Project in
+        // world space so the seams and reflections move with the clouds.
+        let eye=frame.eye.xy*0.0254;
+        let run=rd.xy/max(0.075,rd.z+0.063);
+        let flow=vec2f(-4.3,1.9)*frame.eye.w;
+        let p=(eye+flow+run*360.)/338.;
+        let q=(eye+flow*0.65+run*1240.)/715.;
+        let humidity=noise(p+noise(p*2.7)*0.27)*0.61+noise(p*3.3)*0.22+noise(p*8.6)*0.12+noise(p*18.)*0.05;
+        let thickness=smoothstep(0.29,0.76,humidity);
+        let cover=thickness*smoothstep(0.01,0.19,rd.z);
+        let mid=mix(upper,vec3f(0.38,0.41,0.47),0.24*smoothstep(0.24,0.88,noise(q)));
+        let low=mix(vec3f(0.36,0.40,0.44),vec3f(0.041,0.054,0.079),thickness);
+        return mix(mid,low,cover*0.71)+vec3f(0.026,0.03,0.039)*(1.-smoothstep(0.01,0.32,rd.z));
     }
     let z = max(rd.z, 0.);
     let h = pow(z, 0.5);
@@ -114,6 +148,10 @@ fn distance_fog(c: vec3f, d: f32) -> vec3f {
     var t = 1. - exp(-d * frame.screen.z);
     if frame.fog_range.z > 0. {
         t = clamp((d - frame.fog_range.x) / max(frame.fog_range.y - frame.fog_range.x, 0.1), 0., frame.fog_color.a);
+    }
+    if frame.sky_rects[0].z>0.5 {
+        let veil=1.-exp(-t*1.29);
+        return mix(c,frame.fog_color.rgb*vec3f(0.96,1.,1.05),veil);
     }
     return mix(c, frame.fog_color.rgb, t);
 }
@@ -153,6 +191,11 @@ fn display_rgb(linear:vec3f,uv:vec2f,edge:bool,px:vec2f)->vec4f{
         let x=c*white*frame.screen.w*(0.81*vig);
         c=clamp(x*(2.51*x+0.03)/(x*(2.43*x+0.59)+0.14),vec3f(0.),vec3f(1.));
         let luma=dot(c,vec3f(0.2126,0.7152,0.0722));
+        if frame.sky_rects[0].z>0.5 {
+            let cool=1.-smoothstep(0.008,0.28,luma);
+            c=mix(vec3f(luma),c,0.84)*mix(vec3f(1.02,1.01,0.994),vec3f(0.96,0.99,1.04),cool);
+            c+=vec3f(0.00155,0.0017,0.002)*cool;
+        }
         let stops=d.x*(1.-smoothstep(0.04,0.52,luma))+d.y*smoothstep(0.26,0.93,luma);
         c*=exp2(stops*0.75);
         c=0.2*pow(max(c*5.,vec3f(0.)),vec3f(a.y));

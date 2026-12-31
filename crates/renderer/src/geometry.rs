@@ -224,6 +224,37 @@ pub(super) fn visible(p: &[Vec4; 6], c: Vec3, extent: Vec3) -> bool {
         .all(|a| a.dot(c.extend(1.)) + a.truncate().abs().dot(extent) >= 0.)
 }
 
+// A dash explicitly drops a non-solid decoration. A bad or missing
+// index must never hide an actual surface or address a different rig.
+fn detail_mesh(
+    lods: &str,
+    metres: f32,
+    id: usize,
+    base: usize,
+    solid: bool,
+    valid: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let stagger = 0.92 + 0.013 * (id % 13) as f32;
+    let tier = usize::from(metres > 23. * stagger) + usize::from(metres > 78. * stagger);
+    match lods.split_ascii_whitespace().nth(tier) {
+        Some("-") if !solid => None,
+        Some(value) => Some(value.parse().ok().filter(|&j| valid(j)).unwrap_or(base)),
+        None => Some(base),
+    }
+}
+
+#[test]
+fn detail_levels_preserve_fallback_and_solid_geometry() {
+    let select = |s: &str, d, solid| detail_mesh(s, d, 6, 3, solid, |j| j < 8);
+    assert_eq!(select("4 5 6", 2., true), Some(4));
+    assert_eq!(select("4 5 6", 48., true), Some(5));
+    assert_eq!(select("4 5 6", 94., true), Some(6));
+    assert_eq!(select("4 5 -", 94., false), None);
+    for bad in ["4 5 -", "4 5 8", "4 5", "", "4 5 x"] {
+        assert_eq!(select(bad, 98., true), Some(3));
+    }
+}
+
 impl Geometry {
     pub fn new(d: &Device, q: &Queue, s: &Scene, rt_enabled: bool) -> Result<Self> {
         const _: () = assert!(size_of::<Vertex>() == 48);
@@ -657,6 +688,21 @@ impl Geometry {
                 world
             } else {
                 self.prev_models.insert(id, world).unwrap_or(world)
+            };
+            // The collision and ray structures retain the authored mesh.
+            let i = if s.surface_bank.is_some()
+                && let Some(lods) = e.property("xsource_lod")
+                && s.meshes[i].skeleton.is_none()
+            {
+                let metres = frame.eye.distance(world.w_axis.truncate()) * 0.0254;
+                let Some(level) = detail_mesh(lods, metres, id, i, e.solid, |j| {
+                    s.meshes.get(j).is_some_and(|m| m.skeleton.is_none())
+                }) else {
+                    continue;
+                };
+                level
+            } else {
+                i
             };
             let b = s.meshes[i].bounds.transformed(world);
             let c = b.center();

@@ -8,6 +8,7 @@ use xsource::{
     sim::units::to_hammer,
 };
 mod audio;
+mod detail;
 mod landscape;
 mod station;
 mod woodland;
@@ -29,27 +30,39 @@ const BLACK: u32 = 13;
 const PAINT: u32 = 14;
 const GLASS: u32 = 15;
 const WIRE: u32 = 16;
+const NEEDLES: u32 = 17;
+const SCRUB: u32 = 18;
+const MOSS: u32 = 19;
+const MUD: u32 = 20;
+const GRAVEL: u32 = 21;
+const PIN: u32 = 22;
 
 fn surfaces() -> Vec<Material> {
     let mut list = Vec::new();
     for (name, tint, style, rough, metal) in [
-        ("asphalt_02", 0xc8bbb4, 41, 0.64, 0.),
-        ("rusty_metal_sheet", 0xab8a75, 43, 0.65, 0.42),
-        ("cracked_concrete_wall", 0xe0dedc, 42, 0.9, 0.),
+        ("asphalt_02", 0xd1c4ba, 41, 0.64, 0.),
+        ("rusty_metal_sheet", 0xc3b7ad, 43, 0.65, 0.42),
+        ("cracked_concrete_wall", 0xbdbfbd, 42, 0.9, 0.),
         ("pine_bark", 0xb7b2ac, 44, 0.84, 0.),
-        ("fir_tree_01_twig", 0xbab5b0, 45, 0.75, 0.44),
-        ("grass_medium_01", 0xe3d1bb, 46, 0.81, 0.24),
+        ("fir_tree_01_twig", 0xc1bba4, 45, 0.75, 0.44),
+        ("grass_medium_01", 0xdec7ae, 46, 0.81, 0.24),
         ("nettle_plant", 0xc6ba83, 46, 0.79, 0.21),
         ("weed_plant_02", 0xdfb57b, 46, 0.85, 0.31),
-        ("forest_ground_04", 0x989d99, 40, 0.9, 0.),
-        ("rock_surface", 0x857a74, 48, 0.91, 0.),
-        ("dry_river_pebbles", 0x8c8480, 40, 0.88, 0.),
-        ("grass_path_3", 0xa2a89a, 40, 0.9, 0.),
-        ("sign", 0xd8cbbc, 43, 0.55, 0.07),
+        ("forest_ground_04", 0xada18d, 40, 0.9, 0.),
+        ("rock_surface", 0xb2aba4, 48, 0.91, 0.),
+        ("dry_river_pebbles", 0xc0ad9b, 40, 0.88, 0.),
+        ("grass_path_3", 0xb8a791, 40, 0.9, 0.),
+        ("sign", 0xd3cace, 49, 0.55, 0.07),
         ("Графит", 0x171719, 0, 0.88, 0.),
         ("Эмаль", 0x72695e, 0, 0.52, 0.16),
-        ("Закопчённое стекло", 0x13181b, 0, 0.21, 0.06),
-        ("Колючая проволока", 0x3e3029, 0, 0.58, 0.6),
+        ("Закопчённое стекло", 0x242829, 0, 0.21, 0.06),
+        ("Колючая проволока", 0x51483e, 0, 0.58, 0.6),
+        ("pine_tree_01_twig", 0xe4ddca, 45, 0.72, 0.32),
+        ("shrub_03", 0xced0ad, 46, 0.71, 0.31),
+        ("moss_01", 0xe0d4b8, 46, 0.82, 0.42),
+        ("mud_forest", 0xdac6af, 47, 0.76, 0.),
+        ("Каменная крошка", 0x635c51, 0, 0.86, 0.),
+        ("Хвоинки", 0x39402a, 0, 0.79, 0.),
     ] {
         let mut m = Material::new(name, tint);
         if style != 0 {
@@ -60,7 +73,7 @@ fn surfaces() -> Vec<Material> {
         m.metal = metal;
         if style == 45 || style == 46 {
             m.alpha_test = true;
-            m.detail.alpha_reference = Some(if style == 45 { 0.24 } else { 0.33 });
+            m.detail.alpha_reference = Some(if style == 45 { 0.147 } else { 0.39 });
         }
         list.push(m);
     }
@@ -88,7 +101,7 @@ struct Model(Mesh);
 impl Model {
     fn vert(&mut self, p: Vec3, n: Vec3, uv: Vec2, mat: u32) {
         let mut vertex = Vertex::new(to_hammer(p), n, uv, mat);
-        if matches!(mat, GRASS | NETTLE | WEED) {
+        if matches!(mat, GRASS | NETTLE | WEED | SCRUB) {
             vertex.lm.y = -1. - p.z.clamp(0., 1.).powi(2);
             vertex.lm.x = -2.;
         }
@@ -182,11 +195,11 @@ fn main() -> Result<()> {
     let mut s = Scene::new("Полигон • Пост 17");
     s.materials = surfaces();
     s.sun = vec3(0.65, -0.28, 0.64).normalize();
-    s.sunlight = 0.33;
+    s.sunlight = 0.47;
     s.haze = 0.000039;
     s.environment.skybox = Some(landscape::clouds(Path::new(&args[1]))?);
     s.environment.fog = Some(xsource::Fog {
-        color: vec3(0.35, 0.37, 0.40),
+        color: vec3(0.425, 0.433, 0.45),
         start: to_hammer(4.),
         end: to_hammer(760.),
         density: 0.91,
@@ -237,7 +250,7 @@ fn main() -> Result<()> {
             fov: 52.,
             walk_speed: 72.,
             sprint_speed: 168.,
-            exposure: 0.94,
+            exposure: 0.98,
             ..Default::default()
         },
     }
@@ -250,19 +263,49 @@ fn walk(root: &Path, views: Option<&Path>) -> Result<()> {
     use xsource::sim::{FIXED_STEP, PlayerInput, Simulation, units::to_meters};
     let (project, dir) = Project::load(root)?;
     let mut scene = Scene::load(&project.level_path(&dir, &project.levels[0].scene_file)?)?;
+    for (i, m) in scene.meshes.iter().enumerate() {
+        ensure!(
+            !m.indices.is_empty()
+                && m.indices.len().is_multiple_of(3)
+                && m.indices.iter().all(|&j| (j as usize) < m.vertices.len()),
+            "Неверные грани меша {i}"
+        );
+        ensure!(
+            m.vertices.iter().all(|v| v.pos.is_finite()
+                && v.normal.is_finite()
+                && v.normal.length_squared() > 0.01
+                && v.uv.is_finite()
+                && (v.material as usize) < scene.materials.len()),
+            "Ошибка координат или материала меша {i}"
+        );
+    }
+    for e in &scene.entities {
+        if let Some(value) = e.property("xsource_lod") {
+            ensure!(
+                value.split_ascii_whitespace().count() == 3
+                    && value
+                        .split_ascii_whitespace()
+                        .all(|v| (v == "-" && !e.solid)
+                            || v.parse::<usize>().is_ok_and(|j| j < scene.meshes.len())),
+                "Неверные уровни детализации {}",
+                e.name
+            );
+        }
+    }
     let mut sim = Simulation::start_with_settings(&scene, &project.settings);
     let mut last = 0;
     let mut footsteps = [false; 4];
+    let mut near_gate = false;
     for (index, target) in [
         vec2(4., -0.8),
         vec2(15., -1.6),
         vec2(29., -5.),
         vec2(42., -6.2),
-        vec2(44., 5.6),
-        vec2(48., 5.6),
-        vec2(43., 5.6),
+        vec2(44.37, 3.07),
+        vec2(47.63, 5.39),
+        vec2(43.55, 2.49),
         vec2(43., -7.),
-        vec2(62., -10.),
+        vec2(68., -10.),
         vec2(105., -17.),
         vec2(147., -23.),
         vec2(197., -31.),
@@ -275,33 +318,27 @@ fn walk(root: &Path, views: Option<&Path>) -> Result<()> {
         for _ in 0..1100 {
             let p = to_meters(sim.player_pos);
             let delta = target - p.truncate();
+            if index == 0
+                && !near_gate
+                && p.x >= 1.55
+                && let Some(dir) = views
+            {
+                save_view(&scene, dir, "gate-close", sim.player_pos, 47., 13.)?;
+                near_gate = true;
+            }
             if delta.length() < 0.20 {
                 eprintln!("Точка {index} · {p:.2} м · шаг {last}");
                 if let Some(dir) = views {
                     let view = match index {
-                        2 => Some((31., -1.)),
-                        5 => Some((-154., 1.)),
-                        8 => Some((-146., -4.)),
+                        2 => Some((29., -1.)),
+                        5 => Some((-145., 1.)),
+                        8 => Some((-142., -26.)),
                         11 => Some((-9., 7.)),
                         12 => Some((-8., 16.)),
                         _ => None,
                     };
                     if let Some((yaw, pitch)) = view {
-                        let mut copy = scene.clone();
-                        // Camera probes share the original bank in the capture harness.
-                        copy.surface_bank = None;
-                        let spawn = copy
-                            .entities
-                            .iter_mut()
-                            .find(|e| e.kind == Kind::Spawn)
-                            .context("Нет старта")?;
-                        spawn.angles = vec3(pitch, yaw, 0.);
-                        spawn.pos = sim.player_pos + Vec3::Z;
-                        copy.camera.pos = spawn.pos + Vec3::Z * 64.;
-                        copy.camera.yaw = yaw;
-                        copy.camera.pitch = pitch;
-                        fs::create_dir_all(dir)?;
-                        copy.save(&dir.join(format!("view{index}.xscene")))?;
+                        save_view(&scene, dir, &index.to_string(), sim.player_pos, yaw, pitch)?;
                     }
                 }
                 done = true;
@@ -359,5 +396,31 @@ fn walk(root: &Path, views: Option<&Path>) -> Result<()> {
         "Голоса за время прохода · {} · все четыре варианта шага и два зацикленных источника",
         sim.audio.played_count
     );
+    Ok(())
+}
+
+fn save_view(
+    scene: &Scene,
+    dir: &Path,
+    name: &str,
+    feet: Vec3,
+    yaw: f32,
+    pitch: f32,
+) -> Result<()> {
+    let mut copy = scene.clone();
+    // Camera probes share the original bank in the capture harness.
+    copy.surface_bank = None;
+    let spawn = copy
+        .entities
+        .iter_mut()
+        .find(|e| e.kind == Kind::Spawn)
+        .context("Нет старта")?;
+    spawn.angles = vec3(pitch, yaw, 0.);
+    spawn.pos = feet + Vec3::Z;
+    copy.camera.pos = spawn.pos + Vec3::Z * 64.;
+    copy.camera.yaw = yaw;
+    copy.camera.pitch = pitch;
+    fs::create_dir_all(dir)?;
+    copy.save(&dir.join(format!("view{name}.xscene")))?;
     Ok(())
 }

@@ -82,7 +82,7 @@ Esc — пауза и настройки. Для захвата мыши щёл�
 Исходные материалы Poly Haven, CC0. Адреса и состав приведены в notices\Материалы.txt.
 "@ | Set-Content -LiteralPath "$project/Прочти меня.txt" -Encoding utf8BOM
     $ids = @('overcast_soil_puresky','asphalt_02','cracked_concrete_wall','rusty_metal_sheet',
-        'pine_bark','fir_tree_01','grass_medium_01','nettle_plant','weed_plant_02',
+        'pine_bark','fir_tree_01','pine_tree_01','shrub_03','moss_01','mud_forest','grass_medium_01','nettle_plant','weed_plant_02',
         'forest_ground_04','rock_surface','dry_river_pebbles','grass_path_3')
     $ids | ForEach-Object { "https://polyhaven.com/a/$_" } | Set-Content -LiteralPath "$notices/Материалы.txt" -Encoding utf8BOM
     Write-Output $project

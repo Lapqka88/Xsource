@@ -32,6 +32,7 @@ use xsource::{Camera, Kind, Scene, sim::Simulation};
 #[derive(Clone, Copy)]
 struct RenderScene<'a> {
     scene: &'a Scene,
+    eye: Vec3,
     simulation: Option<&'a Simulation>,
     coast: bool,
 }
@@ -976,6 +977,7 @@ impl Renderer {
         }
         let frame = RenderScene {
             scene: s,
+            eye: camera.pos,
             simulation,
             coast: self.scene.as_ref().is_some_and(|s| s.coast.is_some()),
         };
@@ -1171,6 +1173,16 @@ impl Renderer {
                 o.dial(Dial::AirDensity),
             ],
         };
+        // The sky rect uses xy for dimensions. z opts a standalone
+        // woodland level into low cloud motion and atmospheric scattering.
+        if s.surface_bank.is_some() {
+            u.sky_rects[0][2] = 1.;
+            u.sky_rects[0][3] = s
+                .materials
+                .iter()
+                .position(|m| m.style == 47 && m.surface_id().is_some())
+                .map_or(0., |i| (i + 1) as f32);
+        }
         let mut slots = u.lights.iter_mut();
         if let Some(sim) = frame.simulation {
             for (p, r, tint) in ordnance::lights(sim) {

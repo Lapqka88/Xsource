@@ -278,6 +278,21 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
     return scalar * (weighted+0.0001) / (mean+0.0001);
 }
 
+fn road_grain(p:vec2f) -> f32 {
+    return noise(p*19.)*0.7+noise(p*53.)*0.3;
+}
+fn water_level(p:vec2f,grain:f32) -> f32 {
+    let basin=noise(p*vec2f(0.82,0.59)+9.)*0.65+noise(p*2.7)*0.24+noise(p*11.5)*0.08+noise(p*44.)*0.03;
+    return basin+0.083*grain+0.041*noise(p*0.51+23.)-0.017;
+}
+fn submerged(i:Varyings) -> bool {
+    if frame.sky_rects[0].z>0.5 && i.lm.x< -5.5 {
+        let p=i.pos.xy*0.0254+vec2f(2.42,-0.17);
+        return water_level(p,road_grain(p))>0.766;
+    }
+    return false;
+}
+
 @fragment fn fs_depth(i: Varyings) {
     let m=surfaces[i.mat];
     let scale=m.rect.zw/vec2f(textureDimensions(atlas));
@@ -285,11 +300,32 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
     let uy=dpdy(i.uv);
     let dx=ux*scale;
     let dy=uy*scale;
-    if m.detail.y!=0u {discard;}
+    if m.detail.y!=0u || submerged(i) {discard;}
     if m.flags.y!=0u && m.flags.w!=0u {
         let st=(m.rect.xy+tile_uv(m,i.uv,ux,uy)*m.rect.zw)/vec2f(textureDimensions(atlas));
         if textureSampleGrad(atlas,linear_sampler,st,i32(m.flags.z),dx,dy).a<m.physical.z {discard;}
     }
+}
+
+// Warped cell borders break asphalt into irregular plates. Keep only a
+// subset of the edges so the fracture network never forms regular tiles.
+fn fracture(uv:vec2f, foot:f32) -> f32 {
+    let c=floor(uv);
+    let at=fract(uv);
+    var a=8.;
+    var b=8.;
+    for(var j=-1;j<2;j++){
+        for(var i=-1;i<2;i++){
+            let o=vec2f(f32(i),f32(j));
+            let jitter=vec2f(hash(c+o),hash(c+o+37.8));
+            let p=o+0.07+0.86*jitter-at;
+            let r=dot(p,p);
+            b=min(b,max(a,r));
+            a=min(a,r);
+        }
+    }
+    let spread=0.005+foot;
+    return (1.-smoothstep(0.,spread*1.65,sqrt(b)-sqrt(a)))*min(1.,0.019/spread);
 }
 
 @fragment fn fs(i: Varyings) -> WorldOut {
@@ -310,7 +346,7 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
     let dy = dpdy(i.uv) * m.rect.zw / size;
     let foot = max(fwidth(i.coord), vec2f(0.01));
     let ground_foot = fwidth(i.pos.xy / 32.);
-    if m.detail.y != 0u { discard; }
+    if m.detail.y != 0u || submerged(i) { discard; }
     var albedo = pow(max(m.color_emission.xyz * i.tint.xyz, vec3f(0.)), vec3f(2.2));
     var alpha = 1.;
     if m.flags.w != 0u {
@@ -348,12 +384,18 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
     }
     let hd=m.flags.w==2u;
     var puddle=0.;
+    var corrosion=0.;
+    var film=0.;
     let wp=i.pos*0.0254;
     if hd && m.flags.x==46u {
         // Senescent grasses retain fine variation in blade luminance.
-        let dry=0.48+0.39*smoothstep(0.24,0.68,noise(wp.xy*0.49));
+        let dry=0.43+0.54*smoothstep(0.21,0.61,noise(wp.xy*0.49));
         let y=dot(albedo,vec3f(0.27,0.60,0.13));
-        albedo=mix(albedo,y*vec3f(1.11,0.893,0.61),dry)*1.34;
+        albedo=mix(albedo,y*vec3f(1.14,0.87,0.55),dry)*1.61;
+    }
+    if hd && m.flags.x==45u {
+        let luma=dot(albedo,vec3f(0.24,0.67,0.09));
+        albedo=mix(albedo,luma*vec3f(1.,0.98,0.72),0.38)*1.23;
     }
     if hd && m.flags.x==40u {
         // Break up periodic features on extended ground planes with a
@@ -367,23 +409,68 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
         let value=dot(albedo,vec3f(0.27,0.63,0.10));
         albedo=mix(albedo,value*vec3f(1.0,1.03,0.81),0.56)*(0.71+variation*0.5);
     }
+    if hd && m.flags.x==47u {
+        albedo*=vec3f(0.81,0.83,0.81)*(0.52+noise(wp.xy*0.71));
+        film=0.54*smoothstep(0.2,0.9,noise(wp.xy*2.7));
+    }
     if hd && m.flags.x==48u {
         let stratum=noise(vec2f(wp.z*2.8,wp.x*0.04+wp.y*0.02));
-        albedo*=0.53+0.8*stratum+0.79*noise(wp.xy*0.22)+0.42*noise(wp.xy*2.2);
+        let rock=dot(albedo,vec3f(0.31,0.54,0.15));
+        albedo=mix(albedo,rock*vec3f(1.05,0.96,0.87),0.59)*(0.53+0.8*stratum+0.79*noise(wp.xy*0.22)+0.42*noise(wp.xy*2.2));
+        if i.lm.x< -2.5 {
+            // Leached mineral band on the rim, washed out by granular runoff.
+            let height=-i.lm.y-1.;
+            let grit=noise(wp.xy*0.52)*0.82+noise(wp.xy*3.1)*0.18;
+            let band=smoothstep(0.24,0.75,height+0.19*grit);
+            let seam=noise(vec2f(wp.z*1.1+grit,wp.x*0.26+wp.y*0.06));
+            let ash=mix(vec3f(0.31,0.29,0.28),vec3f(1.44,1.27,1.15),band*(0.36+grit));
+            albedo*=ash*(0.73+seam*0.62);
+        }
     }
     if hd && m.flags.x==41u {
-        let p=wp.xy+vec2f(2.42,-0.36);
-        let pooled=noise(p*vec2f(0.82,0.59)+9.)*0.65+noise(p*2.7)*0.24+noise(p*11.5)*0.08+noise(p*44.)*0.03;
-        let worn=0.93+noise(p*0.3)*0.12;
-        puddle=smoothstep(0.63,0.655,pooled+0.035*noise(p*0.51+23.));
-        let waterfilm=smoothstep(0.29,0.67,pooled);
-        albedo*=worn*(1.-0.51*waterfilm);
-        n=normalize(mix(n,vec3f(0.,0.,1.),puddle*0.996));
+        let p=wp.xy+vec2f(2.42,-0.17);
+        let shoulder=max(0.,-i.lm.y-1.);
+        let roadfoot=max(length(dp_x),length(dp_y))*0.0254;
+        let grain=road_grain(p);
+        let warp=vec2f(noise(p*3.81),noise(p*4.29+12.))*0.18+grain*0.09;
+        let wash=noise(p*1.15)*0.72+grain*0.28;
+        let mask=smoothstep(0.16,0.77,wash);
+        let fissure=fracture((p+warp)*0.94,roadfoot)*mask
+             +fracture((p+warp*0.71)*3.2,roadfoot*3.2)*smoothstep(0.44,0.86,wash)*0.84;
+        let dirt=1.-smoothstep(-0.2,0.27,shoulder-0.64*wash+0.02);
+        let mud_id=frame.sky_rects[0].w;
+        let irregularity=noise(p*0.44)*0.6+noise(p*2.8+3.)*0.4;
+        albedo*=mix(vec3f(0.82,0.78,0.74),vec3f(1.31,1.29,1.29),irregularity);
+        if mud_id>0. && dirt+fissure>0.015 {
+            let soil=surfaces[u32(mud_id)-1u];
+            let u=tile_uv(soil,i.uv*3.8,duv_x*3.8,duv_y*3.8);
+            let texel=textureSampleGrad(atlas,linear_sampler,(soil.rect.xy+u*soil.rect.zw)/size,i32(soil.flags.z),dx*1.9,dy*1.9);
+            let clay=texel.rgb*vec3f(0.54,0.45,0.36);
+            albedo=mix(albedo,clay,clamp(dirt+fissure*0.45,0.,1.));
+            if has_normal && dirt>0.05 {
+                let nm=surface_normal(soil,normal_sample(soil,i.uv*3.8,duv_x*3.8,duv_y*3.8).xyz);
+                n=normalize(mix(n,perturb(geometric,dp_x,dp_y,duv_x,duv_y,nm),dirt));
+            }
+        }
+        let depress=water_level(p,grain)-0.115*dirt;
+        puddle=smoothstep(0.758,0.773,depress);
+        film=smoothstep(0.36,0.74,depress);
+        albedo*=(1.-0.49*film)*(1.-0.79*min(1.,fissure));
+        let waves=vec2f(sin(dot(wp.xy,vec2f(11.,19.))+frame.eye.w*1.4),sin(p.y*38.+p.x*15.-frame.eye.w));
+        n=normalize(mix(n,vec3f(waves*0.0031,1.),puddle*0.996));
     }
     if hd && m.flags.x==42u {
         let wall=vec2f(wp.x+wp.y,-wp.z);
         let runoff=noise(wall*vec2f(3.2,0.34))*0.63+noise(wall*vec2f(18.,0.87))*0.37;
         albedo*=mix(vec3f(0.4,0.31,0.22),vec3f(1.),smoothstep(0.16,0.55,runoff));
+    }
+    if hd && m.flags.x==43u {
+        let steel_uv=vec2f(wp.x*0.73+wp.y,wp.z+wp.x*0.44);
+        let grain=noise(steel_uv*89.7);
+        let oxid=noise(steel_uv*7.3)*0.49+grain*0.35+noise(steel_uv*214.)*0.16;
+        corrosion=smoothstep(0.48,0.76,oxid);
+        let iron=mix(vec3f(0.69,0.77,0.86),vec3f(1.44,0.93,0.68),corrosion);
+        albedo=albedo*iron*(0.58+0.72*grain)+vec3f(0.019,0.013,0.008)*corrosion*m.physical.y;
     }
     let ray_origin = i.pos + geometric * clamp(0.18+length(i.pos-frame.eye.xyz)*0.00014,0.18,0.95);
     let nl = max(dot(n, l), 0.);
@@ -391,9 +478,9 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
     let nh = max(dot(n, h), 0.);
     let vh = max(dot(v, h), 0.);
     let base_rough=select(m.physical.x,alpha,phong);
-    let rough = mix(clamp(select(base_rough,m.physical.x*0.4+alpha*0.6,hd && !leaf),0.13,1.),0.07,puddle);
+    let rough = mix(clamp(select(base_rough,m.physical.x*0.4+alpha*0.6,hd && !leaf)-film*0.21+corrosion*0.18,0.16,1.),0.058,puddle);
     let reflect_mask = select(1., 1. - alpha, m.detail.w != 0u);
-    let metallic = select(m.physical.y,0.,leaf);
+    let metallic = select(m.physical.y*(1.-corrosion*0.94),0.,leaf);
     let a = rough * rough;
     let d = nh * nh * (a * a - 1.) + 1.;
     let dist = a * a / (3.14159 * d * d + 0.00001);
@@ -447,7 +534,7 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
         let traced=select(mix(ambient,gi * 0.5,0.72),gi*0.5,frame.rt_flags.z==2u);
         // Keep the low-frequency overcast irradiance as a stable baseline.
         // Bound stochastic residuals on high-frequency scanned surfaces.
-        ambient=select(traced,ambient*0.67+min(traced,ambient*1.6)*0.82,hd);
+        ambient=select(traced,ambient*0.61+min(traced,ambient*1.7)*0.91,hd);
     }
 
     let refl = reflect(-v, n);
@@ -470,7 +557,7 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
     var irradiance = direct + ambient;
     if leaf {
         let scatter=leaf_diffusion(m,i.uv,duv_x,duv_y,n,v,l,alpha);
-        let open=shadow_map_sample(i.pos,n);
+        let open=select(shadow_map_sample(i.pos,n),sun_vis,nl>0.);
         irradiance=ambient*(0.62+open*0.34)+direct*0.72+scatter*(ambient*0.64+frame.sun.w*open);
     }
     let fresnel = f0 + (1. - f0) * pow(1. - nv, 5.);
@@ -526,7 +613,7 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
     if m.detail.z != 0u { color = albedo; }
     if puddle>0. {
         let coat=0.026+0.974*pow(1.-nv,5.);
-        color=mix(color,albedo*irradiance*0.48+env_ref*coat*1.85,puddle);
+        color=mix(color,albedo*irradiance*0.32+env_ref*coat*5.7,puddle);
     }
     if water {
         let deep = vec3f(0.025, 0.104, 0.103) * (0.5 + max(0., n.z) * 0.33);
