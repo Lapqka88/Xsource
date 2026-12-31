@@ -71,9 +71,17 @@ struct ShadowVertex {
     @location(0) uv: vec2f,
     @location(1) @interpolate(flat) mat: u32,
 }
+// In the walk's grass meshes negative, unbaked lightmap coordinates
+// encode the bend weight. Roots stay fixed across colour and shadow passes.
+fn sway(p:vec4f, lm:vec2f) -> vec4f {
+    if lm.x != -2. || lm.y >= -1. || lm.y < -2. { return p; }
+    let phase=dot(p.xy,vec2f(0.007,0.012))+frame.eye.w*1.56;
+    let bend=(-1.-lm.y)*(sin(phase)+0.43*sin(phase*2.7+frame.eye.w));
+    return p+vec4f(4.2,-2.0,-0.5,0.)*bend;
+}
 @vertex fn vs_shadow(i: Input) -> ShadowVertex {
     let model = mat4x4f(i.a, i.b, i.c, i.d);
-    return ShadowVertex(frame.sun_vp * model * vec4f(i.pos, 1.), i.uv,
+    return ShadowVertex(frame.sun_vp * sway(model * vec4f(i.pos, 1.),i.lm), i.uv,
         select(i.material, i.identifiers.x, i.identifiers.x != 0xffffffffu));
 }
 @fragment fn fs_shadow(i: ShadowVertex) {
@@ -87,8 +95,8 @@ struct ShadowVertex {
 @vertex fn vs(i: Input) -> Varyings {
     let model = mat4x4f(i.a, i.b, i.c, i.d);
     let prev_model = mat4x4f(i.pa, i.pb, i.pc, i.pd);
-    let world = model * vec4f(i.pos, 1.);
-    let prev_world = prev_model * vec4f(i.pos, 1.);
+    let world = sway(model * vec4f(i.pos, 1.),i.lm);
+    let prev_world = sway(prev_model * vec4f(i.pos, 1.),i.lm);
     let scale = vec3f(length(i.a.xyz), length(i.b.xyz), length(i.c.xyz));
     let normal = normalize((model * vec4f(i.normal / (scale * scale), 0.)).xyz);
     var v: Varyings;
@@ -199,12 +207,45 @@ fn normal_vector(texel: vec3f) -> vec3f {
     return clamp((texel*255.-128.)/127.,vec3f(-1.),vec3f(1.));
 }
 
+fn surface_normal(m:Surface,texel:vec3f)->vec3f {
+    if m.flags.w==2u {
+        let xy=texel.xy*2.-1.;
+        return vec3f(xy,sqrt(max(0.001,1.-dot(xy,xy))));
+    }
+    return normal_vector(texel);
+}
+
+// Two free paths in a thin slab. Short-wave blue and red light are
+// absorbed faster than green. The micro-normal field broadens the exit lobe.
+fn leaf_diffusion(m:Surface, uv:vec2f, du:vec2f, dv:vec2f, n:vec3f, v:vec3f, sun:vec3f, opacity:f32)->vec3f {
+    let thickness=m.physical.y * mix(0.58,1.2,opacity);
+    let extinction=vec3f(2.5,1.24,3.8);
+    let depth=thickness/(0.34+0.66*abs(dot(n,sun)));
+    let direct=exp(-extinction*depth);
+    let scattered=exp(-extinction*thickness*1.35);
+    let radius=vec2f(2.6,0.)/m.normal_rect.zw;
+    let slope=(normal_sample(m,uv+radius,du,dv).xy+normal_sample(m,uv-radius,du,dv).xy+
+        normal_sample(m,uv+radius.yx,du,dv).xy+normal_sample(m,uv-radius.yx,du,dv).xy)*0.5-1.;
+    let wrap=clamp((0.42-dot(n,sun)+0.23*slope.y)/1.42,0.,1.);
+    let phase=pow(max(0.,dot(v,-sun)),5.);
+    return (0.32*scattered+direct*(0.39+phase*0.72))*wrap;
+}
+
+// Packed quadrants have no gutter. Keep the coarser of the two mip
+// footprints inside its own tile, including on oblique surfaces.
+fn tile_uv(m: Surface, uv: vec2f, ux: vec2f, uy: vec2f) -> vec2f {
+    if m.flags.w != 2u { return fract(uv); }
+    let footprint = vec2f(max(length(ux), length(uy)));
+    let pad = min(vec2f(0.125), max(0.51/m.rect.zw, footprint*1.1));
+    return clamp(fract(uv), pad, 1.-pad);
+}
+
 fn normal_sample(m: Surface, uv: vec2f, ux: vec2f, uy: vec2f) -> vec4f {
     let size = vec2f(textureDimensions(normal_atlas));
     let scale = m.normal_rect.zw / size;
     let origin = m.normal_rect.xy / size;
     let layer = i32(m.detail.x)-1;
-    let p = origin + fract(uv)*scale;
+    let p = origin + tile_uv(m,uv,ux,uy)*scale;
     return textureSampleGrad(normal_atlas,linear_sampler,p,layer,ux*scale,uy*scale);
 }
 fn normal_texel(m: Surface, uv: vec2f, ux: vec2f, uy: vec2f) -> vec3f {
@@ -237,9 +278,24 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
     return scalar * (weighted+0.0001) / (mean+0.0001);
 }
 
+@fragment fn fs_depth(i: Varyings) {
+    let m=surfaces[i.mat];
+    let scale=m.rect.zw/vec2f(textureDimensions(atlas));
+    let ux=dpdx(i.uv);
+    let uy=dpdy(i.uv);
+    let dx=ux*scale;
+    let dy=uy*scale;
+    if m.detail.y!=0u {discard;}
+    if m.flags.y!=0u && m.flags.w!=0u {
+        let st=(m.rect.xy+tile_uv(m,i.uv,ux,uy)*m.rect.zw)/vec2f(textureDimensions(atlas));
+        if textureSampleGrad(atlas,linear_sampler,st,i32(m.flags.z),dx,dy).a<m.physical.z {discard;}
+    }
+}
+
 @fragment fn fs(i: Varyings) -> WorldOut {
     let m = surfaces[i.mat];
-    let geometric = normalize(i.normal);
+    let leaf=m.flags.w==2u && m.flags.y!=0u;
+    let geometric = normalize(select(i.normal,-i.normal,leaf && dot(i.normal,frame.eye.xyz-i.pos)<0.));
     var n = geometric;
     let dp_x = dpdx(i.pos);
     let dp_y = dpdy(i.pos);
@@ -249,7 +305,7 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
     let l = frame.sun.xyz;
     let h = normalize(l + v);
     let size = vec2f(textureDimensions(atlas));
-    let st = (m.rect.xy + fract(i.uv) * m.rect.zw) / size;
+    let st = (m.rect.xy + tile_uv(m,i.uv,duv_x,duv_y) * m.rect.zw) / size;
     let dx = dpdx(i.uv) * m.rect.zw / size;
     let dy = dpdy(i.uv) * m.rect.zw / size;
     let foot = max(fwidth(i.coord), vec2f(0.01));
@@ -278,7 +334,7 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
             ts_normal = normalize(vec3f(wave_a.xy+0.56*wave_b.xy, max(wave_a.z,0.33)));
         } else {
             let packed = normal_sample(m,i.uv,duv_x,duv_y);
-            ts_normal = normal_vector(packed.rgb);
+            ts_normal = surface_normal(m,packed.rgb);
             if phong { spec_mask = packed.a; }
         }
         n = perturb(geometric,dp_x,dp_y,duv_x,duv_y,ts_normal);
@@ -290,14 +346,54 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
         let swell = noise(p * 0.025 + vec2f(-0.19,0.06)*t);
         n = normalize(geometric + vec3f(a1*0.049+a2*0.035, a2*0.06+swell*0.09-0.045, 0.));
     }
+    let hd=m.flags.w==2u;
+    var puddle=0.;
+    let wp=i.pos*0.0254;
+    if hd && m.flags.x==46u {
+        // Senescent grasses retain fine variation in blade luminance.
+        let dry=0.48+0.39*smoothstep(0.24,0.68,noise(wp.xy*0.49));
+        let y=dot(albedo,vec3f(0.27,0.60,0.13));
+        albedo=mix(albedo,y*vec3f(1.11,0.893,0.61),dry)*1.34;
+    }
+    if hd && m.flags.x==40u {
+        // Break up periodic features on extended ground planes with a
+        // second, rotated sample at a non-commensurate world scale.
+        let rot=mat2x2f(vec2f(0.23,0.31),vec2f(-0.31,0.23));
+        let p=tile_uv(m,rot*i.uv,rot*duv_x,rot*duv_y);
+        let other=textureSampleGrad(atlas,linear_sampler,(m.rect.xy+p*m.rect.zw)/size,i32(m.flags.z),rot*dx,rot*dy);
+        let variation=noise(wp.xy*0.18)+noise(wp.xy*0.052)*0.48;
+        let tint=pow(max(m.color_emission.xyz*i.tint.xyz,vec3f(0.)),vec3f(2.2));
+        albedo=mix(albedo,tint*other.rgb,smoothstep(0.36,1.08,variation)*0.71);
+        let value=dot(albedo,vec3f(0.27,0.63,0.10));
+        albedo=mix(albedo,value*vec3f(1.0,1.03,0.81),0.56)*(0.71+variation*0.5);
+    }
+    if hd && m.flags.x==48u {
+        let stratum=noise(vec2f(wp.z*2.8,wp.x*0.04+wp.y*0.02));
+        albedo*=0.53+0.8*stratum+0.79*noise(wp.xy*0.22)+0.42*noise(wp.xy*2.2);
+    }
+    if hd && m.flags.x==41u {
+        let p=wp.xy+vec2f(2.42,-0.36);
+        let pooled=noise(p*vec2f(0.82,0.59)+9.)*0.65+noise(p*2.7)*0.24+noise(p*11.5)*0.08+noise(p*44.)*0.03;
+        let worn=0.93+noise(p*0.3)*0.12;
+        puddle=smoothstep(0.63,0.655,pooled+0.035*noise(p*0.51+23.));
+        let waterfilm=smoothstep(0.29,0.67,pooled);
+        albedo*=worn*(1.-0.51*waterfilm);
+        n=normalize(mix(n,vec3f(0.,0.,1.),puddle*0.996));
+    }
+    if hd && m.flags.x==42u {
+        let wall=vec2f(wp.x+wp.y,-wp.z);
+        let runoff=noise(wall*vec2f(3.2,0.34))*0.63+noise(wall*vec2f(18.,0.87))*0.37;
+        albedo*=mix(vec3f(0.4,0.31,0.22),vec3f(1.),smoothstep(0.16,0.55,runoff));
+    }
     let ray_origin = i.pos + geometric * clamp(0.18+length(i.pos-frame.eye.xyz)*0.00014,0.18,0.95);
     let nl = max(dot(n, l), 0.);
     let nv = max(dot(n, v), 0.01);
     let nh = max(dot(n, h), 0.);
     let vh = max(dot(v, h), 0.);
-    let rough = clamp(select(m.physical.x, alpha, phong), 0.13, 1.);
+    let base_rough=select(m.physical.x,alpha,phong);
+    let rough = mix(clamp(select(base_rough,m.physical.x*0.4+alpha*0.6,hd && !leaf),0.13,1.),0.07,puddle);
     let reflect_mask = select(1., 1. - alpha, m.detail.w != 0u);
-    let metallic = m.physical.y;
+    let metallic = select(m.physical.y,0.,leaf);
     let a = rough * rough;
     let d = nh * nh * (a * a - 1.) + 1.;
     let dist = a * a / (3.14159 * d * d + 0.00001);
@@ -309,19 +405,28 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
 
     var sun_vis = 1.;
     if frame.flags.y != 0u && nl > 0. {
-        if frame.rt_flags.x != 0u && nl > 0. {
+        if frame.rt_flags.x != 0u && nl > 0. && !leaf {
             sun_vis = rt_sun_shadow(ray_origin, n, i.clip.xy);
+            if hd {sun_vis=min(sun_vis,shadow_map_sample(i.pos,n));}
         } else {
             sun_vis = shadow_map_sample(i.pos, n);
         }
     }
-    let direct = nl * vec3f(1., 0.86, 0.67) * frame.sun.w * sun_vis;
+    let direct = nl * select(vec3f(1.,0.86,0.67),vec3f(0.91,0.95,1.),hd) * frame.sun.w * sun_vis;
 
     let use_relight = frame.rt_flags.w != 0u || frame.rt_flags.z==2u;
     let baked = i.lm.x >= 0. && !use_relight;
 
     var ambient = mix(vec3f(0.18, 0.18, 0.20), vec3f(0.45, 0.60, 0.80), n.z * 0.5 + 0.5);
-    if frame.rt_flags.z != 0u && !baked {
+    if hd {
+        let hemi=n.z*0.5+0.5;
+        ambient=mix(vec3f(0.14,0.13,0.11),vec3f(0.6,0.65,0.72),hemi);
+        if m.flags.x==42u {
+            let near_base=max(0.,-i.lm.y-1.);
+            albedo*=mix(vec3f(0.36,0.32,0.27),vec3f(1.),smoothstep(0.1,1.52,near_base+noise(wp.xy*3.)*0.29));
+        }
+    }
+    if frame.rt_flags.z != 0u && !baked && !leaf {
         let b_n = basis(n);
         let base_seed = ign(i.clip.xy + vec2f(frame.misc.z * 11.7, frame.misc.z * 5.3));
         var gi = vec3f(0.);
@@ -336,10 +441,13 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
                 gi+=path_light(ray_origin,hemi,i.clip.xy,s);
                 continue;
             }
-            let hit_gi = rt_shade_hit(ray_origin, hemi, 1600.);
+            let hit_gi = rt_shade_hit(ray_origin, hemi, 1600., 1u);
             gi += select(hit_gi.rgb * 0.62, hit_gi.rgb * 0.92, hit_gi.a > 0.5);
         }
-        ambient = select(mix(ambient,gi * 0.5,0.72),gi*0.5,frame.rt_flags.z==2u);
+        let traced=select(mix(ambient,gi * 0.5,0.72),gi*0.5,frame.rt_flags.z==2u);
+        // Keep the low-frequency overcast irradiance as a stable baseline.
+        // Bound stochastic residuals on high-frequency scanned surfaces.
+        ambient=select(traced,ambient*0.67+min(traced,ambient*1.6)*0.82,hd);
     }
 
     let refl = reflect(-v, n);
@@ -347,7 +455,7 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
     if water || rough < 0.26 {
         env_ref = sky(refl, sky_tex, linear_sampler);
     }
-    if frame.rt_flags.y != 0u && (rough < 0.57 || metallic > 0.08) && reflect_mask > 0.05 {
+    if frame.rt_flags.y != 0u && (rough < 0.57 || metallic > 0.08) && reflect_mask > 0.05 && !leaf {
         let b_r = basis(refl);
         let rs = ign(i.clip.xy + vec2f(frame.misc.z * 17.3, frame.misc.z * 9.1));
         let spread = rough * rough * 0.39;
@@ -355,11 +463,16 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
         let rphi = fract(rs * 3.7) * 6.283185;
         let sample_dir = normalize(b_r * vec3f(cos(rphi) * rr, sin(rphi) * rr, 1.));
         let rdir=normalize(sample_dir+geometric*max(0.,0.015-dot(sample_dir,geometric)));
-        let traced = rt_shade_hit(ray_origin, rdir, 6000.);
+        let traced = rt_shade_hit(ray_origin, rdir, 6000., 3u);
         env_ref = mix(env_ref, traced.rgb, select(0.95, 1.0, traced.a > 0.5));
     }
 
     var irradiance = direct + ambient;
+    if leaf {
+        let scatter=leaf_diffusion(m,i.uv,duv_x,duv_y,n,v,l,alpha);
+        let open=shadow_map_sample(i.pos,n);
+        irradiance=ambient*(0.62+open*0.34)+direct*0.72+scatter*(ambient*0.64+frame.sun.w*open);
+    }
     let fresnel = f0 + (1. - f0) * pow(1. - nv, 5.);
     let reflectance = fresnel * (1. - rough) * (1. - rough) * reflect_mask;
     var glossy = min(spec * direct, vec3f(4.)) + env_ref * reflectance;
@@ -411,6 +524,10 @@ fn baked_light(lm: vec2f, ts: vec3f) -> vec3f {
     }
     var color = albedo * (1. - metallic * 0.65) * irradiance + glossy * spec_mask + albedo * m.color_emission.a * alpha;
     if m.detail.z != 0u { color = albedo; }
+    if puddle>0. {
+        let coat=0.026+0.974*pow(1.-nv,5.);
+        color=mix(color,albedo*irradiance*0.48+env_ref*coat*1.85,puddle);
+    }
     if water {
         let deep = vec3f(0.025, 0.104, 0.103) * (0.5 + max(0., n.z) * 0.33);
         color = mix(deep,env_ref,0.17 + 0.83*pow(1. - nv,4.)) + min(spec * direct, vec3f(2.));

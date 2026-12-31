@@ -23,5 +23,6 @@ xsource.workspace = true
 rayon = "1"
 
 [dev-dependencies]
-image.workspace = true
+image = { workspace = true, features = ["hdr"] }
 meshopt = "0.6.2"
+serde_json = "1"

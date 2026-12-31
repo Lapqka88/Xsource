@@ -1179,6 +1179,11 @@ impl Simulation {
         self.update_avatar(scene, FIXED_STEP);
         if self.trial.is_some() {
             self.field_ambience(scene);
+        } else if scene
+            .audio_clips
+            .contains_key("sound/player/footsteps/walk1.wav")
+        {
+            self.walk_footsteps(scene);
         }
     }
 

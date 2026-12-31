@@ -602,6 +602,16 @@ impl Project {
             }
             scene.save(&dst)?;
             total_bytes += fs::metadata(&dst)?.len();
+            if let Some(bank) = &scene.surface_bank {
+                let mut copied = BTreeSet::new();
+                for m in &scene.materials {
+                    if let Some(id) = m.surface_id()
+                        && copied.insert(id)
+                    {
+                        total_bytes += fs::metadata(m.surface_file(bank)?)?.len();
+                    }
+                }
+            }
         }
 
         let mut clean_project = self.clone();

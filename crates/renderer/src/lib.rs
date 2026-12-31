@@ -4,6 +4,7 @@ pub mod beach_materials;
 mod coast;
 mod device;
 mod dlss;
+mod hd;
 mod readback;
 mod reconstruct;
 pub use device::GraphicsDevice;
@@ -269,6 +270,7 @@ struct World {
     valley: Option<wild::Valley>,
     group: BindGroup,
     shadow_group: BindGroup,
+    visibility_group: BindGroup,
     blend_group: BindGroup,
     rt_group: Option<BindGroup>,
     atlas: TextureView,
@@ -291,6 +293,7 @@ pub struct Renderer {
     effects: ordnance::Effects,
     capabilities: Capabilities,
     shadow: RenderPipeline,
+    visibility: RenderPipeline,
     blend: RenderPipeline,
     shadow_depth: TextureView,
     world: RenderPipeline,
@@ -614,6 +617,7 @@ impl Renderer {
         let taau_mod = shader("TAAU", "", include_str!("taau.wgsl"));
         let world = pipeline(d, &world_mod, "vs", Some("fs"), &[HDR, MOTION], true);
         let shadow = pipeline(d, &world_mod, "vs_shadow", Some("fs_shadow"), &[], true);
+        let visibility = pipeline(d, &world_mod, "vs", Some("fs_depth"), &[], true);
         let blend = pipeline(d, &world_mod, "vs", Some("fs_blend"), &[HDR, MOTION], true);
         let world_rt = rt_supported.then(|| {
             let rt_mod = shader(
@@ -666,6 +670,7 @@ impl Renderer {
             effects,
             capabilities,
             shadow,
+            visibility,
             blend,
             shadow_depth,
             world,
@@ -759,7 +764,11 @@ impl Renderer {
                         .iter()
                         .any(|e| e.mesh.is_some() && e.property("xsource_first_person").is_none())),
         )?;
-        let (atlas, normals, records) = atlas::pack(d, q, &s.materials)?;
+        let (atlas, normals, records) = if let Some(bank) = &s.surface_bank {
+            hd::pack(d, q, &s.materials, bank)?
+        } else {
+            atlas::pack(d, q, &s.materials)?
+        };
         let ambient_cubes = probes::storage(d, s);
         let materials = geometry::buffer(
             d,
@@ -777,6 +786,28 @@ impl Renderer {
                 Res::TextureView(&atlas),
             ],
         );
+        let visibility_group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("XHD coverage"),
+            layout: &self.visibility.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: materials.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: Res::TextureView(&atlas),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: Res::Sampler(&self.linear),
+                },
+            ],
+        });
         let blend_group = make_group(
             d,
             &self.blend,
@@ -867,6 +898,7 @@ impl Renderer {
             valley,
             group,
             shadow_group,
+            visibility_group,
             blend_group,
             rt_group,
             atlas,
@@ -1268,7 +1300,7 @@ impl Renderer {
             }
         };
         if world.coast.is_none() && (!outdoor || s.entities.iter().any(|e| e.mesh.is_some())) {
-            if o.shadows && !(use_rt && o.rtx_shadows) {
+            if o.shadows && (!(use_rt && o.rtx_shadows) || s.surface_bank.is_some()) {
                 let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Sun shadow map"),
                     color_attachments: &[],
@@ -1302,6 +1334,18 @@ impl Renderer {
                 } else {
                     &self.targets.depth
                 };
+                let prepass = !sky && !held && !outdoor && s.surface_bank.is_some();
+                if prepass {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("XHD depth and foliage coverage"),
+                        color_attachments: &[],
+                        depth_stencil_attachment: depth(z),
+                        ..Default::default()
+                    });
+                    pass.set_pipeline(&self.visibility);
+                    pass.set_bind_group(0, &world.visibility_group, &[]);
+                    world.geometry.draw(&mut pass, geometry::Layer::World);
+                }
                 let attachment = |v| {
                     color_clear(v).map(|mut a| {
                         if outdoor || held || (!sky && world.geometry.has_sky) {
@@ -1325,7 +1369,7 @@ impl Renderer {
                         attachment(&self.targets.motion),
                     ],
                     depth_stencil_attachment: depth(z).map(|mut a| {
-                        if outdoor
+                        if (outdoor || prepass)
                             && !held
                             && let Some(ops) = &mut a.depth_ops
                         {

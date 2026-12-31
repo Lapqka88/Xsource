@@ -4516,6 +4516,7 @@ dependencies = [
  "image",
  "meshopt",
  "rayon",
+ "serde_json",
  "sp-fidelity",
  "sp-fidelity-wgpu",
  "uuid",

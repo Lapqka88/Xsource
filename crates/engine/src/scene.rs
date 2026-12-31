@@ -74,6 +74,34 @@ impl Material {
     /// normal alpha stores the local specular mask.
     pub const PHONG_MASK: u32 = 13;
 
+    pub fn surface_id(&self) -> Option<&str> {
+        if !(40..=49).contains(&self.style) {
+            return None;
+        }
+        self.name.strip_prefix("@hd/")
+    }
+
+    pub fn surface_file(&self, bank: &Path) -> Result<std::path::PathBuf> {
+        let id = self.surface_id().context("Нет идентификатора XHD")?;
+        ensure!(
+            !id.is_empty()
+                && id.len() <= 64
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'),
+            "Недопустимый идентификатор XHD"
+        );
+        let path = bank
+            .join(format!("{id}.xhd"))
+            .canonicalize()
+            .with_context(|| format!("Нет материала {id}"))?;
+        ensure!(
+            path.parent() == Some(bank) && path.is_file(),
+            "Файл XHD вышел за пределы каталога"
+        );
+        Ok(path)
+    }
+
     pub fn new(name: &str, rgb: u32) -> Self {
         Self {
             name: name.into(),
@@ -414,6 +442,10 @@ pub struct Scene {
     pub environment: Environment,
     #[serde(skip)]
     pub space: Arc<crate::MapSpace>,
+    /// Optional sibling directory of native compressed surfaces. Never
+    /// deserialize a filesystem path from a scene.
+    #[serde(skip)]
+    pub surface_bank: Option<std::path::PathBuf>,
 }
 #[derive(Debug, Clone, Copy)]
 pub struct RayHit {
@@ -469,6 +501,7 @@ impl Scene {
             captions: BTreeMap::new(),
             environment: Environment::default(),
             space: Arc::default(),
+            surface_bank: None,
         }
     }
     pub fn empty_level() -> Self {
@@ -735,6 +768,62 @@ impl Scene {
         }
         Ok(())
     }
+    // Saving a copy in Studio and exporting a standalone game must not
+    // depend on the original project. Only copy referenced surface pairs.
+    fn save_surfaces(&self, path: &Path) -> Result<()> {
+        let Some(bank) = &self.surface_bank else {
+            return Ok(());
+        };
+        let target = path.with_extension("xhd");
+        if target.try_exists()? && target.canonicalize()? == *bank {
+            return Ok(());
+        }
+        fs::create_dir_all(&target)?;
+        let dir = target.canonicalize()?;
+        ensure!(
+            dir.parent()
+                == Some(
+                    path.parent()
+                        .unwrap_or(Path::new("."))
+                        .join(".")
+                        .canonicalize()?
+                        .as_path()
+                ),
+            "Каталог XHD должен находиться рядом со сценой"
+        );
+        let mut bytes = 0u64;
+        let mut copied = std::collections::BTreeSet::new();
+        for m in &self.materials {
+            let Some(id) = m.surface_id() else { continue };
+            if !copied.insert(id) {
+                continue;
+            }
+            let src = m.surface_file(bank)?;
+            let dst = dir.join(format!("{id}.xhd"));
+            let mut input = fs::File::open(src)?;
+            let size = input.metadata()?.len();
+            ensure!(
+                (12..=180_000_000).contains(&size) && bytes + size <= 900_000_000,
+                "Превышен размер банка XHD"
+            );
+            bytes += size;
+            let tmp = dst.with_extension("xhd.tmp");
+            let mut out = fs::File::create_new(&tmp)?;
+            let result = std::io::copy(&mut (&mut input).take(size), &mut out);
+            drop(out);
+            if result.as_ref().ok() != Some(&size) {
+                let _ = fs::remove_file(&tmp);
+                result?;
+                anyhow::bail!("Неполная карта XHD {id}")
+            }
+            if let Err(e) = fs::rename(&tmp, &dst) {
+                let _ = fs::remove_file(&tmp);
+                return Err(e.into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn save(&self, path: &Path) -> Result<()> {
         self.validate()?;
         ensure!(
@@ -742,6 +831,7 @@ impl Scene {
                 .is_some_and(|e| e.eq_ignore_ascii_case("xscene")),
             "Use .xscene"
         );
+        self.save_surfaces(path)?;
         let tmp = path.with_extension("xscene.tmp");
         let mut out = BufWriter::new(
             fs::OpenOptions::new()
@@ -873,7 +963,7 @@ impl Scene {
         let mut stream = BufReader::new(ZlibDecoder::new(input));
         let opts = bincode::options().with_limit(1024 * 1024 * 1024);
         let version = magic[3] - b'0';
-        let s = if version >= 3 {
+        let mut s = if version >= 3 {
             let (mut scene, env, details): (Scene, Environment, Vec<(u32, MaterialDetail)>) =
                 opts.deserialize_from(&mut stream)?;
             scene.environment = env;
@@ -990,10 +1080,25 @@ impl Scene {
                 captions: BTreeMap::new(),
                 environment: Environment::default(),
                 space: Arc::default(),
+                surface_bank: None,
             }
         };
         ensure!(stream.read(&mut [0])? == 0, "Unexpected scene data");
         s.validate()?;
+        if s.materials.iter().any(|m| m.surface_id().is_some()) {
+            let bank = path.with_extension("xhd");
+            let dir = bank
+                .canonicalize()
+                .context("Не найден каталог карт поверхностей XHD")?;
+            ensure!(
+                dir.is_dir() && dir.parent() == path.canonicalize()?.parent(),
+                "Каталог XHD должен находиться рядом со сценой"
+            );
+            for m in s.materials.iter().filter(|m| m.surface_id().is_some()) {
+                m.surface_file(&dir)?;
+            }
+            s.surface_bank = Some(dir);
+        }
         Ok(s)
     }
 }

@@ -190,6 +190,45 @@ fn source_mod_import_recompile_and_export() {
 }
 
 #[test]
+fn surface_bank_is_local_and_survives_export() {
+    let dir = temp_dir("xhd");
+    let project = Project::create_new(&dir, "Полигон", ProjectTemplate::ALL[0].0).unwrap();
+    let file = dir.join(&project.levels[0].scene_file);
+    let mut scene = Scene::load(&file).unwrap();
+    scene.materials[0] = xsource::Material::new("@hd/asphalt_02", 0xffffff);
+    scene.save(&file).unwrap();
+    assert!(Scene::load(&file).unwrap().surface_bank.is_none());
+    scene.materials[0].style = 41;
+    scene.save(&file).unwrap();
+    assert!(Scene::load(&file).is_err());
+    let bank = file.with_extension("xhd");
+    fs::create_dir(&bank).unwrap();
+    let data = b"XHD1___synthetic_payload";
+    fs::write(bank.join("asphalt_02.xhd"), data).unwrap();
+    fs::write(bank.join("ignored.xhd"), data).unwrap();
+    let dist = dir.join("standalone");
+    let report = project.export_standalone(&dir, &dist, None).unwrap();
+    let exported = dist.join(&project.levels[0].scene_file);
+    let copied = Scene::load(&exported).unwrap().surface_bank.unwrap();
+    assert_eq!(
+        copied,
+        exported.with_extension("xhd").canonicalize().unwrap()
+    );
+    assert_eq!(fs::read(copied.join("asphalt_02.xhd")).unwrap(), data);
+    assert!(!copied.join("ignored.xhd").exists());
+    assert_eq!(
+        report.total_bytes,
+        fs::metadata(exported).unwrap().len()
+            + fs::metadata(dist.join(PROJECT_FILE)).unwrap().len()
+            + data.len() as u64
+    );
+    for bad in ["", "../wall", "C:foo", r"a\b", "a/b", "a.txt"] {
+        scene.materials[0].name = format!("@hd/{bad}");
+        assert!(scene.materials[0].surface_file(&copied).is_err());
+    }
+}
+
+#[test]
 fn new_project_templates_and_changelevel_sim() {
     let root = temp_dir("templates");
     for (idx, (tpl, _)) in ProjectTemplate::ALL.into_iter().enumerate() {

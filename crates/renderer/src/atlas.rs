@@ -110,6 +110,13 @@ pub struct Surface {
     detail: [u32; 4],
 }
 impl Surface {
+    pub(crate) fn compressed(&mut self, layer: u32, x: u32, y: u32, side: u32) {
+        self.rect = [x as f32, y as f32, side as f32, side as f32];
+        self.normal_rect = self.rect;
+        self.flags[2] = layer;
+        self.flags[3] = 2;
+        self.detail[0] = layer + 1;
+    }
     pub fn update(&mut self, mat: &Material) {
         self.color_emission = mat.color.extend(mat.emission).to_array();
         self.physical = [

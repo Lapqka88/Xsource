@@ -307,7 +307,16 @@ impl Geometry {
                     vertex_count: span.vertex_count,
                     index_format: Some(wgpu::IndexFormat::Uint32),
                     index_count: Some(span.indices.len() as u32),
-                    flags: AccelerationStructureGeometryFlags::OPAQUE,
+                    flags: if s.surface_bank.is_some()
+                        && s.meshes[index]
+                            .vertices
+                            .iter()
+                            .any(|v| s.materials[v.material as usize].alpha_test)
+                    {
+                        AccelerationStructureGeometryFlags::empty()
+                    } else {
+                        AccelerationStructureGeometryFlags::OPAQUE
+                    },
                 };
                 let (flags, update_mode) = if span.dynamic {
                     (
@@ -582,7 +591,18 @@ impl Geometry {
             let row_major = world.transpose().to_cols_array();
             let mut transform = [0.0_f32; 12];
             transform.copy_from_slice(&row_major[0..12]);
-            rt.tlas[slot] = Some(TlasInstance::new(blas, transform, slot as u32, 0xFF));
+            // Thin leaves are covered by the alpha-tested sun map. Keep
+            // cutouts available for sharp reflections, not every diffuse bounce.
+            let mask = if span
+                .size_desc
+                .as_ref()
+                .is_some_and(|desc| desc.flags.is_empty())
+            {
+                2
+            } else {
+                1
+            };
+            rt.tlas[slot] = Some(TlasInstance::new(blas, transform, slot as u32, mask));
             rt.meta_scratch.push(RtInstanceMeta {
                 model: world.to_cols_array_2d(),
                 tint: e.tint.extend(1.0).to_array(),

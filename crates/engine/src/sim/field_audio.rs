@@ -79,6 +79,40 @@ pub(super) fn prepare(s: &mut Scene, fs: &Content, field: bool) {
 }
 
 impl Simulation {
+    // Standalone scenes can supply their own set without loading a trial,
+    // a generated world or a Source sound script.
+    pub(super) fn walk_footsteps(&mut self, scene: &Scene) {
+        if self.noclip || !self.grounded || self.health <= 0. {
+            return;
+        }
+        let speed = to_meters(self.player_vel.truncate().length());
+        let stride = if self.crouching {
+            0.51
+        } else {
+            (0.54 + speed * 0.132).min(1.34)
+        };
+        let state = &mut self.field_audio;
+        state.step += speed * FIXED_STEP;
+        if state.step < stride || speed < 0.1 {
+            return;
+        }
+        state.step -= stride;
+        let clip = 1 + state.count % 4;
+        state.count = state.count.wrapping_add(1);
+        let volume = if self.crouching {
+            0.11
+        } else {
+            0.18 + 0.045 * speed.min(5.)
+        };
+        self.field_sound(
+            scene,
+            &format!("player/footsteps/walk{clip}"),
+            None,
+            volume,
+            0.93 + speed.min(5.) * 0.028,
+        );
+    }
+
     pub(super) fn field_sound(
         &mut self,
         s: &Scene,

@@ -3,6 +3,8 @@
 mod bc;
 #[path = "pack_beach/flora.rs"]
 mod flora;
+#[path = "pack_beach/hd.rs"]
+mod hd;
 
 use anyhow::{Context, Result, ensure};
 use glam::Vec3;
@@ -134,6 +136,13 @@ fn downsample(src: &[Pixel], side: usize, mask: bool) -> Vec<Pixel> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().collect();
+    if args.len() == 5 && args[1] == "--polygon" {
+        return hd::pack(
+            Path::new(&args[2]),
+            Path::new(&args[3]),
+            Path::new(&args[4]),
+        );
+    }
     ensure!(
         args.len() == 3
             || ((4..=5).contains(&args.len()) && (args[3] == "--flora" || args[3] == "--canopy"))

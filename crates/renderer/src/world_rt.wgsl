@@ -16,18 +16,40 @@ struct RtInstance {
 @group(0) @binding(12) var<storage, read> rt_indices: array<u32>;
 @group(0) @binding(13) var<storage, read> rt_instances: array<RtInstance>;
 
+// Only masked geometry in external surface banks is marked non-opaque.
+// Evaluate the actual needle / blade at the candidate barycentrics.
+fn covered_triangle(id:u32, primitive:u32, bary:vec2f, distance:f32)->bool{
+    let inst=rt_instances[id];
+    let base=inst.info.y+primitive*3u;
+    let a=rt_vertices[inst.info.x+rt_indices[base]];
+    let m=surfaces[select(a.material,inst.info.z,inst.info.z!=0xffffffffu)];
+    if m.flags.y==0u {return true;}
+    let b=rt_vertices[inst.info.x+rt_indices[base+1u]];
+    let c=rt_vertices[inst.info.x+rt_indices[base+2u]];
+    let uv=a.uv*(1.-bary.x-bary.y)+b.uv*bary.x+c.uv*bary.y;
+    let mip=clamp(log2(max(distance*0.004,1.)),0.,5.);
+    let pad=vec2f(exp2(mip))/m.rect.zw;
+    let st=(m.rect.xy+clamp(fract(uv),pad,1.-pad)*m.rect.zw)/vec2f(textureDimensions(atlas));
+    return textureSampleLevel(atlas,linear_sampler,st,i32(m.flags.z),mip).a>=m.physical.z;
+}
+
 fn rt_occluded(origin: vec3f, dir: vec3f, tmax: f32) -> bool {
     var rq: ray_query;
     let desc = RayDesc(
-        RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE,
-        0xffu,
+        RAY_FLAG_TERMINATE_ON_FIRST_HIT,
+        1u,
         0.5,
         tmax,
         origin,
         dir,
     );
     rayQueryInitialize(&rq, tlas, desc);
-    while rayQueryProceed(&rq) {}
+    while rayQueryProceed(&rq) {
+        let c=rayQueryGetCandidateIntersection(&rq);
+        if covered_triangle(c.instance_custom_data,c.primitive_index,c.barycentrics,c.t) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
     let hit = rayQueryGetCommittedIntersection(&rq);
     return hit.kind != RAY_QUERY_INTERSECTION_NONE;
 }
@@ -54,11 +76,16 @@ struct PathVertex {
     albedo: vec3f,
     direct: vec3f,
 }
-fn rt_sample(origin: vec3f, dir: vec3f, tmax: f32, vertex:ptr<function,PathVertex>) -> vec4f {
+fn rt_sample(origin: vec3f, dir: vec3f, tmax: f32, vertex:ptr<function,PathVertex>,mask:u32) -> vec4f {
     var rq: ray_query;
-    let desc = RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xffu, 0.75, tmax, origin, dir);
+    let desc = RayDesc(0u, mask, 0.75, tmax, origin, dir);
     rayQueryInitialize(&rq, tlas, desc);
-    while rayQueryProceed(&rq) {}
+    while rayQueryProceed(&rq) {
+        let c=rayQueryGetCandidateIntersection(&rq);
+        if covered_triangle(c.instance_custom_data,c.primitive_index,c.barycentrics,c.t) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
     let hit = rayQueryGetCommittedIntersection(&rq);
     if hit.kind != RAY_QUERY_INTERSECTION_TRIANGLE {
         return vec4f(sky(dir, sky_tex, linear_sampler), 0.);
@@ -88,15 +115,15 @@ fn rt_sample(origin: vec3f, dir: vec3f, tmax: f32, vertex:ptr<function,PathVerte
     var ts_normal = vec3f(0.,0.,1.);
     if m.detail.x > 0u && frame.shading.x != 0u {
         let size_n = vec2f(textureDimensions(normal_atlas));
-        let st_n = (m.normal_rect.xy + fract(uv) * m.normal_rect.zw) / size_n;
-        ts_normal = normal_vector(textureSampleLevel(normal_atlas,linear_sampler,st_n,i32(m.detail.x)-1,2.).rgb);
+        let st_n = (m.normal_rect.xy + tile_uv(m,uv,vec2f(0.0005),vec2f(0.)) * m.normal_rect.zw) / size_n;
+        ts_normal = surface_normal(m,textureSampleLevel(normal_atlas,linear_sampler,st_n,i32(m.detail.x)-1,2.).rgb);
         n=perturb(n,edge1,edge2,v1.uv-v0.uv,v2.uv-v0.uv,ts_normal);
         if dot(n,geometric)<0.08 {n=geometric;}
     }
     var albedo = pow(max(m.color_emission.xyz * inst.tint.xyz, vec3f(0.)), vec3f(2.2));
     if m.flags.w != 0u {
         let size = vec2f(textureDimensions(atlas));
-        let st = (m.rect.xy + fract(uv) * m.rect.zw) / size;
+        let st = (m.rect.xy + tile_uv(m,uv,vec2f(0.0005),vec2f(0.)) * m.rect.zw) / size;
         albedo *= textureSampleLevel(atlas, linear_sampler, st, i32(m.flags.z), 2.).rgb;
     } else if m.flags.x != 0u {
         let hit_pos = origin + dir * hit.t;
@@ -120,9 +147,9 @@ fn rt_sample(origin: vec3f, dir: vec3f, tmax: f32, vertex:ptr<function,PathVerte
     (*vertex)=PathVertex(hit_pos,n,clamp(albedo,vec3f(0.),vec3f(0.98)),albedo*(nl*vec3f(1.,0.86,0.67)*frame.sun.w*sun_vis+m.color_emission.a));
     return vec4f(distance_fog(color, hit.t), 1.);
 }
-fn rt_shade_hit(origin:vec3f, dir:vec3f, tmax:f32)->vec4f {
+fn rt_shade_hit(origin:vec3f, dir:vec3f, tmax:f32, mask:u32)->vec4f {
     var vertex:PathVertex;
-    return rt_sample(origin,dir,tmax,&vertex);
+    return rt_sample(origin,dir,tmax,&vertex,mask);
 }
 // Cosine-weighted diffuse paths with explicit visibility to the sun at every hit.
 // Lambert's cosine and 1/pi cancel the directional PDF.
@@ -133,7 +160,7 @@ fn path_light(start:vec3f, first_dir:vec3f, pixel:vec2f, sample_id:u32)->vec3f {
     var radiance=vec3f(0.);
     for(var bounce=0u;bounce<3u;bounce++){
         var vertex:PathVertex;
-        let hit=rt_sample(p,dir,12000.,&vertex);
+        let hit=rt_sample(p,dir,12000.,&vertex,1u);
         if hit.a<0.5 {
             radiance+=throughput*min(hit.rgb,vec3f(8.));
             break;
