@@ -119,7 +119,12 @@ impl Effects {
             let m = &sim.ordnance.particles[i];
             data.push(m.pos.extend(m.radius).to_array());
             data.push(m.velocity.extend(m.kind as u8 as f32).to_array());
-            data.push([m.age, m.age / m.life, m.seed, 0.]);
+            let thermal = if matches!(m.kind, Effect::Smoke | Effect::Flame) {
+                sim.ordnance.air_at(m.pos).1
+            } else {
+                0.
+            };
+            data.push([m.age, m.age / m.life, m.seed, thermal]);
         }
         if data.is_empty() {
             return;

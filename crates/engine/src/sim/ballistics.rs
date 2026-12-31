@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{Scene, Vec2, Vec3};
 use std::collections::BTreeSet;
+mod air;
 pub(super) mod effects;
 mod marks;
 pub use effects::{Effect, Fire, Mote};
@@ -66,6 +67,7 @@ pub struct Ordnance {
     pub particles: Vec<Mote>,
     pub decals: Vec<Decal>,
     pub fires: Vec<Fire>,
+    air: air::Air,
     fronts: Vec<Front>,
     sounds: Vec<sound::Arrival>,
     seed: u32,
@@ -83,6 +85,11 @@ impl Ordnance {
     fn rand(&mut self) -> f32 {
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
         (self.seed >> 8) as f32 / 16777216.
+    }
+    /// Local velocity disturbance in m/s and normalized thermal excess, in world metres.
+    pub fn air_at(&self, p: Vec3) -> (Vec3, f32) {
+        let gas = self.air.at(p);
+        (gas.truncate(), gas.w)
     }
     pub fn active_fronts(&self) -> usize {
         self.fronts.len()

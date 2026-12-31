@@ -66,6 +66,7 @@ impl Ordnance {
             Flash::Launcher => (0.097, 6, 1.4, 0.126),
             Flash::Flare => (0.049, 4, 1.7, 0.154),
         };
+        self.air.muzzle(p, dir * length, scale);
         let side = dir.any_orthonormal_vector();
         let phase = self.visual() * std::f32::consts::TAU;
         for k in 0..lobes {
@@ -100,12 +101,13 @@ impl Ordnance {
     }
     // Sample the travelled segment, including near misses. Never inject
     // water volume or change the trajectory in response to a visual wake.
-    pub(super) fn wake(&mut self, sim: &mut Simulation, a: Vec3, b: Vec3, energy: f32) {
+    pub(in crate::sim) fn wake(&mut self, sim: &mut Simulation, a: Vec3, b: Vec3, energy: f32) {
         let ab = b - a;
         let Some(axis) = ab.try_normalize() else {
             return;
         };
         let power = (energy / 45.).clamp(0.2, 2.).sqrt();
+        self.air.wake(a, b, axis, power);
         for m in &mut self.particles {
             if !matches!(m.kind, Effect::Smoke | Effect::Dust | Effect::Steam) {
                 continue;
@@ -256,6 +258,8 @@ impl Ordnance {
             Burst::Air => (20, 1., 0.84, 0.76),
             Burst::Charge => (14, 0.73, 1.56, 0.92),
         };
+        self.air
+            .blast(p, k * spread, if shape == Burst::Air { 0. } else { rise });
         for i in 0..count {
             let mut dir = self.fan();
             if shape == Burst::Air && i % 2 == 0 {
@@ -346,6 +350,9 @@ impl Ordnance {
             .wilderness
             .as_ref()
             .map_or(Vec3::ZERO, |w| w.wind.extend(0.));
+        if self.tick.is_multiple_of(2) {
+            self.air.step(sim, wind, &self.fires);
+        }
         self.particles.retain_mut(|m| {
             m.age += dt;
             if m.age >= m.life {
@@ -356,7 +363,8 @@ impl Ordnance {
                 Effect::Ember => {
                     // A heavier fragment loses lift, lands, and cools to ash.
                     let u = m.age / m.life;
-                    m.velocity += (wind * 0.21 - m.velocity) * (dt * 1.14);
+                    m.velocity += (wind * 0.21 + self.air.at(m.pos).truncate() * 0.54 - m.velocity)
+                        * (dt * 1.14);
                     m.velocity.z -= dt * (3.6 + 5.5 * u);
                     m.pos += m.velocity * dt;
                     if let Some(w) = &sim.wilderness {
@@ -408,7 +416,9 @@ impl Ordnance {
                         (m.pos.z * 2.5 - m.age).sin(),
                         (m.pos.x * 1.6 + m.age).cos(),
                     );
+                    let gas = self.air.at(m.pos);
                     let goal = wind * (0.38 + u * 0.45)
+                        + gas.truncate() * if m.kind == Effect::Dust { 0.58 } else { 1. }
                         + Vec3::Z * buoyancy
                         + (vortex * 0.75 + swirl * 0.68) * (1. - u);
                     if hot && let Some(w) = &sim.wilderness {

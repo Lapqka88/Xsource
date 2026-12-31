@@ -156,11 +156,7 @@ impl Simulation {
             } else {
                 n.heat = 0.;
             }
-            let char = if prop.material.is_some_and(|m| m.key == "wood") {
-                1. - n.fuel
-            } else {
-                0.
-            };
+            let char = if n.wood { 1. - n.fuel } else { 0. };
             scene.entities[id].tint = n.tint * (1. - 0.80 * char) * (1. - n.wet * 0.31);
         }
         // Apply conduction simultaneously. Two pieces no longer in physical

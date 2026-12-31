@@ -841,6 +841,7 @@ impl Trial {
             e.hidden = self.flash <= 0.;
         }
         if let Some(mut shot) = self.flight.take() {
+            let start = shot.pos;
             let speed = shot.vel.length();
             let dir = shot.vel.normalize_or_zero();
             let hit = if shot.stuck || speed < 0.001 {
@@ -865,6 +866,11 @@ impl Trial {
                 if !self.rocket && !(self.secondary_flight && self.tool == "ar2") {
                     shot.vel.z -= to_hammer(9.81) * dt;
                 }
+            }
+            if self.rocket && shot.pos != start {
+                let mut ordnance = std::mem::take(&mut sim.ordnance);
+                ordnance.wake(sim, to_meters(start), to_meters(shot.pos), shot.damage);
+                sim.ordnance = ordnance;
             }
             if self.kind == "blast" && !self.launcher && shot.age >= self.delay.max(0.5) {
                 end = true;

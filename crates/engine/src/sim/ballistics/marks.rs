@@ -177,6 +177,14 @@ impl Ordnance {
                 if sim.killed.contains(&id) || m.pose(s, sim).is_none() {
                     return false;
                 }
+                // Follow consumed fuel rather than elapsed time: quenching a board
+                // arrests growth, and the scar follows the fragment in body space.
+                if m.kind == DecalKind::Scorch {
+                    let char = sim.structures.char_fraction(id);
+                    if char > 0. {
+                        m.radius = m.radius.max(0.11 + 0.68 * char.sqrt());
+                    }
+                }
             } else if let Some(w) = &sim.wilderness {
                 let surface = w.surface(m.point.truncate());
                 if (surface.h - m.point.z).abs() > 0.10 {

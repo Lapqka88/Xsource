@@ -137,7 +137,7 @@ fn volume(i:Burst,f:Parcel,kind:i32,z_scene:f32)->vec4f{
         var albedo=vec3f(0.122,0.118,0.112)*scatter;
         var extinction=2.32;
         if kind==0 {
-            albedo+=vec3f(1.31,0.28,0.039)*exp(-f.clock.x*6.1)*rho;
+            albedo+=vec3f(1.31,0.28,0.039)*(exp(-f.clock.x*6.1)+f.clock.w*0.68)*rho;
             albedo+=vec3f(0.063,0.077,0.096)*age;
         }else if rain_dust {
             albedo=vec3f(0.51,0.375,0.242)*scatter;
@@ -146,7 +146,7 @@ fn volume(i:Burst,f:Parcel,kind:i32,z_scene:f32)->vec4f{
             albedo=vec3f(0.68,0.84,0.98)*(0.57+scatter);
             extinction=1.4;
         }else{
-            let temp=clamp(0.46*rho+0.59*fade+1.31*turbulence-0.18*p.z-0.26*age,0.,1.);
+            let temp=clamp(0.46*rho+0.59*fade+0.12*f.clock.w+1.31*turbulence-0.18*p.z-0.26*age,0.,1.);
             albedo=mix(vec3f(0.12,0.026,0.007),vec3f(4.49,0.75,0.055),temp*temp);
             albedo+=vec3f(5.8,3.22,0.96)*pow(temp,6.);
             extinction=3.64;

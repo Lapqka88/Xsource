@@ -20,6 +20,7 @@ struct Member {
     free: bool,
     tint: Vec3,
     heat: f32,
+    wood: bool,
     fuel: f32,
     wet: f32,
     immersed: bool,
@@ -41,6 +42,12 @@ impl Structures {
     }
     pub fn is_member(&self, id: usize) -> bool {
         self.members.contains_key(&id)
+    }
+    pub(super) fn char_fraction(&self, id: usize) -> f32 {
+        self.members
+            .get(&id)
+            .filter(|n| n.wood)
+            .map_or(0., |n| 1. - n.fuel)
     }
     pub fn burning(&self) -> impl Iterator<Item = (Vec3, f32)> + '_ {
         self.members
@@ -78,6 +85,7 @@ impl Structures {
             if !size.is_finite() || size.min_element() <= 0. {
                 continue;
             }
+            let wood = p.material.is_some_and(|m| m.key == "wood");
             names.insert((group, key), p.entity);
             result.members.insert(
                 p.entity,
@@ -89,11 +97,8 @@ impl Structures {
                     free: false,
                     tint: e.tint,
                     heat: 0.,
-                    fuel: if p.material.is_some_and(|m| m.key == "wood") {
-                        1.
-                    } else {
-                        0.
-                    },
+                    wood,
+                    fuel: if wood { 1. } else { 0. },
                     wet: 0.,
                     immersed: false,
                     pos: to_meters(e.pos),

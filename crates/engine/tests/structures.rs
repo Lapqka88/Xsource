@@ -158,7 +158,12 @@ fn flare_ignites_wood_before_support_fails() {
     );
     assert_eq!(sim.structures.burning().count(), 1);
     assert_eq!(sim.structures.released, 0);
+    let at = sim.structures.burning().next().unwrap().0;
+    let (flow, heat) = sim.ordnance.air_at(at + Vec3::Z * 0.25);
+    assert!(heat > 0. && flow.z > 0.);
+    let radius = sim.ordnance.decals[0].radius;
     step(&mut sim, &mut s, 160);
+    assert!(sim.ordnance.decals[0].radius > radius);
     assert!(sim.structures.burning().count() > 1);
     step(&mut sim, &mut s, 350);
     eprintln!(
