@@ -1,5 +1,17 @@
 # Материалы для генератора мира
 
+## Память объектов
+
+При установленной библиотеке `habitats.xmat` можно оставить карты земли в 4К и ограничить старшие уровни текстур окружения. В PowerShell из каталога сборки выполните
+
+```powershell
+$env:XSOURCE_WORLD_TEXTURES = "4k"
+$env:XSOURCE_HABITAT_TEXTURES = "2k"
+.\xsource-player.exe --defaults --sandbox --seed 731 --span 1024 --start forest
+```
+
+Переменная `XSOURCE_HABITAT_TEXTURES` принимает `1k` и `2k`, верхняя граница всегда задаётся общим режимом. Чтобы вернуть общий режим, выполните `Remove-Item Env:XSOURCE_HABITAT_TEXTURES` и перезапустите Player. Состав и плотность леса сохраняются. В [нашей проверке](devlog/25-air.md) объём загрузки материалов биомов уменьшился с 2608 до 1456 МиБ. Для отдельной сцены берега действует `XSOURCE_BEACH_TEXTURES`.
+
 ## Дополнительные поверхности
 
 В `field.xmat` входят 12 материалов [Poly Haven](https://polyhaven.com/license) с лицензией CC0. У каждого четыре исходные карты 4096 × 4096. Это цвет, нормаль OpenGL, карта ARM и высота. Хеши 48 JPEG записаны в [списке загрузки](../tools/field-materials.sha256).

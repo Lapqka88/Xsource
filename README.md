@@ -37,6 +37,10 @@ cargo run --release --locked --bin xsource
 
 `cargo run --release --locked --bin xsource-world` открывает [интерактивную карту](docs/guide.md#карта-мира) с выбором рельефа, густоты деревьев и номера мира. Пример `cargo run --release --locked -p xsource --example forest -- --seed 731 --span 4096` выводит статистику без окна. [Материалы 4K для ландшафта](docs/world-materials.md).
 
+### [Sandbox 1.5.1](docs/devlog/25-air.md)
+
+Дым, огонь и угли реагируют на движение горячего воздуха от выстрелов и горящих досок. На полигоне `--sandbox --start meadow --range shell --barricade` удерживайте ЛКМ для повторных выстрелов. ПКМ меняет снаряд. Для [замера серии](docs/testing.md#sandbox-151) добавьте `--uncapped --fps-bench 600 --shots 4`. Снизить расход видеопамяти с сохранением грунта 4К можно через [ограничение текстур объектов](docs/world-materials.md#память-объектов).
+
 ### [Sandbox 1.5](docs/devlog/24-sandbox.md)
 
 Запустите `cargo run --release --locked --bin xsource-player -- --defaults --sandbox --seed 731 --span 1024 --start forest`. Для опыта с разрушаемым щитом укажите `--start meadow --range shell` вместо старта в лесу. Обновление добавляет ольху и осину, пни, валежник и грибы. Дым и огонь учитывают ветер, дождь и воду. Анимации импортированного оружия идут по времени исходных клипов. В [графике](docs/graphics.md#свет-и-дым-в-sandbox-15) регулируются плотность дымки, радиус SSAO, марево и шаги интегрирования дыма.

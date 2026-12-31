@@ -1,5 +1,16 @@
 # Проверка сборки и диагностика
 
+## Sandbox 1.5.1
+
+```text
+xsource-player.exe --size 1536x850 --defaults --upscale native --sandbox --seed 731 --span 1024 --sun 37 --start meadow --range shell --barricade --uncapped --fps-bench 600 --shots 4
+xsource-player.exe --size 1536x850 --defaults --upscale native --sandbox --seed 731 --span 1024 --sun 37 --start meadow --range shell --barricade --fire-frame --check-sandbox --no-hud --at 1.4 --ui-capture return.png
+```
+
+`--shots` принимает от 1 до 64 и требует `--fps-bench` и `--range`. После 60 кадров прогрева Player запрашивает следующий выстрел при готовности оружия. Сверяйте фактическое число выстрелов с заказанным и пик частиц. Замер заканчивается по числу кадров, поэтому для короткой серии на быстром GPU может потребоваться увеличить длину замера. Один выстрел по-прежнему можно задать через `--fire-frame`.
+
+Второй запуск проходит через F12 в обе стороны. Проверяйте строки о двух переходах и результат на кадре. Детали и [сравнения на RTX 3080](devlog/25-air.md).
+
 ## Sandbox 1.5
 
 Из каталога сборки с настроенными [пакетами](world-materials.md) запустите следующие опыты. При сравнении используйте одинаковый набор пакетов и установленное разрешение материалов.
