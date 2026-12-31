@@ -54,6 +54,7 @@ struct Args {
     ambush: bool,
     no_hud: bool,
     fire_frame: bool,
+    shots: Option<u32>,
     check_sandbox: bool,
     earthwork: bool,
     aim: bool,
@@ -106,6 +107,7 @@ impl Default for Args {
             ambush: false,
             no_hud: false,
             fire_frame: false,
+            shots: None,
             check_sandbox: false,
             earthwork: false,
             aim: false,
@@ -221,6 +223,15 @@ fn parse_args() -> Result<Args> {
             "--defaults" => a.defaults = true,
             "--stats" => a.telemetry = true,
             "--uncapped" => a.uncapped = true,
+            "--shots" => {
+                let shots = value()?.parse()?;
+                ensure!(
+                    (1..=64).contains(&shots),
+                    "Для серии нужно от 1 до 64 выстрелов"
+                );
+                a.shots = Some(shots);
+                a.fire_frame = true;
+            }
             "--fps-bench" => {
                 let count = value()?.parse()?;
                 ensure!(
@@ -270,7 +281,7 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--sandbox [--check-sandbox]] [--swell] [--weir | --check-weir] [--range shell|tracer|flare] [--barricade] [--valley5] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --menu    Меню Player   --console    Консоль (Ё или F3)   O    Кратность оптики\n  --no-hud  --defaults  --paused  --skip-intro  --stats  --uncapped  --fps-bench КАДРЫ  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\n  --volume-steps 4..24  --refraction 0..2  --contact-radius 0.4..2  --air-density 0.3..2\nСм. docs/graphics.md. Для паузы нажмите Esc.",
+                    "Xsource Player {} | Rust + wgpu\nxsource-player [ПРОЕКТ|СЦЕНА|КАТАЛОГ_ИГРЫ] [--level ИМЯ] [--mount ПАПКА]\n  --actors ПАПКА_ИГРЫ [--workshop ПАПКА [--definitions КАТАЛОГ.json]] [--mount АДДОН.gma] [--actor models/ИМЯ.mdl] [--third-person] [--ambush] [--fire-frame] [--earthwork]  Каталог местных моделей в зале. F2 — выбор, Home — манекен\n  --walk [--ambush]    Дуэль с --ambush. Процедурная ходьба NPC. T — остановка, G — темп, R — заново, E и Shift+E — толчок\n  --motion  Испытательный зал с активным манекеном\n  --forest [--sandbox [--check-sandbox]] [--swell] [--weir | --check-weir] [--range shell|tracer|flare] [--barricade] [--valley5] [--seed 731] [--span 1024|2048|4096|8192] [--density 1] [--relief 1] [--start forest|river|meadow|beach|ridge|snow|vista|surf|trail|field | --point X_М Y_М] [--sun 34] [--weather clear|mist|rain|thunder]\n  --coast | --camp  [--game free|aim|distance|mound] [--take lift|roll|pour|coat|fire|douse|soak|hearth|mix|quench]  [--sun ВЫСОТА_В_ГРАДУСАХ]  [--surge]\n  --menu    Меню Player   --console    Консоль (Ё или F3)   O    Кратность оптики\n  --no-hud  --defaults  --paused  --skip-intro  --stats  --uncapped  --fps-bench КАДРЫ [--range shell|tracer|flare --shots 1..64]  --size 1280x720\n  --rtx  --rtx-relight  --path-tracing  --clips  --aim  --upscale off|native|quality|balanced|performance|ultra|fsr-native|fsr|fsr-balanced|fsr-performance|dlaa|dlss|dlss-balanced|dlss-performance|dlss-ultra\n  --no-normal-maps  --show-normals  --ui-capture ОКНО.png [--at СЕКУНДЫ]\n  --volume-steps 4..24  --refraction 0..2  --contact-radius 0.4..2  --air-density 0.3..2\nСм. docs/graphics.md. Для паузы нажмите Esc.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -322,6 +333,10 @@ fn parse_args() -> Result<Args> {
     anyhow::ensure!(
         !a.barricade || a.range.is_some() || a.sandbox,
         "Для щита --barricade укажите --forest и --range"
+    );
+    ensure!(
+        a.shots.is_none() || (a.fps_bench.is_some() && a.range.is_some()),
+        "Для --shots укажите --range и --fps-bench"
     );
     ensure!(
         !a.fire_frame
@@ -597,7 +612,9 @@ struct PlayerApp {
     check_sandbox: bool,
     frame_count: u32,
     probe: Option<frame_probe::FrameProbe>,
-    probe_shot: bool,
+    probe_shots: u32,
+    shots_fired: u32,
+    peak_particles: usize,
     vsync: bool,
     capture_sent: bool,
     capture_done: Arc<AtomicBool>,
@@ -977,7 +994,9 @@ impl PlayerApp {
             check_sandbox: args.check_sandbox,
             frame_count: 0,
             probe: args.fps_bench.map(frame_probe::FrameProbe::new),
-            probe_shot: args.fire_frame && args.fps_bench.is_some(),
+            probe_shots: args.shots.unwrap_or(u32::from(args.fire_frame)),
+            shots_fired: 0,
+            peak_particles: 0,
             vsync: !args.uncapped,
             capture_sent: false,
             capture_done: Arc::new(AtomicBool::new(false)),
@@ -1297,6 +1316,9 @@ impl eframe::App for PlayerApp {
         let ctx = ui.ctx().clone();
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_frame);
+        if self.probe.is_some() {
+            self.peak_particles = self.peak_particles.max(self.sim.ordnance.particles.len());
+        }
         if let Some(probe) = &mut self.probe
             && probe.sample(
                 self.frame_count,
@@ -1304,9 +1326,12 @@ impl eframe::App for PlayerApp {
                 self.sim.frame_stats(),
             )
         {
-            if self.probe_shot {
+            if self.probe_shots > 0 {
                 eprintln!(
-                    "Полигон • контактов {} • взрывов {} • оторвано {}",
+                    "Полигон • выстрелов {}/{} • пик частиц {} • контактов {} • взрывов {} • оторвано {}",
+                    self.shots_fired,
+                    self.probe_shots,
+                    self.peak_particles,
                     self.sim.ordnance.impacts,
                     self.sim.ordnance.detonations,
                     self.sim.structures.released
@@ -1414,11 +1439,12 @@ impl eframe::App for PlayerApp {
             }
         }
         let input = if self.probe.is_some() {
-            if self.probe_shot
-                && self.frame_count == frame_probe::WARMUP
+            if self.shots_fired < self.probe_shots
+                && self.frame_count >= frame_probe::WARMUP
                 && let Some(payload) = self.sim.ordnance.selected
+                && self.sim.launch(&mut self.scene, payload)
             {
-                self.sim.launch(&mut self.scene, payload);
+                self.shots_fired += 1;
             }
             Some(PlayerInput {
                 pitch: self.sim.pitch,

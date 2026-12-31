@@ -251,7 +251,18 @@ impl Materials {
                 if !p.is_file() {
                     return None;
                 }
-                match habitats(d, q, &p, size) {
+                // Retain full-resolution ground while budgeting the separate
+                // array of prop, bark and understory materials independently.
+                let cap = match env::var("XSOURCE_HABITAT_TEXTURES")
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "1k" => 1024,
+                    "2k" => 2048,
+                    _ => size,
+                };
+                match habitats(d, q, &p, size.min(cap)) {
                     Ok(result) => Some(result),
                     Err(e) => {
                         eprintln!("Встроенные цвета окружения. {e:#}");

@@ -743,31 +743,18 @@ impl Renderer {
         s.validate()?;
         let d = &self.device;
         let q = &self.queue;
-        let coast = xsource::coast::is_beach(s).then(|| {
-            coast::Shore::new(
-                d,
-                q,
-                s,
-                self.scene.as_ref().and_then(|scene| scene.coast.as_ref()),
-            )
-        });
-        let valley = if let Some(c) = xsource::wild::Config::from_scene(s) {
-            Some(wild::Valley::new(
-                d,
-                q,
-                c,
-                self.scene.as_ref().and_then(|s| s.valley.as_ref()),
-            )?)
-        } else {
-            None
-        };
+        let beach = xsource::coast::is_beach(s);
+        let landscape = xsource::wild::Config::from_scene(s)
+            .map(xsource::wild::Landscape::shared)
+            .transpose()
+            .map_err(anyhow::Error::msg)?;
         let geometry = geometry::Geometry::new(
             d,
             q,
             s,
             self.capabilities.ray_tracing
-                && coast.is_none()
-                && (valley.is_none()
+                && !beach
+                && (landscape.is_none()
                     || s.entities
                         .iter()
                         .any(|e| e.mesh.is_some() && e.property("xsource_first_person").is_none())),
@@ -802,7 +789,38 @@ impl Renderer {
                 Res::TextureView(&normals),
             ],
         );
+        // A failed import must leave the previous scene playable. Finish all
+        // fallible preparation before retiring its large terrain texture banks.
+        let crossing = self.scene.as_ref().is_some_and(|old| {
+            (old.coast.is_some() && !beach) || (old.valley.is_some() && landscape.is_none())
+        });
+        if crossing {
+            d.poll(wgpu::PollType::Wait {
+                submission_index: Some(q.submit([])),
+                timeout: None,
+            })?;
+            self.in_flight.clear();
+        }
         self.sky_rects = atlas::upload_sky(q, &self.sky, s)?;
+        if crossing {
+            self.scene = None;
+        }
+        let coast = beach.then(|| {
+            coast::Shore::new(
+                d,
+                q,
+                s,
+                self.scene.as_ref().and_then(|scene| scene.coast.as_ref()),
+            )
+        });
+        let valley = landscape.map(|world| {
+            wild::Valley::new(
+                d,
+                q,
+                world,
+                self.scene.as_ref().and_then(|s| s.valley.as_ref()),
+            )
+        });
         let group = make_group(
             d,
             &self.world,

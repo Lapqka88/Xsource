@@ -20,7 +20,6 @@ mod visibility;
 use super::{
     Format, HDR, MOTION, Res, Stats, coast::Frame, color_clear, depth, geometry::buffer, pipeline,
 };
-use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 use std::sync::Arc;
@@ -28,7 +27,7 @@ use wgpu::{Buffer, BufferUsages as Usage, Device, Queue, RenderPipeline, Texture
 use xsource::{
     Camera,
     sim::{Atmosphere, Weather, units::to_meters},
-    wild::{Config, Landscape, TILE},
+    wild::{Landscape, TILE},
 };
 const SKYLIGHT_SIDE: u32 = 640;
 const SHADER: &str = concat!(
@@ -216,8 +215,8 @@ fn mesh(d: &Device) -> (Buffer, Vec<std::ops::Range<u32>>) {
 }
 
 impl Valley {
-    pub fn new(d: &Device, q: &Queue, c: Config, old: Option<&Self>) -> Result<Self> {
-        let world = Landscape::shared(c).map_err(anyhow::Error::msg)?;
+    pub fn new(d: &Device, q: &Queue, world: Arc<Landscape>, old: Option<&Self>) -> Self {
+        let c = world.config;
         let maps = old
             .map(|v| v.maps.clone())
             .unwrap_or_else(|| scans::Materials::new(d, q));
@@ -260,7 +259,7 @@ impl Valley {
         let skyline = c
             .highlands()
             .then(|| skyline::RangeMesh::new(d, &world, &module));
-        Ok(Self {
+        Self {
             skyline,
             world,
             maps,
@@ -311,7 +310,7 @@ impl Valley {
             herbs: plants::GroundCover::default(),
             meadow: meadow::Meadow::new(d, &module, photos),
             sun: light::Sun::new(d, &module),
-        })
+        }
     }
     pub fn draw(&mut self, camera: &Camera, f: Frame<'_>) {
         let Frame {
