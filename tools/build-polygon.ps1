@@ -55,6 +55,7 @@ try {
     $ultra = if ($Dlss) {'dlaa'} else {'native'}
     $profiles = @{
         Play = "--size 1672x940 --path-tracing --upscale $quality"
+        Ray = "--size 1672x940 --rtx --upscale $quality"
         Ultra = "--size 1920x1080 --path-tracing --upscale $ultra"
         Fast = "--size 1672x940 --upscale fsr"
     }
@@ -69,6 +70,7 @@ try {
 Отдельная прогулка на Xsource
 
 Play.cmd    1672×940, трассировка путей, $quality
+Ray.cmd     1672×940, лучевые тени, отражения и непрямой свет, $quality
 Ultra.cmd   1920×1080, трассировка путей, $ultra
 Fast.cmd    1672×940, FSR Quality без трассировки
 Studio.cmd  Редактирование уровня
