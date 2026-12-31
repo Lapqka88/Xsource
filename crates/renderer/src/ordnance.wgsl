@@ -105,9 +105,13 @@ fn volume(i:Burst,f:Parcel,kind:i32,z_scene:f32)->vec4f{
     let mu=dot(ray,light);
     let scattering=0.72+0.36*mu*mu+0.41*max(mu,0.);
     let daylight=0.39+0.61*max(light.z,0.);
-    let steps=i32(frame.effects.x);
+    // Limit sample spacing in normalized volume coordinates. At the rim
+    // and against geometry the ray often travels only a fraction of a diameter.
+    let chord=(exit-enter)*sqrt(aa);
+    let budget=frame.effects.x;
+    let steps=clamp(i32(ceil(0.5*chord*budget)),4,i32(budget));
     let ds=(exit-enter)/f32(steps);
-    let stride=ds*sqrt(aa);
+    let stride=chord/f32(steps);
     var trans=1.;
     var color=vec3f(0.);
     var hot=0.;

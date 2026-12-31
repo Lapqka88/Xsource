@@ -1263,16 +1263,8 @@ impl Renderer {
             if let Some(sim) = frame.simulation
                 && (!sim.ordnance.particles.is_empty() || !sim.ordnance.decals.is_empty())
             {
-                self.effects.draw(
-                    d,
-                    q,
-                    encoder,
-                    &self.targets,
-                    &self.uniform,
-                    sim,
-                    s,
-                    camera.pos,
-                );
+                self.effects
+                    .draw(d, q, encoder, &self.targets, &self.uniform, sim, s, &u);
             }
         };
         if world.coast.is_none() && (!outdoor || s.entities.iter().any(|e| e.mesh.is_some())) {

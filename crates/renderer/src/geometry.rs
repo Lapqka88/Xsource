@@ -214,12 +214,12 @@ pub struct Geometry {
     pub rt: Option<RtResources>,
 }
 
-fn planes(m: Mat4) -> [Vec4; 6] {
+pub(super) fn planes(m: Mat4) -> [Vec4; 6] {
     let [x, y, z, w] = m.transpose().to_cols_array_2d().map(Vec4::from_array);
     [w + x, w - x, w + y, w - y, z, w - z]
 }
 
-fn visible(p: &[Vec4; 6], c: Vec3, extent: Vec3) -> bool {
+pub(super) fn visible(p: &[Vec4; 6], c: Vec3, extent: Vec3) -> bool {
     p.iter()
         .all(|a| a.dot(c.extend(1.)) + a.truncate().abs().dot(extent) >= 0.)
 }

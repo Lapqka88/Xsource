@@ -83,14 +83,30 @@ impl Effects {
         u: &Buffer,
         sim: &Simulation,
         scene: &xsource::Scene,
-        eye: Vec3,
+        frame: &Uniform,
     ) {
-        let eye = to_meters(eye);
+        let eye = to_meters(Vec3::from_slice(&frame.eye));
+        let planes = geometry::planes(Mat4::from_cols_array_2d(&frame.vp));
+        let visible = |p, r| geometry::visible(&planes, to_hammer(p), Vec3::splat(to_hammer(r)));
         let order = &mut self.order;
         order.clear();
         let mut distort = false;
         for (i, m) in sim.ordnance.particles.iter().take(3072).enumerate() {
             if m.radius <= 0. || m.life <= 0. || !m.pos.is_finite() {
+                continue;
+            }
+            // Conservative world bounds for the shader's maximum expansion,
+            // lifted flame centres and the entire swept streak, in metres.
+            let r = m.radius;
+            let reach = match m.kind {
+                Effect::Smoke | Effect::Dust => r * 3.12,
+                Effect::Steam | Effect::Flame => r * 5.3,
+                Effect::Shock => r * 7.13,
+                Effect::Trace => r + m.velocity.length() * 1.02,
+                Effect::Drop | Effect::Spark => r + m.velocity.length() * 0.01,
+                Effect::Clod | Effect::Ember => r,
+            };
+            if !visible(m.pos, reach) {
                 continue;
             }
             distort |= matches!(m.kind, Effect::Flame | Effect::Shock | Effect::Trace);
@@ -108,7 +124,7 @@ impl Effects {
             let Some((center, normal, tangent)) = m.pose(scene, sim) else {
                 continue;
             };
-            if center.distance_squared(eye) > 80. * 80. {
+            if center.distance_squared(eye) > 80. * 80. || !visible(center, m.radius) {
                 continue;
             }
             data.push(center.extend(m.radius).to_array());
@@ -129,17 +145,22 @@ impl Effects {
         if data.is_empty() {
             return;
         }
-        let copy = t.heat_source.get_or_init(|| {
-            target(d, HDR, t.internal_size, wgpu::TextureUsages::COPY_DST)
-                .create_view(&Default::default())
-        });
-        if distort {
+        let copy = if distort && frame.effects[1] > 0. {
+            let copy = t.heat_source.get_or_init(|| {
+                target(d, HDR, t.internal_size, wgpu::TextureUsages::COPY_DST)
+                    .create_view(&Default::default())
+            });
             encoder.copy_texture_to_texture(
                 t.hdr.texture().as_image_copy(),
                 copy.texture().as_image_copy(),
                 t.hdr.texture().size(),
             );
-        }
+            copy
+        } else {
+            // Binding 5 is unused for non-refractive draws. Reuse an existing
+            // read-only colour view rather than allocating another HDR target.
+            &t.history[t.history_idx]
+        };
         q.write_buffer(&self.particles, 0, bytemuck::cast_slice(data));
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Ballistic effects"),
