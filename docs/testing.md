@@ -1,5 +1,27 @@
 # Проверка сборки и диагностика
 
+## Полигон
+
+Подготовьте [проект](polygon.md). В корне репозитория выполните следующие команды.
+
+```powershell
+cargo test -p xsource --release --locked --test project_pipeline surface_bank_is_local_and_survives_export
+cargo test -p xsource-renderer --release --locked --example pack_beach
+cargo test -p xsource-renderer --release --locked detail_levels_preserve_fallback_and_solid_geometry
+cargo run -p xsource-renderer --release --locked --example polygon -- --check .local/Polygon
+```
+
+Проверка проходит 13 точек обычной капсулой игрока с настройками из манифеста. Ожидается вход в станцию, выход к дороге и подъём к краю воронки. Каждая точка ограничена 1100 шагами. Проверяются здоровье, отсутствие свободного полёта, четыре варианта шагов, два зацикленных источника и ненулевой стереобуфер. Необязательный каталог после пути проекта сохраняет копии сцен в точках 2, 5, 8, 11, 12. Для их съёмки скопируйте манифест и каталог XHD в отдельную папку проверки, затем поместите нужную копию под именем `levels/sector.xscene` в той же папке. Оригинальный проект не меняется.
+
+При указании каталога проверка также сохраняет `viewgate-close.xscene` на подходе к левой створке. Проверяются индексы граней, координаты, нормали, ссылки на материалы и все три позиции каждого списка LOD.
+
+В папке готовой сборки запустите Player. Для замера у ворот оставьте мышь неподвижной. Прогрев составляет 60 кадров. Разрешение, метод сглаживания и режим света для остальных профилей приведены в [выпуске 26](devlog/26-polygon.md).
+
+```powershell
+.\xsource-player.exe .\xproject.json --defaults --no-hud --uncapped --size 1920x1080 --path-tracing --upscale dlaa --ui-capture gate.png --at 1.65
+.\xsource-player.exe .\xproject.json --defaults --no-hud --uncapped --size 1672x940 --path-tracing --upscale dlss --fps-bench 240
+```
+
 ## Sandbox 1.5.1
 
 ```text
